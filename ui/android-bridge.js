@@ -1,0 +1,171 @@
+/**
+ * MyServer Android Native Bridge
+ *
+ * Routes commands to Tauri v2 Rust backend (`window.__TAURI__.core.invoke`)
+ * when running inside the Android/Desktop Tauri shell, and falls back cleanly
+ * to `/_android/*` HTTP endpoints when running in the local preview server.
+ */
+(function () {
+  const SERVER_TOKEN_PREFIX = 'myserver_server_token_v1::';
+
+  function hasTauriInvoke() {
+    return Boolean(window.__TAURI__ && window.__TAURI__.core && typeof window.__TAURI__.core.invoke === 'function');
+  }
+
+  async function invokeOrFetch(command, args, httpMethod, httpPath, body) {
+    if (hasTauriInvoke()) {
+      return window.__TAURI__.core.invoke(command, args || {});
+    }
+    const opts = {
+      method: httpMethod || 'GET',
+      headers: { 'Content-Type': 'application/json' },
+    };
+    if (body !== undefined && httpMethod !== 'GET') {
+      opts.body = JSON.stringify(body);
+    }
+    const res = await fetch(httpPath, opts);
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(data.error || data.detail || `HTTP ${res.status}`);
+    }
+    return data;
+  }
+
+  function stashSessionForServer(serverId) {
+    if (!serverId) return;
+    try {
+      const tok = localStorage.getItem('myserver_auth_token') || '';
+      const vault = localStorage.getItem('myserver_account_vault_v1') || '';
+      localStorage.setItem(SERVER_TOKEN_PREFIX + serverId, JSON.stringify({ tok, vault }));
+    } catch (_) {}
+  }
+
+  function restoreSessionForServer(serverId) {
+    try {
+      const raw = serverId ? localStorage.getItem(SERVER_TOKEN_PREFIX + serverId) : null;
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed.tok) localStorage.setItem('myserver_auth_token', parsed.tok);
+        else localStorage.removeItem('myserver_auth_token');
+        if (parsed.vault) localStorage.setItem('myserver_account_vault_v1', parsed.vault);
+        else localStorage.removeItem('myserver_account_vault_v1');
+      } else {
+        localStorage.removeItem('myserver_auth_token');
+        localStorage.removeItem('myserver_account_vault_v1');
+      }
+    } catch (_) {}
+  }
+
+  window.MyServerAndroidBridge = {
+    isNativeTauri: hasTauriInvoke,
+    stashSessionForServer,
+    restoreSessionForServer,
+
+    getBootstrap() {
+      return invokeOrFetch('get_app_bootstrap', {}, 'GET', '/_android/bootstrap');
+    },
+
+    listServers() {
+      return invokeOrFetch('list_servers', {}, 'GET', '/_android/servers');
+    },
+
+    testConnection(input) {
+      return invokeOrFetch('test_server_connection', { input }, 'POST', '/_android/servers/test', input);
+    },
+
+    saveServer(input) {
+      return invokeOrFetch('save_server', { input }, 'POST', '/_android/servers', input);
+    },
+
+    setActiveServer(serverId) {
+      return invokeOrFetch(
+        'set_active_server',
+        { serverId },
+        'POST',
+        `/_android/servers/${encodeURIComponent(serverId)}/activate`,
+        {}
+      );
+    },
+
+    deleteServer(serverId) {
+      return invokeOrFetch(
+        'delete_server',
+        { serverId },
+        'DELETE',
+        `/_android/servers/${encodeURIComponent(serverId)}`
+      );
+    },
+
+    syncthingGetState() {
+      return invokeOrFetch('syncthing_get_state', {}, 'GET', '/_android/syncthing/state');
+    },
+
+    syncthingStart() {
+      return invokeOrFetch('syncthing_start', {}, 'POST', '/_android/syncthing/start', {});
+    },
+
+    syncthingStop() {
+      return invokeOrFetch('syncthing_stop', {}, 'POST', '/_android/syncthing/stop', {});
+    },
+
+    syncthingRestart() {
+      return invokeOrFetch('syncthing_restart', {}, 'POST', '/_android/syncthing/restart', {});
+    },
+
+    syncthingAddFolder(input) {
+      return invokeOrFetch('syncthing_add_folder', { input }, 'POST', '/_android/syncthing/folders', input);
+    },
+
+    syncthingRemoveFolder(folderId) {
+      return invokeOrFetch(
+        'syncthing_remove_folder',
+        { folderId },
+        'DELETE',
+        `/_android/syncthing/folders/${encodeURIComponent(folderId)}`
+      );
+    },
+
+    syncthingToggleFolderPause(folderId, paused) {
+      return invokeOrFetch(
+        'syncthing_toggle_folder_pause',
+        { folderId, paused },
+        'POST',
+        `/_android/syncthing/folders/${encodeURIComponent(folderId)}/pause`,
+        { paused }
+      );
+    },
+
+    syncthingRescanFolder(folderId) {
+      return invokeOrFetch(
+        'syncthing_rescan_folder',
+        { folderId },
+        'POST',
+        `/_android/syncthing/folders/${encodeURIComponent(folderId)}/rescan`,
+        {}
+      );
+    },
+
+    syncthingAddDevice(input) {
+      return invokeOrFetch('syncthing_add_device', { input }, 'POST', '/_android/syncthing/devices', input);
+    },
+
+    syncthingRemoveDevice(deviceId) {
+      return invokeOrFetch(
+        'syncthing_remove_device',
+        { deviceId },
+        'DELETE',
+        `/_android/syncthing/devices/${encodeURIComponent(deviceId)}`
+      );
+    },
+
+    syncthingToggleDevicePause(deviceId, paused) {
+      return invokeOrFetch(
+        'syncthing_toggle_device_pause',
+        { deviceId, paused },
+        'POST',
+        `/_android/syncthing/devices/${encodeURIComponent(deviceId)}/pause`,
+        { paused }
+      );
+    },
+  };
+})();

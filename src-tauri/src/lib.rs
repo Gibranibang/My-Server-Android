@@ -1,0 +1,227 @@
+//! MyServer Android (Tauri v2 Rust Core) entrypoint and IPC commands.
+
+mod android_bridge;
+mod proxy;
+mod servers;
+mod syncthing;
+
+use serde::Serialize;
+use servers::{
+    probe_server_connection, ConnectionTestInput, ConnectionTestResult, SaveServerInput,
+    ServerProfile, ServerStore, ServerStoreData,
+};
+use std::sync::Arc;
+use syncthing::{SyncDeviceInput, SyncFolderInput, SyncthingManager, SyncthingState};
+use tauri::{Manager, State};
+use tokio::sync::{Mutex, RwLock};
+
+pub struct AppState {
+    pub servers: Arc<RwLock<ServerStore>>,
+    pub syncthing: Arc<Mutex<SyncthingManager>>,
+    pub proxy_port: u16,
+}
+
+#[derive(Debug, Serialize)]
+pub struct AppBootstrapPayload {
+    pub proxy_base_url: String,
+    pub platform: String,
+    pub active_server_id: Option<String>,
+    pub servers: Vec<ServerProfile>,
+}
+
+#[tauri::command]
+async fn get_app_bootstrap(state: State<'_, AppState>) -> Result<AppBootstrapPayload, String> {
+    let store = state.servers.read().await;
+    let snap = store.snapshot();
+    Ok(AppBootstrapPayload {
+        proxy_base_url: format!("http://127.0.0.1:{}", state.proxy_port),
+        platform: android_bridge::current_platform().to_string(),
+        active_server_id: snap.active_server_id,
+        servers: snap.servers,
+    })
+}
+
+#[tauri::command]
+async fn list_servers(state: State<'_, AppState>) -> Result<ServerStoreData, String> {
+    let store = state.servers.read().await;
+    Ok(store.snapshot())
+}
+
+#[tauri::command]
+async fn test_server_connection(input: ConnectionTestInput) -> Result<ConnectionTestResult, String> {
+    Ok(probe_server_connection(input).await)
+}
+
+#[tauri::command]
+async fn save_server(
+    state: State<'_, AppState>,
+    input: SaveServerInput,
+) -> Result<ServerProfile, String> {
+    let mut store = state.servers.write().await;
+    store.save_server(input)
+}
+
+#[tauri::command]
+async fn set_active_server(
+    state: State<'_, AppState>,
+    server_id: String,
+) -> Result<ServerProfile, String> {
+    let mut store = state.servers.write().await;
+    store.set_active(&server_id)
+}
+
+#[tauri::command]
+async fn delete_server(
+    state: State<'_, AppState>,
+    server_id: String,
+) -> Result<ServerStoreData, String> {
+    let mut store = state.servers.write().await;
+    store.delete_server(&server_id)
+}
+
+#[tauri::command]
+async fn syncthing_get_state(state: State<'_, AppState>) -> Result<SyncthingState, String> {
+    let mut mgr = state.syncthing.lock().await;
+    Ok(mgr.get_state().await)
+}
+
+#[tauri::command]
+async fn syncthing_start(state: State<'_, AppState>) -> Result<SyncthingState, String> {
+    let mut mgr = state.syncthing.lock().await;
+    mgr.start_daemon()?;
+    Ok(mgr.get_state().await)
+}
+
+#[tauri::command]
+async fn syncthing_stop(state: State<'_, AppState>) -> Result<SyncthingState, String> {
+    let mut mgr = state.syncthing.lock().await;
+    mgr.stop_daemon()?;
+    Ok(mgr.get_state().await)
+}
+
+#[tauri::command]
+async fn syncthing_restart(state: State<'_, AppState>) -> Result<SyncthingState, String> {
+    let mut mgr = state.syncthing.lock().await;
+    mgr.restart_daemon()?;
+    Ok(mgr.get_state().await)
+}
+
+#[tauri::command]
+async fn syncthing_add_folder(
+    state: State<'_, AppState>,
+    input: SyncFolderInput,
+) -> Result<SyncthingState, String> {
+    let mut mgr = state.syncthing.lock().await;
+    mgr.add_folder(input).await?;
+    Ok(mgr.get_state().await)
+}
+
+#[tauri::command]
+async fn syncthing_remove_folder(
+    state: State<'_, AppState>,
+    folder_id: String,
+) -> Result<SyncthingState, String> {
+    let mut mgr = state.syncthing.lock().await;
+    mgr.remove_folder(&folder_id).await?;
+    Ok(mgr.get_state().await)
+}
+
+#[tauri::command]
+async fn syncthing_toggle_folder_pause(
+    state: State<'_, AppState>,
+    folder_id: String,
+    paused: bool,
+) -> Result<SyncthingState, String> {
+    let mut mgr = state.syncthing.lock().await;
+    mgr.toggle_folder_pause(&folder_id, paused).await?;
+    Ok(mgr.get_state().await)
+}
+
+#[tauri::command]
+async fn syncthing_rescan_folder(
+    state: State<'_, AppState>,
+    folder_id: String,
+) -> Result<SyncthingState, String> {
+    let mut mgr = state.syncthing.lock().await;
+    mgr.rescan_folder(&folder_id).await?;
+    Ok(mgr.get_state().await)
+}
+
+#[tauri::command]
+async fn syncthing_add_device(
+    state: State<'_, AppState>,
+    input: SyncDeviceInput,
+) -> Result<SyncthingState, String> {
+    let mut mgr = state.syncthing.lock().await;
+    mgr.add_device(input).await?;
+    Ok(mgr.get_state().await)
+}
+
+#[tauri::command]
+async fn syncthing_remove_device(
+    state: State<'_, AppState>,
+    device_id: String,
+) -> Result<SyncthingState, String> {
+    let mut mgr = state.syncthing.lock().await;
+    mgr.remove_device(&device_id).await?;
+    Ok(mgr.get_state().await)
+}
+
+#[tauri::command]
+async fn syncthing_toggle_device_pause(
+    state: State<'_, AppState>,
+    device_id: String,
+    paused: bool,
+) -> Result<SyncthingState, String> {
+    let mut mgr = state.syncthing.lock().await;
+    mgr.toggle_device_pause(&device_id, paused).await?;
+    Ok(mgr.get_state().await)
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    tauri::Builder::default()
+        .plugin(tauri_plugin_log::Builder::default().build())
+        .setup(|app| {
+            let data_dir = app
+                .path()
+                .app_data_dir()
+                .unwrap_or_else(|_| std::env::temp_dir().join("myserver-android"));
+
+            let servers = Arc::new(RwLock::new(ServerStore::load(&data_dir)));
+            let syncthing = Arc::new(Mutex::new(SyncthingManager::new(&data_dir)));
+
+            let proxy_port = tauri::async_runtime::block_on(proxy::start_local_proxy(
+                Arc::clone(&servers),
+            ))
+            .expect("Failed to start local MyServer proxy");
+
+            app.manage(AppState {
+                servers,
+                syncthing,
+                proxy_port,
+            });
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            get_app_bootstrap,
+            list_servers,
+            test_server_connection,
+            save_server,
+            set_active_server,
+            delete_server,
+            syncthing_get_state,
+            syncthing_start,
+            syncthing_stop,
+            syncthing_restart,
+            syncthing_add_folder,
+            syncthing_remove_folder,
+            syncthing_toggle_folder_pause,
+            syncthing_rescan_folder,
+            syncthing_add_device,
+            syncthing_remove_device,
+            syncthing_toggle_device_pause,
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running MyServer Android");
+}

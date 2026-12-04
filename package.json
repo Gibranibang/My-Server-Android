@@ -1,0 +1,14 @@
+{
+  "name": "myserver-android",
+  "version": "2.5.1",
+  "private": true,
+  "description": "MyServer Android client powered by Rust (Tauri v2), Multi-Server Proxy, and Native Syncthing",
+  "scripts": {
+    "dev": "node scripts/preview-server.mjs",
+    "tauri:android:init": "tauri android init",
+    "tauri:android:dev": "tauri android dev",
+    "tauri:android:build": "tauri android build",
+    "android:overlay": "bash scripts/apply-android-overlay.sh",
+    "fetch:syncthing": "bash android-overlay/scripts/fetch-syncthing-android.sh"
+  }
+}

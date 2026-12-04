@@ -1,0 +1,109 @@
+name: Build MyServer Android APK
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      syncthing_version:
+        description: "Syncthing release tag to bundle as native libsyncthing.so"
+        required: false
+        default: "v1.28.1"
+      build_profile:
+        description: "Build profile (debug works without keystore secrets; release for production)"
+        required: false
+        default: "debug"
+        type: choice
+        options:
+          - debug
+          - release
+
+permissions:
+  contents: write
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Setup Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Install Rust stable and Android targets
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android
+
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - name: Configure Android SDK and NDK
+        run: |
+          ANDROID_HOME="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          echo "ANDROID_HOME=${ANDROID_HOME}" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=${ANDROID_HOME}" >> "$GITHUB_ENV"
+
+          NDK_DIR="$(ls -d "${ANDROID_HOME}"/ndk/* 2>/dev/null | sort -V | tail -n 1 || true)"
+          if [ -z "${NDK_DIR}" ]; then
+            yes | "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" "ndk;26.3.11579264"
+            NDK_DIR="${ANDROID_HOME}/ndk/26.3.11579264"
+          fi
+          echo "NDK_HOME=${NDK_DIR}" >> "$GITHUB_ENV"
+          echo "Using ANDROID_HOME=${ANDROID_HOME} and NDK_HOME=${NDK_DIR}"
+
+      - name: Install Tauri CLI v2
+        run: cargo install tauri-cli --version "^2" --locked
+
+      - name: Initialize Tauri Android project
+        run: cargo tauri android init --ci
+
+      - name: Apply MyServer Android overlay (Manifest & SyncthingService)
+        run: bash scripts/apply-android-overlay.sh
+
+      - name: Bundle native Syncthing Android binaries
+        run: bash android-overlay/scripts/fetch-syncthing-android.sh "${{ inputs.syncthing_version || 'v1.28.1' }}"
+
+      - name: Build Android APK
+        run: |
+          PROFILE="${{ inputs.build_profile || 'debug' }}"
+          if [ "${PROFILE}" = "release" ]; then
+            cargo tauri android build --apk
+          else
+            cargo tauri android build --apk --debug
+          fi
+
+      - name: Collect built APK files
+        run: |
+          mkdir -p dist-apk
+          find src-tauri/gen/android/app/build/outputs/apk -type f -name "*.apk" -exec cp {} dist-apk/ \;
+          ls -lh dist-apk/
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: myserver-android-apk
+          path: dist-apk/*.apk
+          if-no-files-found: error
+
+      - name: Publish GitHub Release on tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist-apk/*.apk
+          generate_release_notes: true

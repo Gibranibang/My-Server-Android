@@ -1,0 +1,173 @@
+//! Local loopback reverse proxy on 127.0.0.1:<ephemeral_port>.
+//!
+//! Forwards `/api/*` and `/s/*` (including SSE streams, chunked uploads, and media Range requests)
+//! to the currently active MyServer Backend profile in `ServerStore`, eliminating CORS and
+//! mixed-content issues in Android WebView while allowing instant hot-switching between servers.
+
+use crate::servers::ServerStore;
+use axum::body::Body;
+use axum::extract::State;
+use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, Request, StatusCode, Uri};
+use axum::response::{IntoResponse, Response};
+use axum::routing::get;
+use axum::{Json, Router};
+use http_body_util::BodyExt;
+use reqwest::Client;
+use serde_json::json;
+use std::sync::Arc;
+use tokio::net::TcpListener;
+use tokio::sync::RwLock;
+use tower_http::cors::CorsLayer;
+
+#[derive(Clone)]
+pub struct ProxyState {
+    pub servers: Arc<RwLock<ServerStore>>,
+    pub client: Client,
+    pub proxy_port: u16,
+}
+
+async fn proxy_health(State(state): State<ProxyState>) -> impl IntoResponse {
+    let store = state.servers.read().await;
+    let active = store.get_active();
+    Json(json!({
+        "ok": true,
+        "proxy_port": state.proxy_port,
+        "active_server_id": active.as_ref().map(|s| s.id.clone()),
+        "active_base_url": active.as_ref().map(|s| s.base_url.clone()),
+    }))
+}
+
+async fn forward_to_active_server(
+    State(state): State<ProxyState>,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+    req: Request<Body>,
+) -> Response {
+    let base_url = {
+        let store = state.servers.read().await;
+        match store.get_active() {
+            Some(s) => s.base_url,
+            None => {
+                return (
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    Json(json!({
+                        "detail": "No active MyServer backend configured. Complete the Setup Wizard first."
+                    })),
+                )
+                    .into_response();
+            }
+        }
+    };
+
+    let path_and_query = uri
+        .path_and_query()
+        .map(|pq| pq.as_str())
+        .unwrap_or("/");
+    let target_url = format!("{}{}", base_url.trim_end_matches('/'), path_and_query);
+
+    let reqwest_method = match reqwest::Method::from_bytes(method.as_str().as_bytes()) {
+        Ok(m) => m,
+        Err(_) => {
+            return (StatusCode::BAD_REQUEST, "Unsupported HTTP method").into_response();
+        }
+    };
+
+    let mut outgoing = state.client.request(reqwest_method, &target_url);
+
+    for (name, value) in headers.iter() {
+        let lower = name.as_str().to_ascii_lowercase();
+        if lower == "host" || lower == "connection" || lower == "content-length" {
+            continue;
+        }
+        if let Ok(v) = value.to_str() {
+            outgoing = outgoing.header(name.as_str(), v);
+        }
+    }
+
+    let body_bytes = match req.into_body().collect().await {
+        Ok(collected) => collected.to_bytes(),
+        Err(e) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                format!("Failed to read request body: {}", e),
+            )
+                .into_response();
+        }
+    };
+
+    if !body_bytes.is_empty() {
+        outgoing = outgoing.body(body_bytes);
+    }
+
+    let upstream = match outgoing.send().await {
+        Ok(r) => r,
+        Err(e) => {
+            return (
+                StatusCode::BAD_GATEWAY,
+                Json(json!({
+                    "detail": format!("Could not reach MyServer backend ({}): {}", base_url, e)
+                })),
+            )
+                .into_response();
+        }
+    };
+
+    let status =
+        StatusCode::from_u16(upstream.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
+    let mut resp_builder = Response::builder().status(status);
+
+    for (name, value) in upstream.headers().iter() {
+        let lower = name.as_str().to_ascii_lowercase();
+        if lower == "transfer-encoding" || lower == "connection" {
+            continue;
+        }
+        if let (Ok(hn), Ok(hv)) = (
+            HeaderName::from_bytes(name.as_str().as_bytes()),
+            HeaderValue::from_bytes(value.as_bytes()),
+        ) {
+            resp_builder = resp_builder.header(hn, hv);
+        }
+    }
+
+    let stream = upstream.bytes_stream();
+    let body = Body::from_stream(stream);
+    resp_builder
+        .body(body)
+        .unwrap_or_else(|_| (StatusCode::INTERNAL_SERVER_ERROR, "Proxy build error").into_response())
+}
+
+/// Starts the local loopback proxy on `127.0.0.1:0` and returns the bound port.
+pub async fn start_local_proxy(servers: Arc<RwLock<ServerStore>>) -> Result<u16, String> {
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .map_err(|e| format!("Failed to bind local proxy: {}", e))?;
+    let port = listener
+        .local_addr()
+        .map_err(|e| format!("Failed to inspect proxy address: {}", e))?
+        .port();
+
+    let client = Client::builder()
+        .build()
+        .map_err(|e| format!("Failed to create proxy HTTP client: {}", e))?;
+
+    let state = ProxyState {
+        servers,
+        client,
+        proxy_port: port,
+    };
+
+    let app = Router::new()
+        .route("/_android/health", get(proxy_health))
+        .fallback(forward_to_active_server)
+        .layer(CorsLayer::permissive())
+        .with_state(state);
+
+    tokio::spawn(async move {
+        if let Err(e) = axum::serve(listener, app).await {
+            log::error!("Local MyServer proxy stopped: {}", e);
+        }
+    });
+
+    Ok(port)
+}
