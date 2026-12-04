@@ -84,8 +84,10 @@ tree.write(manifest_path, encoding="utf-8", xml_declaration=True)
 print(f"Merged MyServer Android manifest attributes into {manifest_path}")
 PY
 
-if [ -f "${APP_GRADLE}" ] && ! grep -q "useLegacyPackaging" "${APP_GRADLE}"; then
-  cat >> "${APP_GRADLE}" <<'EOF'
+if [ -f "${APP_GRADLE}" ]; then
+  sed -i -E 's/compileSdk\s*=\s*3[6-9]/compileSdk = 35/g; s/targetSdk\s*=\s*3[6-9]/targetSdk = 35/g' "${APP_GRADLE}"
+  if ! grep -q "useLegacyPackaging" "${APP_GRADLE}"; then
+    cat >> "${APP_GRADLE}" <<'EOF'
 
 android {
     packaging {
@@ -95,7 +97,8 @@ android {
     }
 }
 EOF
-  echo "Enabled jniLibs.useLegacyPackaging = true in ${APP_GRADLE}."
+    echo "Enabled jniLibs.useLegacyPackaging = true in ${APP_GRADLE}."
+  fi
 fi
 
 echo "Applied MyServer Android overlay to ${TARGET_MAIN}."

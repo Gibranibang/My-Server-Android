@@ -13,13 +13,13 @@ on:
         required: false
         default: "v1.28.1"
       build_profile:
-        description: "Build profile (debug works without keystore secrets; release for production)"
+        description: "Build profile (release builds a stripped, signed APK)"
         required: false
-        default: "debug"
+        default: "release"
         type: choice
         options:
-          - debug
           - release
+          - debug
       android_target:
         description: "Target architecture (aarch64 for modern 64-bit Android phones, or all)"
         required: false
@@ -90,7 +90,10 @@ jobs:
       - name: Initialize Tauri Android project
         run: tauri android init --ci
 
-      - name: Apply MyServer Android overlay (Manifest & SyncthingService)
+      - name: Generate MyServer Android launcher icons
+        run: tauri icon src-tauri/icons/icon-512.png
+
+      - name: Apply MyServer Android overlay (Manifest, SyncthingService, SDK 35)
         run: bash scripts/apply-android-overlay.sh
 
       - name: Bundle native Syncthing Android binaries
@@ -98,10 +101,10 @@ jobs:
 
       - name: Build Android APK
         run: |
-          PROFILE="${{ inputs.build_profile || 'debug' }}"
+          PROFILE="${{ inputs.build_profile || 'release' }}"
           TARGET="${{ inputs.android_target || 'aarch64' }}"
           ARGS=("--apk")
-          if [ "${PROFILE}" != "release" ]; then
+          if [ "${PROFILE}" = "debug" ]; then
             ARGS+=("--debug")
           fi
           if [ "${TARGET}" != "all" ]; then
@@ -110,11 +113,62 @@ jobs:
           echo "Running: tauri android build ${ARGS[*]}"
           tauri android build "${ARGS[@]}"
 
-      - name: Collect built APK files
+      - name: Align, sign (v1+v2+v3), and verify APK
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           mkdir -p dist-apk
-          find src-tauri/gen/android/app/build/outputs/apk -type f -name "*.apk" -exec cp {} dist-apk/ \;
-          ls -lh dist-apk/
+          BUILD_TOOLS="$(ls -d "${ANDROID_HOME}"/build-tools/* 2>/dev/null | sort -V | tail -n 1)"
+          ZIPALIGN="${BUILD_TOOLS}/zipalign"
+          APKSIGNER="${BUILD_TOOLS}/apksigner"
+
+          RAW_APK="$(find src-tauri/gen/android/app/build/outputs/apk -type f -name "*.apk" | head -n 1)"
+          if [ -z "${RAW_APK}" ]; then
+            echo "No APK produced by Gradle!" >&2
+            exit 1
+          fi
+
+          APP_VER="$(node -p "require('./package.json').version")"
+          TARGET="${{ inputs.android_target || 'aarch64' }}"
+          OUT_APK="dist-apk/MyServer-Android-v${APP_VER}-${TARGET}.apk"
+          ALIGNED_APK="/tmp/myserver-aligned.apk"
+
+          "${ZIPALIGN}" -f -p 4 "${RAW_APK}" "${ALIGNED_APK}"
+
+          KEYSTORE_FILE="/tmp/myserver-release.keystore"
+          if [ -n "${KEYSTORE_B64}" ]; then
+            echo "${KEYSTORE_B64}" | base64 --decode > "${KEYSTORE_FILE}"
+            KS_PASS="${KEYSTORE_PASS}"
+            K_ALIAS="${KEY_ALIAS}"
+            K_PASS="${KEY_PASS:-${KEYSTORE_PASS}}"
+          else
+            KS_PASS="myserver-android-keystore"
+            K_ALIAS="myserver"
+            K_PASS="myserver-android-keystore"
+            keytool -genkeypair -v \
+              -keystore "${KEYSTORE_FILE}" \
+              -alias "${K_ALIAS}" \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -storepass "${KS_PASS}" -keypass "${K_PASS}" \
+              -dname "CN=MyServer Android, OU=Project Algitha, O=Algitha, L=ID, ST=ID, C=ID"
+          fi
+
+          "${APKSIGNER}" sign \
+            --ks "${KEYSTORE_FILE}" \
+            --ks-key-alias "${K_ALIAS}" \
+            --ks-pass "pass:${KS_PASS}" \
+            --key-pass "pass:${K_PASS}" \
+            --v1-signing-enabled true \
+            --v2-signing-enabled true \
+            --v3-signing-enabled true \
+            --out "${OUT_APK}" \
+            "${ALIGNED_APK}"
+
+          "${APKSIGNER}" verify --verbose "${OUT_APK}"
+          ls -lh "${OUT_APK}"
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
