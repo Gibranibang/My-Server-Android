@@ -5,6 +5,35 @@
    Responsive across Phone (<=600px), Tablet (601px-860px), Desktop (>=861px).
    ========================================================================== */
 
+/* --- Native Android Touch & Tap Polish (no WebView blue tap box) --- */
+*, *::before, *::after {
+  -webkit-tap-highlight-color: transparent;
+}
+
+button,
+a,
+.nav-item,
+.btn,
+.icon-btn,
+.seg-btn,
+.sb-server-btn,
+.mobile-menu-btn,
+.mobile-fab {
+  -webkit-tap-highlight-color: transparent;
+  -webkit-touch-callout: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+button:active:not(:disabled),
+.btn:active:not(:disabled),
+.icon-btn:active:not(:disabled),
+.nav-item:active:not(:disabled),
+.seg-btn:active:not(:disabled) {
+  opacity: 0.86;
+  transform: scale(0.985);
+}
+
 /* --- Sidebar Multi-Server Switcher --- */
 .sb-server-wrap {
   padding: 0 10px 8px;

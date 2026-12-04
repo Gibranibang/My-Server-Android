@@ -314,7 +314,7 @@
       const port = portRaw ? Number(portRaw) : null;
       const res = await window.MyServerAndroidBridge.testConnection({
         address: addr,
-        use_https: useHttps,
+        use_https: useHttps ? true : null,
         port: Number.isFinite(port) && port > 0 ? port : null,
       });
       androidState.wizardProbe = res;
@@ -360,8 +360,8 @@
       const port = portRaw ? Number(portRaw) : null;
       const saved = await window.MyServerAndroidBridge.saveServer({
         name: name || address,
-        address,
-        use_https: useHttps,
+        address: (androidState.wizardProbe && androidState.wizardProbe.ok && androidState.wizardProbe.normalized_url) || address,
+        use_https: useHttps ? true : null,
         port: Number.isFinite(port) && port > 0 ? port : null,
         set_active: true,
       });

@@ -312,7 +312,7 @@ pub async fn probe_server_connection(input: ConnectionTestInput) -> ConnectionTe
 
     let client = match Client::builder()
         .timeout(Duration::from_secs(6))
-        .danger_accept_invalid_certs(false)
+        .danger_accept_invalid_certs(true)
         .build()
     {
         Ok(c) => c,
@@ -329,22 +329,61 @@ pub async fn probe_server_connection(input: ConnectionTestInput) -> ConnectionTe
         }
     };
 
-    let health_url = format!("{}/api/v1/health", normalized_url);
+    let mut active_url = normalized_url.clone();
     let started = Instant::now();
-    let resp = match client.get(&health_url).send().await {
+    let resp = match client.get(format!("{}/api/v1/health", active_url)).send().await {
         Ok(r) => r,
-        Err(e) => {
-            return ConnectionTestResult {
-                ok: false,
-                normalized_url,
-                latency_ms: None,
-                server_version: None,
-                hostname: None,
-                needs_bootstrap: None,
-                error: Some(format!("Connection failed: {}", e)),
-            };
+        Err(primary_err) => {
+            // If user entered a bare domain without explicit scheme and HTTPS failed, try HTTP fallback.
+            let raw_trim = input.address.trim();
+            let has_explicit_scheme =
+                raw_trim.starts_with("http://") || raw_trim.starts_with("https://");
+            if !has_explicit_scheme
+                && input.use_https.is_none()
+                && active_url.starts_with("https://")
+            {
+                let fallback_url = active_url.replacen("https://", "http://", 1);
+                match client
+                    .get(format!("{}/api/v1/health", fallback_url))
+                    .send()
+                    .await
+                {
+                    Ok(r) => {
+                        active_url = fallback_url;
+                        r
+                    }
+                    Err(_) => {
+                        return ConnectionTestResult {
+                            ok: false,
+                            normalized_url: active_url.clone(),
+                            latency_ms: None,
+                            server_version: None,
+                            hostname: None,
+                            needs_bootstrap: None,
+                            error: Some(format!(
+                                "Connection failed ({}): {}",
+                                active_url, primary_err
+                            )),
+                        };
+                    }
+                }
+            } else {
+                return ConnectionTestResult {
+                    ok: false,
+                    normalized_url: active_url.clone(),
+                    latency_ms: None,
+                    server_version: None,
+                    hostname: None,
+                    needs_bootstrap: None,
+                    error: Some(format!(
+                        "Connection failed ({}): {}",
+                        active_url, primary_err
+                    )),
+                };
+            }
         }
     };
+    let normalized_url = active_url;
 
     let latency_ms = started.elapsed().as_millis() as u64;
     if !resp.status().is_success() {
