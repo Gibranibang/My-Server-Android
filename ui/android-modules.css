@@ -155,13 +155,17 @@ button:active:not(:disabled),
 .wizard-overlay {
   position: fixed;
   inset: 0;
-  z-index: 950;
+  z-index: 3500;
   display: none;
   align-items: center;
   justify-content: center;
   padding: max(16px, env(safe-area-inset-top)) 16px max(16px, env(safe-area-inset-bottom));
   background: var(--bg-base);
   overflow-y: auto;
+}
+
+#serverManagerModal {
+  z-index: 3400;
 }
 
 .wizard-overlay.active {

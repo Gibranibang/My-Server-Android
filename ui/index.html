@@ -4803,7 +4803,7 @@
 <body>
 
   <!-- Auth / First-Run Bootstrap Overlay -->
-  <div class="auth-overlay active" id="authOverlay">
+  <div class="auth-overlay" id="authOverlay">
     <div class="auth-card">
       <div class="auth-header">
         <div class="auth-brand">
@@ -19650,7 +19650,11 @@
       initUiZoomLock();
       initDashboardUiBindings();
       initSpaBackNavigation();
-      checkAuthOnLoad();
+      if (typeof window.bootstrapAndroidShell === 'function') {
+        window.bootstrapAndroidShell();
+      } else {
+        checkAuthOnLoad();
+      }
     });
 
     if ('serviceWorker' in navigator && !window.location.pathname.startsWith('/s/')) {

@@ -378,8 +378,8 @@
 
       closeSetupWizard();
       notify(`Connected to ${saved.name}`, 'ok');
-      if (typeof initAuthFlow === 'function') {
-        initAuthFlow();
+      if (typeof checkAuthOnLoad === 'function') {
+        checkAuthOnLoad();
       }
     } catch (err) {
       notify(err.message || 'Failed to save server.', 'error');
@@ -458,8 +458,8 @@
       updateServerIndicators();
       closeServerManagerModal();
       notify(`Switched to ${activated.name}`, 'ok');
-      if (typeof initAuthFlow === 'function') {
-        initAuthFlow();
+      if (typeof checkAuthOnLoad === 'function') {
+        checkAuthOnLoad();
       }
     } catch (err) {
       notify(err.message || 'Failed to switch server.', 'error');
@@ -814,7 +814,10 @@
     else if (androidState.wizardCanCancel && document.getElementById('setupWizardOverlay')?.classList.contains('active')) closeSetupWizard();
   });
 
+  let androidBootstrapped = false;
   async function bootstrapAndroidShell() {
+    if (androidBootstrapped) return;
+    androidBootstrapped = true;
     try {
       const boot = await window.MyServerAndroidBridge.getBootstrap();
       if (boot && boot.proxy_base_url) {
@@ -830,13 +833,23 @@
       }
       applyAndroidTranslations();
       if (!androidState.servers.length) {
+        document.getElementById('authOverlay')?.classList.remove('active');
         openSetupWizard(false);
+      } else if (typeof checkAuthOnLoad === 'function') {
+        checkAuthOnLoad();
       }
     } catch (_) {
       applyAndroidTranslations();
+      if (!androidState.servers.length) {
+        document.getElementById('authOverlay')?.classList.remove('active');
+        openSetupWizard(false);
+      } else if (typeof checkAuthOnLoad === 'function') {
+        checkAuthOnLoad();
+      }
     }
   }
 
+  window.bootstrapAndroidShell = bootstrapAndroidShell;
   window.applyAndroidTranslations = applyAndroidTranslations;
   window.openSyncthingView = openSyncthingView;
   window.MyServerAndroidUI = {
