@@ -85,7 +85,7 @@ print(f"Merged MyServer Android manifest attributes into {manifest_path}")
 PY
 
 if [ -f "${APP_GRADLE}" ]; then
-  sed -i -E 's/compileSdk\s*=\s*3[6-9]/compileSdk = 35/g; s/targetSdk\s*=\s*3[6-9]/targetSdk = 35/g' "${APP_GRADLE}"
+  sed -i -E 's/targetSdk\s*=\s*3[6-9]/targetSdk = 35/g' "${APP_GRADLE}"
   if ! grep -q "useLegacyPackaging" "${APP_GRADLE}"; then
     cat >> "${APP_GRADLE}" <<'EOF'
 
