@@ -1,14 +1,16 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Applies custom MyServer Android manifest & Kotlin services into the Tauri-generated
-# Android project after `tauri android init`, and ensures AGP 8+ extracts libsyncthing.so
-# into nativeLibraryDir (Android 10+ W^X compliant).
+# Applies custom MyServer Android Kotlin services and safely merges manifest
+# permissions/attributes into the Tauri-generated Android project after
+# `tauri android init`. Also enables AGP 8+ legacy jniLibs packaging so
+# libsyncthing.so is extracted into nativeLibraryDir on Android 10+.
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT_DIR="${SCRIPT_DIR}/.."
-OVERLAY_MAIN="${ROOT_DIR}/android-overlay/app/src/main"
+OVERLAY_JAVA="${ROOT_DIR}/android-overlay/app/src/main/java"
 TARGET_MAIN="${ROOT_DIR}/src-tauri/gen/android/app/src/main"
+TARGET_MANIFEST="${TARGET_MAIN}/AndroidManifest.xml"
 APP_GRADLE="${ROOT_DIR}/src-tauri/gen/android/app/build.gradle.kts"
 
 if [ ! -d "${TARGET_MAIN}" ]; then
@@ -16,7 +18,71 @@ if [ ! -d "${TARGET_MAIN}" ]; then
   exit 1
 fi
 
-cp -r "${OVERLAY_MAIN}/." "${TARGET_MAIN}/"
+mkdir -p "${TARGET_MAIN}/java"
+cp -r "${OVERLAY_JAVA}/." "${TARGET_MAIN}/java/"
+
+python3 - "${TARGET_MANIFEST}" <<'PY'
+import sys
+import xml.etree.ElementTree as ET
+
+manifest_path = sys.argv[1]
+ANDROID_NS = "http://schemas.android.com/apk/res/android"
+ET.register_namespace("android", ANDROID_NS)
+
+tree = ET.parse(manifest_path)
+root = tree.getroot()
+
+def attr(name):
+    return f"{{{ANDROID_NS}}}{name}"
+
+existing_perms = {
+    el.get(attr("name"))
+    for el in root.findall("uses-permission")
+}
+
+required_perms = [
+    ("android.permission.INTERNET", None),
+    ("android.permission.ACCESS_NETWORK_STATE", None),
+    ("android.permission.FOREGROUND_SERVICE", None),
+    ("android.permission.FOREGROUND_SERVICE_DATA_SYNC", None),
+    ("android.permission.POST_NOTIFICATIONS", None),
+    ("android.permission.WAKE_LOCK", None),
+    ("android.permission.READ_MEDIA_IMAGES", None),
+    ("android.permission.READ_MEDIA_VIDEO", None),
+    ("android.permission.READ_MEDIA_AUDIO", None),
+    ("android.permission.READ_EXTERNAL_STORAGE", "32"),
+    ("android.permission.WRITE_EXTERNAL_STORAGE", "29"),
+    ("android.permission.MANAGE_EXTERNAL_STORAGE", None),
+]
+
+for perm_name, max_sdk in required_perms:
+    if perm_name not in existing_perms:
+        el = ET.Element("uses-permission")
+        el.set(attr("name"), perm_name)
+        if max_sdk:
+            el.set(attr("maxSdkVersion"), max_sdk)
+        root.insert(0, el)
+
+app_el = root.find("application")
+if app_el is not None:
+    app_el.set(attr("usesCleartextTraffic"), "true")
+    app_el.set(attr("extractNativeLibs"), "true")
+    app_el.set(attr("requestLegacyExternalStorage"), "true")
+
+    existing_services = {
+        el.get(attr("name"))
+        for el in app_el.findall("service")
+    }
+    if ".SyncthingService" not in existing_services:
+        svc = ET.SubElement(app_el, "service")
+        svc.set(attr("name"), ".SyncthingService")
+        svc.set(attr("enabled"), "true")
+        svc.set(attr("exported"), "false")
+        svc.set(attr("foregroundServiceType"), "dataSync")
+
+tree.write(manifest_path, encoding="utf-8", xml_declaration=True)
+print(f"Merged MyServer Android manifest attributes into {manifest_path}")
+PY
 
 if [ -f "${APP_GRADLE}" ] && ! grep -q "useLegacyPackaging" "${APP_GRADLE}"; then
   cat >> "${APP_GRADLE}" <<'EOF'

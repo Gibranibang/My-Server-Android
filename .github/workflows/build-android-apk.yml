@@ -20,6 +20,14 @@ on:
         options:
           - debug
           - release
+      android_target:
+        description: "Target architecture (aarch64 for modern 64-bit Android phones, or all)"
+        required: false
+        default: "aarch64"
+        type: choice
+        options:
+          - aarch64
+          - all
 
 permissions:
   contents: write
@@ -33,7 +41,7 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Setup JDK 17
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: "17"
@@ -43,10 +51,19 @@ jobs:
         with:
           node-version: "20"
 
+      - name: Cache Gradle
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-${{ runner.os }}-${{ hashFiles('src-tauri/Cargo.toml') }}
+          restore-keys: gradle-${{ runner.os }}-
+
       - name: Install Rust stable and Android targets
         uses: dtolnay/rust-toolchain@stable
         with:
-          targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android
+          targets: aarch64-linux-android,armv7-linux-androideabi,i686-linux-android,x86_64-linux-android
 
       - name: Cache Rust dependencies
         uses: Swatinem/rust-cache@v2
@@ -67,11 +84,11 @@ jobs:
           echo "NDK_HOME=${NDK_DIR}" >> "$GITHUB_ENV"
           echo "Using ANDROID_HOME=${ANDROID_HOME} and NDK_HOME=${NDK_DIR}"
 
-      - name: Install Tauri CLI v2
-        run: cargo install tauri-cli --version "^2" --locked
+      - name: Install Tauri CLI v2 (prebuilt)
+        run: npm install -g @tauri-apps/cli@2
 
       - name: Initialize Tauri Android project
-        run: cargo tauri android init --ci
+        run: tauri android init --ci
 
       - name: Apply MyServer Android overlay (Manifest & SyncthingService)
         run: bash scripts/apply-android-overlay.sh
@@ -82,11 +99,16 @@ jobs:
       - name: Build Android APK
         run: |
           PROFILE="${{ inputs.build_profile || 'debug' }}"
-          if [ "${PROFILE}" = "release" ]; then
-            cargo tauri android build --apk
-          else
-            cargo tauri android build --apk --debug
+          TARGET="${{ inputs.android_target || 'aarch64' }}"
+          ARGS=("--apk")
+          if [ "${PROFILE}" != "release" ]; then
+            ARGS+=("--debug")
           fi
+          if [ "${TARGET}" != "all" ]; then
+            ARGS+=("--target" "${TARGET}")
+          fi
+          echo "Running: tauri android build ${ARGS[*]}"
+          tauri android build "${ARGS[@]}"
 
       - name: Collect built APK files
         run: |

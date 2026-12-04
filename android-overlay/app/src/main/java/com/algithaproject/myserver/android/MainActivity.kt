@@ -5,7 +5,6 @@ import android.os.Build
 import android.os.Bundle
 import android.system.Os
 import androidx.core.view.WindowCompat
-import app.tauri.TauriActivity
 
 class MainActivity : TauriActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
