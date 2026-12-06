@@ -369,7 +369,10 @@
       const list = await window.MyServerAndroidBridge.listServers();
       androidState.servers = list.servers || [];
       androidState.activeServerId = list.active_server_id || saved.id;
-      window.MyServerAndroidBridge.restoreSessionForServer(androidState.activeServerId);
+      const restored = window.MyServerAndroidBridge.restoreSessionForServer(androidState.activeServerId);
+      if (typeof authToken !== 'undefined') authToken = restored.token || '';
+      const remEl = document.getElementById('loginRememberServer');
+      if (remEl) remEl.checked = restored.remember !== false;
       updateServerIndicators();
 
       if (autoStartSync) {
@@ -450,11 +453,18 @@
   async function switchServer(serverId) {
     try {
       if (androidState.activeServerId) {
-        window.MyServerAndroidBridge.stashSessionForServer(androidState.activeServerId);
+        const remEl = document.getElementById('loginRememberServer');
+        window.MyServerAndroidBridge.stashSessionForServer(
+          androidState.activeServerId,
+          remEl ? Boolean(remEl.checked) : undefined
+        );
       }
       const activated = await window.MyServerAndroidBridge.setActiveServer(serverId);
       androidState.activeServerId = activated.id;
-      window.MyServerAndroidBridge.restoreSessionForServer(activated.id);
+      const restored = window.MyServerAndroidBridge.restoreSessionForServer(activated.id);
+      if (typeof authToken !== 'undefined') authToken = restored.token || '';
+      const remEl = document.getElementById('loginRememberServer');
+      if (remEl) remEl.checked = restored.remember !== false;
       updateServerIndicators();
       closeServerManagerModal();
       notify(`Switched to ${activated.name}`, 'ok');
@@ -557,6 +567,22 @@
       }
     }
 
+    const logBox = document.getElementById('syncLogsOutput');
+    if (logBox) {
+      const lines = Array.isArray(st.last_logs) ? st.last_logs : [];
+      logBox.textContent = lines.length ? lines.join('\n') : 'No daemon logs yet.';
+    }
+
+    if (st.options) {
+      const o = st.options;
+      if (document.getElementById('syncOptRecvKbps')) document.getElementById('syncOptRecvKbps').value = o.max_recv_kbps || 0;
+      if (document.getElementById('syncOptSendKbps')) document.getElementById('syncOptSendKbps').value = o.max_send_kbps || 0;
+      if (document.getElementById('syncOptRelays')) document.getElementById('syncOptRelays').checked = Boolean(o.relays_enabled);
+      if (document.getElementById('syncOptGlobalDisc')) document.getElementById('syncOptGlobalDisc').checked = Boolean(o.global_announce_enabled);
+      if (document.getElementById('syncOptLocalDisc')) document.getElementById('syncOptLocalDisc').checked = Boolean(o.local_announce_enabled);
+      if (document.getElementById('syncOptNat')) document.getElementById('syncOptNat').checked = Boolean(o.nat_enabled);
+    }
+
     const foldersWrap = document.getElementById('syncFoldersList');
     if (foldersWrap) {
       if (!st.folders || !st.folders.length) {
@@ -640,11 +666,35 @@
       let st;
       if (action === 'start') st = await window.MyServerAndroidBridge.syncthingStart();
       else if (action === 'stop') st = await window.MyServerAndroidBridge.syncthingStop();
+      else if (action === 'rescan-all') st = await window.MyServerAndroidBridge.syncthingRescanAll();
+      else if (action === 'pause-all') st = await window.MyServerAndroidBridge.syncthingPauseAll(true);
+      else if (action === 'resume-all') st = await window.MyServerAndroidBridge.syncthingPauseAll(false);
       else st = await window.MyServerAndroidBridge.syncthingRestart();
       androidState.syncthingState = st;
       renderSyncthingState(st);
     } catch (err) {
       notify(err.message || 'Syncthing daemon action failed.', 'error');
+    }
+  }
+
+  async function saveSyncthingOptions(ev) {
+    if (ev) ev.preventDefault();
+    try {
+      const opts = {
+        device_name: (androidState.syncthingState?.options?.device_name) || 'MyServer Android',
+        max_recv_kbps: Number(document.getElementById('syncOptRecvKbps')?.value || 0),
+        max_send_kbps: Number(document.getElementById('syncOptSendKbps')?.value || 0),
+        relays_enabled: Boolean(document.getElementById('syncOptRelays')?.checked),
+        global_announce_enabled: Boolean(document.getElementById('syncOptGlobalDisc')?.checked),
+        local_announce_enabled: Boolean(document.getElementById('syncOptLocalDisc')?.checked),
+        nat_enabled: Boolean(document.getElementById('syncOptNat')?.checked),
+      };
+      const st = await window.MyServerAndroidBridge.syncthingUpdateOptions(opts);
+      androidState.syncthingState = st;
+      renderSyncthingState(st);
+      notify('Syncthing settings saved', 'ok');
+    } catch (err) {
+      notify(err.message || 'Failed to save Syncthing settings.', 'error');
     }
   }
 
@@ -849,6 +899,33 @@
     }
   }
 
+  // Sync Android system status bar icons (black in Light Mode, white in Dark Mode, Item 3)
+  function syncNativeSystemBars() {
+    try {
+      const isLight = document.documentElement.getAttribute('data-theme') === 'light';
+      if (window.MyServerNativeAndroid && typeof window.MyServerNativeAndroid.setSystemBarTheme === 'function') {
+        window.MyServerNativeAndroid.setSystemBarTheme(isLight);
+      }
+    } catch (_) {}
+  }
+
+  new MutationObserver(syncNativeSystemBars).observe(document.documentElement, {
+    attributes: true,
+    attributeFilter: ['data-theme'],
+  });
+  syncNativeSystemBars();
+
+  // Persist active server credentials automatically on page hide / login change (Item 10)
+  window.addEventListener('pagehide', () => {
+    if (androidState.activeServerId) {
+      const remEl = document.getElementById('loginRememberServer');
+      window.MyServerAndroidBridge.stashSessionForServer(
+        androidState.activeServerId,
+        remEl ? Boolean(remEl.checked) : undefined
+      );
+    }
+  });
+
   window.bootstrapAndroidShell = bootstrapAndroidShell;
   window.applyAndroidTranslations = applyAndroidTranslations;
   window.openSyncthingView = openSyncthingView;
@@ -864,6 +941,7 @@
     deleteServer,
     openSyncthingView,
     daemonAction,
+    saveSyncthingOptions,
     copyDeviceId,
     openSyncQrModal,
     closeSyncQrModal,

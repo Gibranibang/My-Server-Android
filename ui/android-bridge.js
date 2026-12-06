@@ -31,12 +31,22 @@
     return data;
   }
 
-  function stashSessionForServer(serverId) {
+  function stashSessionForServer(serverId, rememberOverride) {
     if (!serverId) return;
     try {
+      const existingRaw = localStorage.getItem(SERVER_TOKEN_PREFIX + serverId);
+      const existing = existingRaw ? JSON.parse(existingRaw) : {};
+      const remember = typeof rememberOverride === 'boolean'
+        ? rememberOverride
+        : (typeof existing.remember === 'boolean' ? existing.remember : true);
+      if (!remember) {
+        localStorage.setItem(SERVER_TOKEN_PREFIX + serverId, JSON.stringify({ tok: '', refresh: '', vault: '', remember: false }));
+        return;
+      }
       const tok = localStorage.getItem('myserver_auth_token') || '';
+      const refresh = localStorage.getItem('myserver_refresh_token') || '';
       const vault = localStorage.getItem('myserver_account_vault_v1') || '';
-      localStorage.setItem(SERVER_TOKEN_PREFIX + serverId, JSON.stringify({ tok, vault }));
+      localStorage.setItem(SERVER_TOKEN_PREFIX + serverId, JSON.stringify({ tok, refresh, vault, remember: true }));
     } catch (_) {}
   }
 
@@ -45,15 +55,23 @@
       const raw = serverId ? localStorage.getItem(SERVER_TOKEN_PREFIX + serverId) : null;
       if (raw) {
         const parsed = JSON.parse(raw);
-        if (parsed.tok) localStorage.setItem('myserver_auth_token', parsed.tok);
+        const remember = parsed.remember !== false;
+        if (remember && parsed.tok) localStorage.setItem('myserver_auth_token', parsed.tok);
         else localStorage.removeItem('myserver_auth_token');
-        if (parsed.vault) localStorage.setItem('myserver_account_vault_v1', parsed.vault);
+        if (remember && parsed.refresh) localStorage.setItem('myserver_refresh_token', parsed.refresh);
+        else localStorage.removeItem('myserver_refresh_token');
+        if (remember && parsed.vault) localStorage.setItem('myserver_account_vault_v1', parsed.vault);
         else localStorage.removeItem('myserver_account_vault_v1');
+        return { token: remember ? (parsed.tok || '') : '', remember };
       } else {
         localStorage.removeItem('myserver_auth_token');
+        localStorage.removeItem('myserver_refresh_token');
         localStorage.removeItem('myserver_account_vault_v1');
+        return { token: '', remember: true };
       }
-    } catch (_) {}
+    } catch (_) {
+      return { token: '', remember: true };
+    }
   }
 
   window.MyServerAndroidBridge = {
@@ -110,6 +128,18 @@
 
     syncthingRestart() {
       return invokeOrFetch('syncthing_restart', {}, 'POST', '/_android/syncthing/restart', {});
+    },
+
+    syncthingRescanAll() {
+      return invokeOrFetch('syncthing_rescan_all', {}, 'POST', '/_android/syncthing/rescan-all', {});
+    },
+
+    syncthingPauseAll(paused) {
+      return invokeOrFetch('syncthing_pause_all', { paused }, 'POST', '/_android/syncthing/pause-all', { paused });
+    },
+
+    syncthingUpdateOptions(options) {
+      return invokeOrFetch('syncthing_update_options', { options }, 'POST', '/_android/syncthing/options', options);
     },
 
     syncthingAddFolder(input) {

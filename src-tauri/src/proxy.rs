@@ -1,17 +1,16 @@
 //! Local loopback reverse proxy on 127.0.0.1:<ephemeral_port>.
 //!
-//! Forwards `/api/*` and `/s/*` (including SSE streams, chunked uploads, and media Range requests)
-//! to the currently active MyServer Backend profile in `ServerStore`, eliminating CORS and
-//! mixed-content issues in Android WebView while allowing instant hot-switching between servers.
+//! Streams `/api/*` and `/s/*` (including SSE streams, 16 MB speedtest uploads,
+//! multi-GB chunked uploads, and media Range requests) directly to the currently
+//! active MyServer Backend profile with DefaultBodyLimit disabled.
 
 use crate::servers::ServerStore;
 use axum::body::Body;
-use axum::extract::State;
+use axum::extract::{DefaultBodyLimit, State};
 use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, Request, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::{Json, Router};
-use http_body_util::BodyExt;
 use reqwest::Client;
 use serde_json::json;
 use std::sync::Arc;
@@ -77,7 +76,7 @@ async fn forward_to_active_server(
 
     for (name, value) in headers.iter() {
         let lower = name.as_str().to_ascii_lowercase();
-        if lower == "host" || lower == "connection" || lower == "content-length" {
+        if lower == "host" || lower == "connection" || lower == "transfer-encoding" {
             continue;
         }
         if let Ok(v) = value.to_str() {
@@ -85,19 +84,9 @@ async fn forward_to_active_server(
         }
     }
 
-    let body_bytes = match req.into_body().collect().await {
-        Ok(collected) => collected.to_bytes(),
-        Err(e) => {
-            return (
-                StatusCode::BAD_REQUEST,
-                format!("Failed to read request body: {}", e),
-            )
-                .into_response();
-        }
-    };
-
-    if !body_bytes.is_empty() {
-        outgoing = outgoing.body(body_bytes);
+    if method != Method::GET && method != Method::HEAD {
+        let req_stream = req.into_body().into_data_stream();
+        outgoing = outgoing.body(reqwest::Body::wrap_stream(req_stream));
     }
 
     let upstream = match outgoing.send().await {
@@ -148,6 +137,7 @@ pub async fn start_local_proxy(servers: Arc<RwLock<ServerStore>>) -> Result<u16,
         .port();
 
     let client = Client::builder()
+        .danger_accept_invalid_certs(true)
         .build()
         .map_err(|e| format!("Failed to create proxy HTTP client: {}", e))?;
 
@@ -160,6 +150,7 @@ pub async fn start_local_proxy(servers: Arc<RwLock<ServerStore>>) -> Result<u16,
     let app = Router::new()
         .route("/_android/health", get(proxy_health))
         .fallback(forward_to_active_server)
+        .layer(DefaultBodyLimit::disable())
         .layer(CorsLayer::permissive())
         .with_state(state);
 

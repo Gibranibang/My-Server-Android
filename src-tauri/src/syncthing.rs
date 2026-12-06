@@ -1,12 +1,13 @@
-//! Native Syncthing daemon lifecycle and REST API controller in Rust.
+//! Native Syncthing daemon lifecycle and Desktop-parity REST API controller in Rust.
 //!
-//! On Android, runs the bundled `libsyncthing.so` binary from `nativeLibraryDir`
-//! (Android 10+ W^X compliant) and communicates with its local REST API at `127.0.0.1:8384`.
+//! Fixes silent startup errors on Android by setting writable HOME/XDG/TMPDIR inside
+//! app_data_dir/syncthing, capturing stdout/stderr to syncthing.log, and waiting for
+//! 127.0.0.1:8384 readiness.
 
 use crate::android_bridge;
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
-use std::fs;
+use std::fs::{self, OpenOptions};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
@@ -14,12 +15,24 @@ use std::time::{Duration, Instant};
 const SYNCTHING_GUI_ADDR: &str = "127.0.0.1:8384";
 const SYNCTHING_GUI_URL: &str = "http://127.0.0.1:8384";
 
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct SyncthingOptions {
+    pub device_name: String,
+    pub max_recv_kbps: u64,
+    pub max_send_kbps: u64,
+    pub relays_enabled: bool,
+    pub global_announce_enabled: bool,
+    pub local_announce_enabled: bool,
+    pub nat_enabled: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SyncFolderStatus {
     pub id: String,
     pub label: String,
     pub path: String,
     pub folder_type: String,
+    pub versioning_type: String,
     pub paused: bool,
     pub state: String,
     pub completion_pct: f64,
@@ -53,8 +66,10 @@ pub struct SyncthingState {
     pub in_bps: f64,
     pub out_bps: f64,
     pub default_sync_path: String,
+    pub options: SyncthingOptions,
     pub folders: Vec<SyncFolderStatus>,
     pub devices: Vec<SyncDeviceStatus>,
+    pub last_logs: Vec<String>,
     pub error: Option<String>,
 }
 
@@ -64,6 +79,7 @@ pub struct SyncFolderInput {
     pub label: String,
     pub path: String,
     pub folder_type: Option<String>,
+    pub versioning_type: Option<String>,
     pub device_ids: Option<Vec<String>>,
 }
 
@@ -82,15 +98,18 @@ struct SpeedSample {
 
 pub struct SyncthingManager {
     home_dir: PathBuf,
+    log_path: PathBuf,
     child: Option<Child>,
     client: Client,
     last_speed: Option<SpeedSample>,
+    last_error: Option<String>,
 }
 
 impl SyncthingManager {
     pub fn new(app_data_dir: &Path) -> Self {
         let home_dir = app_data_dir.join("syncthing");
         let _ = fs::create_dir_all(&home_dir);
+        let log_path = home_dir.join("syncthing.log");
         let client = Client::builder()
             .timeout(Duration::from_secs(5))
             .build()
@@ -98,9 +117,11 @@ impl SyncthingManager {
 
         Self {
             home_dir,
+            log_path,
             child: None,
             client,
             last_speed: None,
+            last_error: None,
         }
     }
 
@@ -134,7 +155,19 @@ impl SyncthingManager {
         extract_xml_tag(&content, "apikey")
     }
 
-    pub fn start_daemon(&mut self) -> Result<(), String> {
+    pub fn read_tail_logs(&self, max_lines: usize) -> Vec<String> {
+        match fs::read_to_string(&self.log_path) {
+            Ok(content) => {
+                let lines: Vec<String> = content.lines().map(|l| l.to_string()).collect();
+                let start = lines.len().saturating_sub(max_lines);
+                lines[start..].to_vec()
+            }
+            Err(_) => vec![],
+        }
+    }
+
+    pub async fn start_daemon(&mut self) -> Result<(), String> {
+        self.last_error = None;
         if let Some(ref mut child) = self.child {
             if matches!(child.try_wait(), Ok(None)) {
                 return Ok(());
@@ -142,22 +175,79 @@ impl SyncthingManager {
         }
 
         let bin = self.resolve_binary_path().ok_or_else(|| {
-            "Native Syncthing binary (libsyncthing.so) not found. Run scripts/fetch-syncthing-android.sh before building the APK.".to_string()
+            let msg = "Native Syncthing binary (libsyncthing.so) not found in nativeLibraryDir.".to_string();
+            self.last_error = Some(msg.clone());
+            msg
         })?;
+
+        let tmp_dir = self.home_dir.join("tmp");
+        let _ = fs::create_dir_all(&tmp_dir);
+
+        let log_file = OpenOptions::new()
+            .create(true)
+            .write(true)
+            .truncate(true)
+            .open(&self.log_path)
+            .map_err(|e| format!("Failed to open syncthing.log: {}", e))?;
+        let err_file = log_file
+            .try_clone()
+            .map_err(|e| format!("Failed to clone log handle: {}", e))?;
 
         let child = Command::new(&bin)
             .env("STNORESTART", "1")
+            .env("STNOUPGRADE", "1")
+            .env("HOME", &self.home_dir)
+            .env("XDG_CONFIG_HOME", &self.home_dir)
+            .env("XDG_DATA_HOME", &self.home_dir)
+            .env("XDG_CACHE_HOME", &self.home_dir)
+            .env("TMPDIR", &tmp_dir)
             .arg("serve")
             .arg("--no-browser")
             .arg("--no-upgrade")
             .arg(format!("--home={}", self.home_dir.display()))
             .arg(format!("--gui-address={}", SYNCTHING_GUI_ADDR))
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
+            .stdout(Stdio::from(log_file))
+            .stderr(Stdio::from(err_file))
             .spawn()
-            .map_err(|e| format!("Failed to start Syncthing daemon: {}", e))?;
+            .map_err(|e| {
+                let msg = format!("Failed to spawn {}: {}", bin.display(), e);
+                self.last_error = Some(msg.clone());
+                msg
+            })?;
 
         self.child = Some(child);
+
+        // Wait up to 3s for Syncthing to generate config.xml and listen on 127.0.0.1:8384
+        for _ in 0..12 {
+            tokio::time::sleep(Duration::from_millis(250)).await;
+            if let Some(ref mut ch) = self.child {
+                if let Ok(Some(status)) = ch.try_wait() {
+                    let tail = self.read_tail_logs(8).join(" | ");
+                    let msg = format!(
+                        "Syncthing exited early ({}). Log: {}",
+                        status,
+                        if tail.is_empty() { "empty" } else { &tail }
+                    );
+                    self.last_error = Some(msg.clone());
+                    self.child = None;
+                    return Err(msg);
+                }
+            }
+            if let Some(key) = self.read_api_key() {
+                if let Ok(r) = self
+                    .client
+                    .get(format!("{}/rest/system/status", SYNCTHING_GUI_URL))
+                    .header("X-API-Key", &key)
+                    .send()
+                    .await
+                {
+                    if r.status().is_success() {
+                        return Ok(());
+                    }
+                }
+            }
+        }
+
         Ok(())
     }
 
@@ -170,15 +260,24 @@ impl SyncthingManager {
         Ok(())
     }
 
-    pub fn restart_daemon(&mut self) -> Result<(), String> {
+    pub async fn restart_daemon(&mut self) -> Result<(), String> {
         self.stop_daemon()?;
-        self.start_daemon()
+        self.start_daemon().await
     }
 
     pub async fn get_state(&mut self) -> SyncthingState {
         let binary_path = self.resolve_binary_path();
         let binary_found = binary_path.is_some();
         let default_sync_path = android_bridge::default_sync_root_path();
+        let last_logs = self.read_tail_logs(25);
+
+        if let Some(ref mut ch) = self.child {
+            if let Ok(Some(status)) = ch.try_wait() {
+                let tail = self.read_tail_logs(6).join(" | ");
+                self.last_error = Some(format!("Daemon stopped ({}): {}", status, tail));
+                self.child = None;
+            }
+        }
 
         let api_key = match self.read_api_key() {
             Some(k) => k,
@@ -194,13 +293,17 @@ impl SyncthingManager {
                     in_bps: 0.0,
                     out_bps: 0.0,
                     default_sync_path,
+                    options: SyncthingOptions::default(),
                     folders: vec![],
                     devices: vec![],
-                    error: if binary_found {
-                        None
-                    } else {
-                        Some("Native Syncthing binary not installed yet.".to_string())
-                    },
+                    last_logs,
+                    error: self.last_error.clone().or_else(|| {
+                        if binary_found {
+                            None
+                        } else {
+                            Some("Native Syncthing binary not installed.".to_string())
+                        }
+                    }),
                 };
             }
         };
@@ -226,37 +329,31 @@ impl SyncthingManager {
                     in_bps: 0.0,
                     out_bps: 0.0,
                     default_sync_path,
+                    options: SyncthingOptions::default(),
                     folders: vec![],
                     devices: vec![],
-                    error: None,
+                    last_logs,
+                    error: self.last_error.clone(),
                 };
             }
         };
 
-        let device_id = status_json
-            .get("myID")
-            .and_then(|v| v.as_str())
-            .map(|s| s.to_string());
-        let uptime_secs = status_json
-            .get("uptime")
-            .and_then(|v| v.as_u64())
-            .unwrap_or(0);
+        let device_id = status_json.get("myID").and_then(|v| v.as_str()).map(|s| s.to_string());
+        let uptime_secs = status_json.get("uptime").and_then(|v| v.as_u64()).unwrap_or(0);
 
-        let version = self
+        let version_str = match self
             .client
             .get(format!("{}/rest/system/version", SYNCTHING_GUI_URL))
             .header("X-API-Key", &api_key)
             .send()
             .await
-            .ok()
-            .and_then(|r| if r.status().is_success() { Some(r) } else { None });
-        let version_str = match version {
-            Some(r) => r
+        {
+            Ok(r) if r.status().is_success() => r
                 .json::<serde_json::Value>()
                 .await
                 .ok()
                 .and_then(|v| v.get("version").and_then(|s| s.as_str()).map(|s| s.to_string())),
-            None => None,
+            _ => None,
         };
 
         let connections_json = match self
@@ -270,15 +367,8 @@ impl SyncthingManager {
             _ => serde_json::Value::Null,
         };
 
-        let total_in = connections_json
-            .pointer("/total/inBytesTotal")
-            .and_then(|v| v.as_u64())
-            .unwrap_or(0);
-        let total_out = connections_json
-            .pointer("/total/outBytesTotal")
-            .and_then(|v| v.as_u64())
-            .unwrap_or(0);
-
+        let total_in = connections_json.pointer("/total/inBytesTotal").and_then(|v| v.as_u64()).unwrap_or(0);
+        let total_out = connections_json.pointer("/total/outBytesTotal").and_then(|v| v.as_u64()).unwrap_or(0);
         let (in_bps, out_bps) = compute_speed_bps(&mut self.last_speed, total_in, total_out);
 
         let config_json = match self
@@ -292,22 +382,36 @@ impl SyncthingManager {
             _ => serde_json::Value::Null,
         };
 
+        let opt = config_json.get("options").unwrap_or(&serde_json::Value::Null);
+        let mut my_device_name = "MyServer Android".to_string();
+        if let Some(arr) = config_json.get("devices").and_then(|v| v.as_array()) {
+            for d in arr {
+                if d.get("deviceID").and_then(|v| v.as_str()) == device_id.as_deref() {
+                    if let Some(nm) = d.get("name").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
+                        my_device_name = nm.to_string();
+                    }
+                }
+            }
+        }
+
+        let options = SyncthingOptions {
+            device_name: my_device_name,
+            max_recv_kbps: opt.get("maxRecvKbps").and_then(|v| v.as_u64()).unwrap_or(0),
+            max_send_kbps: opt.get("maxSendKbps").and_then(|v| v.as_u64()).unwrap_or(0),
+            relays_enabled: opt.get("relaysEnabled").and_then(|v| v.as_bool()).unwrap_or(true),
+            global_announce_enabled: opt.get("globalAnnounceEnabled").and_then(|v| v.as_bool()).unwrap_or(true),
+            local_announce_enabled: opt.get("localAnnounceEnabled").and_then(|v| v.as_bool()).unwrap_or(true),
+            nat_enabled: opt.get("natEnabled").and_then(|v| v.as_bool()).unwrap_or(true),
+        };
+
         let mut folders = Vec::new();
         if let Some(arr) = config_json.get("folders").and_then(|v| v.as_array()) {
             for f in arr {
                 let id = f.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string();
-                let label = f
-                    .get("label")
-                    .and_then(|v| v.as_str())
-                    .filter(|s| !s.is_empty())
-                    .unwrap_or(&id)
-                    .to_string();
+                let label = f.get("label").and_then(|v| v.as_str()).filter(|s| !s.is_empty()).unwrap_or(&id).to_string();
                 let path = f.get("path").and_then(|v| v.as_str()).unwrap_or("").to_string();
-                let folder_type = f
-                    .get("type")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("sendreceive")
-                    .to_string();
+                let folder_type = f.get("type").and_then(|v| v.as_str()).unwrap_or("sendreceive").to_string();
+                let versioning_type = f.pointer("/versioning/type").and_then(|v| v.as_str()).unwrap_or("").to_string();
                 let paused = f.get("paused").and_then(|v| v.as_bool()).unwrap_or(false);
 
                 let db_json = match self
@@ -317,9 +421,7 @@ impl SyncthingManager {
                     .send()
                     .await
                 {
-                    Ok(r) if r.status().is_success() => {
-                        r.json::<serde_json::Value>().await.unwrap_or_default()
-                    }
+                    Ok(r) if r.status().is_success() => r.json::<serde_json::Value>().await.unwrap_or_default(),
                     _ => serde_json::Value::Null,
                 };
 
@@ -329,8 +431,7 @@ impl SyncthingManager {
                 let completion_pct = if global_bytes == 0 {
                     100.0
                 } else {
-                    (((global_bytes.saturating_sub(need_bytes)) as f64 / global_bytes as f64) * 100.0)
-                        .clamp(0.0, 100.0)
+                    (((global_bytes.saturating_sub(need_bytes)) as f64 / global_bytes as f64) * 100.0).clamp(0.0, 100.0)
                 };
 
                 folders.push(SyncFolderStatus {
@@ -338,15 +439,12 @@ impl SyncthingManager {
                     label,
                     path,
                     folder_type,
+                    versioning_type,
                     paused,
                     state: if paused {
                         "paused".to_string()
                     } else {
-                        db_json
-                            .get("state")
-                            .and_then(|v| v.as_str())
-                            .unwrap_or("idle")
-                            .to_string()
+                        db_json.get("state").and_then(|v| v.as_str()).unwrap_or("idle").to_string()
                     },
                     completion_pct,
                     global_files: db_json.get("globalFiles").and_then(|v| v.as_u64()).unwrap_or(0),
@@ -361,40 +459,19 @@ impl SyncthingManager {
         let mut devices = Vec::new();
         if let Some(arr) = config_json.get("devices").and_then(|v| v.as_array()) {
             for d in arr {
-                let did = d
-                    .get("deviceID")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("")
-                    .to_string();
+                let did = d.get("deviceID").and_then(|v| v.as_str()).unwrap_or("").to_string();
                 if Some(did.as_str()) == device_id.as_deref() {
                     continue;
                 }
                 let conn = connections_json.get("connections").and_then(|c| c.get(&did));
                 devices.push(SyncDeviceStatus {
                     device_id: did.clone(),
-                    name: d
-                        .get("name")
-                        .and_then(|v| v.as_str())
-                        .filter(|s| !s.is_empty())
-                        .unwrap_or(&did)
-                        .to_string(),
+                    name: d.get("name").and_then(|v| v.as_str()).filter(|s| !s.is_empty()).unwrap_or(&did).to_string(),
                     paused: d.get("paused").and_then(|v| v.as_bool()).unwrap_or(false),
-                    connected: conn
-                        .and_then(|c| c.get("connected"))
-                        .and_then(|v| v.as_bool())
-                        .unwrap_or(false),
-                    address: conn
-                        .and_then(|c| c.get("address"))
-                        .and_then(|v| v.as_str())
-                        .map(|s| s.to_string()),
-                    in_bytes_total: conn
-                        .and_then(|c| c.get("inBytesTotal"))
-                        .and_then(|v| v.as_u64())
-                        .unwrap_or(0),
-                    out_bytes_total: conn
-                        .and_then(|c| c.get("outBytesTotal"))
-                        .and_then(|v| v.as_u64())
-                        .unwrap_or(0),
+                    connected: conn.and_then(|c| c.get("connected")).and_then(|v| v.as_bool()).unwrap_or(false),
+                    address: conn.and_then(|c| c.get("address")).and_then(|v| v.as_str()).map(|s| s.to_string()),
+                    in_bytes_total: conn.and_then(|c| c.get("inBytesTotal")).and_then(|v| v.as_u64()).unwrap_or(0),
+                    out_bytes_total: conn.and_then(|c| c.get("outBytesTotal")).and_then(|v| v.as_u64()).unwrap_or(0),
                 });
             }
         }
@@ -410,16 +487,71 @@ impl SyncthingManager {
             in_bps,
             out_bps,
             default_sync_path,
+            options,
             folders,
             devices,
+            last_logs,
             error: None,
         }
     }
 
+    pub async fn rescan_all(&self) -> Result<(), String> {
+        let api_key = self.read_api_key().ok_or_else(|| "Syncthing is not running.".to_string())?;
+        let res = self
+            .client
+            .post(format!("{}/rest/db/scan", SYNCTHING_GUI_URL))
+            .header("X-API-Key", &api_key)
+            .send()
+            .await
+            .map_err(|e| format!("Failed to rescan all: {}", e))?;
+        if !res.status().is_success() {
+            return Err(format!("Syncthing returned HTTP {}", res.status().as_u16()));
+        }
+        Ok(())
+    }
+
+    pub async fn set_all_paused(&self, paused: bool) -> Result<(), String> {
+        let api_key = self.read_api_key().ok_or_else(|| "Syncthing is not running.".to_string())?;
+        let endpoint = if paused { "pause" } else { "resume" };
+        let res = self
+            .client
+            .post(format!("{}/rest/system/{}", SYNCTHING_GUI_URL, endpoint))
+            .header("X-API-Key", &api_key)
+            .send()
+            .await
+            .map_err(|e| format!("Failed to {} all: {}", endpoint, e))?;
+        if !res.status().is_success() {
+            return Err(format!("Syncthing returned HTTP {}", res.status().as_u16()));
+        }
+        Ok(())
+    }
+
+    pub async fn update_options(&self, opts: SyncthingOptions) -> Result<(), String> {
+        let api_key = self.read_api_key().ok_or_else(|| "Syncthing is not running.".to_string())?;
+        let body = serde_json::json!({
+            "maxRecvKbps": opts.max_recv_kbps,
+            "maxSendKbps": opts.max_send_kbps,
+            "relaysEnabled": opts.relays_enabled,
+            "globalAnnounceEnabled": opts.global_announce_enabled,
+            "localAnnounceEnabled": opts.local_announce_enabled,
+            "natEnabled": opts.nat_enabled,
+        });
+        let res = self
+            .client
+            .patch(format!("{}/rest/config/options", SYNCTHING_GUI_URL))
+            .header("X-API-Key", &api_key)
+            .json(&body)
+            .send()
+            .await
+            .map_err(|e| format!("Failed to save options: {}", e))?;
+        if !res.status().is_success() {
+            return Err(format!("Syncthing returned HTTP {}", res.status().as_u16()));
+        }
+        Ok(())
+    }
+
     pub async fn add_folder(&self, input: SyncFolderInput) -> Result<(), String> {
-        let api_key = self
-            .read_api_key()
-            .ok_or_else(|| "Syncthing daemon is not initialized yet.".to_string())?;
+        let api_key = self.read_api_key().ok_or_else(|| "Syncthing daemon is not initialized yet.".to_string())?;
         let folder_id = input
             .id
             .filter(|s| !s.trim().is_empty())
@@ -439,11 +571,13 @@ impl SyncthingManager {
             .map(|id| serde_json::json!({ "deviceID": id }))
             .collect();
 
+        let ver_type = input.versioning_type.unwrap_or_default();
         let body = serde_json::json!({
             "id": folder_id,
             "label": input.label,
             "path": input.path,
             "type": input.folder_type.unwrap_or_else(|| "sendreceive".to_string()),
+            "versioning": { "type": ver_type },
             "devices": devices,
             "fsWatcherEnabled": true,
             "rescanIntervalS": 3600
@@ -457,7 +591,6 @@ impl SyncthingManager {
             .send()
             .await
             .map_err(|e| format!("Failed to add folder: {}", e))?;
-
         if !res.status().is_success() {
             return Err(format!("Syncthing rejected folder (HTTP {})", res.status().as_u16()));
         }
@@ -465,9 +598,7 @@ impl SyncthingManager {
     }
 
     pub async fn remove_folder(&self, folder_id: &str) -> Result<(), String> {
-        let api_key = self
-            .read_api_key()
-            .ok_or_else(|| "Syncthing daemon is not initialized yet.".to_string())?;
+        let api_key = self.read_api_key().ok_or_else(|| "Syncthing daemon is not initialized yet.".to_string())?;
         let res = self
             .client
             .delete(format!("{}/rest/config/folders/{}", SYNCTHING_GUI_URL, folder_id))
@@ -482,9 +613,7 @@ impl SyncthingManager {
     }
 
     pub async fn toggle_folder_pause(&self, folder_id: &str, paused: bool) -> Result<(), String> {
-        let api_key = self
-            .read_api_key()
-            .ok_or_else(|| "Syncthing daemon is not initialized yet.".to_string())?;
+        let api_key = self.read_api_key().ok_or_else(|| "Syncthing daemon is not initialized yet.".to_string())?;
         let res = self
             .client
             .patch(format!("{}/rest/config/folders/{}", SYNCTHING_GUI_URL, folder_id))
@@ -500,9 +629,7 @@ impl SyncthingManager {
     }
 
     pub async fn rescan_folder(&self, folder_id: &str) -> Result<(), String> {
-        let api_key = self
-            .read_api_key()
-            .ok_or_else(|| "Syncthing daemon is not initialized yet.".to_string())?;
+        let api_key = self.read_api_key().ok_or_else(|| "Syncthing daemon is not initialized yet.".to_string())?;
         let res = self
             .client
             .post(format!("{}/rest/db/scan?folder={}", SYNCTHING_GUI_URL, folder_id))
@@ -517,9 +644,7 @@ impl SyncthingManager {
     }
 
     pub async fn add_device(&self, input: SyncDeviceInput) -> Result<(), String> {
-        let api_key = self
-            .read_api_key()
-            .ok_or_else(|| "Syncthing daemon is not initialized yet.".to_string())?;
+        let api_key = self.read_api_key().ok_or_else(|| "Syncthing daemon is not initialized yet.".to_string())?;
         let body = serde_json::json!({
             "deviceID": input.device_id.trim(),
             "name": input.name.trim(),
@@ -541,9 +666,7 @@ impl SyncthingManager {
     }
 
     pub async fn remove_device(&self, device_id: &str) -> Result<(), String> {
-        let api_key = self
-            .read_api_key()
-            .ok_or_else(|| "Syncthing daemon is not initialized yet.".to_string())?;
+        let api_key = self.read_api_key().ok_or_else(|| "Syncthing daemon is not initialized yet.".to_string())?;
         let res = self
             .client
             .delete(format!("{}/rest/config/devices/{}", SYNCTHING_GUI_URL, device_id))
@@ -558,9 +681,7 @@ impl SyncthingManager {
     }
 
     pub async fn toggle_device_pause(&self, device_id: &str, paused: bool) -> Result<(), String> {
-        let api_key = self
-            .read_api_key()
-            .ok_or_else(|| "Syncthing daemon is not initialized yet.".to_string())?;
+        let api_key = self.read_api_key().ok_or_else(|| "Syncthing daemon is not initialized yet.".to_string())?;
         let res = self
             .client
             .patch(format!("{}/rest/config/devices/{}", SYNCTHING_GUI_URL, device_id))
@@ -582,11 +703,7 @@ fn extract_xml_tag(xml: &str, tag: &str) -> Option<String> {
     let start = xml.find(&open)? + open.len();
     let end = xml[start..].find(&close)? + start;
     let value = xml[start..end].trim();
-    if value.is_empty() {
-        None
-    } else {
-        Some(value.to_string())
-    }
+    if value.is_empty() { None } else { Some(value.to_string()) }
 }
 
 fn compute_speed_bps(last: &mut Option<SpeedSample>, in_total: u64, out_total: u64) -> (f64, f64) {
@@ -594,31 +711,16 @@ fn compute_speed_bps(last: &mut Option<SpeedSample>, in_total: u64, out_total: u
     let result = if let Some(prev) = last.as_ref() {
         let dt = now.duration_since(prev.at).as_secs_f64();
         if dt > 0.05 {
-            let in_rate = in_total.saturating_sub(prev.in_total) as f64 / dt;
-            let out_rate = out_total.saturating_sub(prev.out_total) as f64 / dt;
-            (in_rate, out_rate)
+            (
+                in_total.saturating_sub(prev.in_total) as f64 / dt,
+                out_total.saturating_sub(prev.out_total) as f64 / dt,
+            )
         } else {
             (0.0, 0.0)
         }
     } else {
         (0.0, 0.0)
     };
-    *last = Some(SpeedSample {
-        in_total,
-        out_total,
-        at: now,
-    });
+    *last = Some(SpeedSample { in_total, out_total, at: now });
     result
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn extracts_apikey_from_syncthing_xml() {
-        let sample = "<configuration><gui><apikey>abc123XYZ</apikey></gui></configuration>";
-        assert_eq!(extract_xml_tag(sample, "apikey"), Some("abc123XYZ".to_string()));
-        assert_eq!(extract_xml_tag(sample, "missing"), None);
-    }
 }

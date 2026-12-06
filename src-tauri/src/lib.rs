@@ -11,7 +11,9 @@ use servers::{
     ServerProfile, ServerStore, ServerStoreData,
 };
 use std::sync::Arc;
-use syncthing::{SyncDeviceInput, SyncFolderInput, SyncthingManager, SyncthingState};
+use syncthing::{
+    SyncDeviceInput, SyncFolderInput, SyncthingManager, SyncthingOptions, SyncthingState,
+};
 use tauri::{Manager, State};
 use tokio::sync::{Mutex, RwLock};
 
@@ -88,7 +90,7 @@ async fn syncthing_get_state(state: State<'_, AppState>) -> Result<SyncthingStat
 #[tauri::command]
 async fn syncthing_start(state: State<'_, AppState>) -> Result<SyncthingState, String> {
     let mut mgr = state.syncthing.lock().await;
-    mgr.start_daemon()?;
+    mgr.start_daemon().await?;
     Ok(mgr.get_state().await)
 }
 
@@ -102,7 +104,31 @@ async fn syncthing_stop(state: State<'_, AppState>) -> Result<SyncthingState, St
 #[tauri::command]
 async fn syncthing_restart(state: State<'_, AppState>) -> Result<SyncthingState, String> {
     let mut mgr = state.syncthing.lock().await;
-    mgr.restart_daemon()?;
+    mgr.restart_daemon().await?;
+    Ok(mgr.get_state().await)
+}
+
+#[tauri::command]
+async fn syncthing_rescan_all(state: State<'_, AppState>) -> Result<SyncthingState, String> {
+    let mut mgr = state.syncthing.lock().await;
+    mgr.rescan_all().await?;
+    Ok(mgr.get_state().await)
+}
+
+#[tauri::command]
+async fn syncthing_pause_all(state: State<'_, AppState>, paused: bool) -> Result<SyncthingState, String> {
+    let mut mgr = state.syncthing.lock().await;
+    mgr.set_all_paused(paused).await?;
+    Ok(mgr.get_state().await)
+}
+
+#[tauri::command]
+async fn syncthing_update_options(
+    state: State<'_, AppState>,
+    options: SyncthingOptions,
+) -> Result<SyncthingState, String> {
+    let mut mgr = state.syncthing.lock().await;
+    mgr.update_options(options).await?;
     Ok(mgr.get_state().await)
 }
 
@@ -214,6 +240,9 @@ pub fn run() {
             syncthing_start,
             syncthing_stop,
             syncthing_restart,
+            syncthing_rescan_all,
+            syncthing_pause_all,
+            syncthing_update_options,
             syncthing_add_folder,
             syncthing_remove_folder,
             syncthing_toggle_folder_pause,
