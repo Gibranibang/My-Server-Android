@@ -55,11 +55,27 @@ class MainActivity : TauriActivity() {
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
-        if (hasFocus && ClipboardSyncClient.isSendTextEnabled(this)) {
-            val text = readClipboardText().trim()
-            if (text.isNotEmpty() && !text.startsWith("content://")) {
-                ClipboardSyncClient.pushTextAsync(this, text, force = false)
+        if (!hasFocus) return
+        try {
+            val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
+            val clip = cm.primaryClip ?: return
+            if (clip.itemCount <= 0) return
+            val item = clip.getItemAt(0)
+            val uri = item.uri
+            val uriMime = if (uri != null) (contentResolver.getType(uri) ?: "") else ""
+            if (uri != null && (uriMime.startsWith("image/", true) || clip.description?.hasMimeType("image/*") == true)) {
+                if (ClipboardSyncClient.isSendImageEnabled(this)) {
+                    ClipboardSyncClient.pushClipboardImageUriAsync(this, uri, force = false)
+                }
+                return
             }
+            if (ClipboardSyncClient.isSendTextEnabled(this)) {
+                val text = item.coerceToText(this)?.toString()?.trim() ?: ""
+                if (text.isNotEmpty() && !text.startsWith("content://")) {
+                    ClipboardSyncClient.pushTextAsync(this, text, force = false)
+                }
+            }
+        } catch (_: Exception) {
         }
     }
 

@@ -6,9 +6,11 @@ import android.os.Build
 import android.provider.MediaStore
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.ByteArrayOutputStream
 import java.io.DataOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
+import java.security.MessageDigest
 import java.util.UUID
 import java.util.concurrent.Executors
 
@@ -26,6 +28,7 @@ object ClipboardSyncClient {
     private const val KEY_RECEIVE_IMAGE = "receive_image"
     private const val KEY_LAST_SENT_TEXT = "last_sent_text"
     private const val KEY_LAST_RECEIVED_TEXT = "last_received_text"
+    private const val KEY_LAST_SENT_IMAGE_HASH = "last_sent_image_hash"
     private const val KEY_LAST_CLIP_ID = "last_clip_id"
     private const val KEY_LAST_REMOTE_WRITE_MS = "last_remote_write_ms"
     private const val KEY_AUTO_DELETE_MINUTES = "auto_delete_minutes"
@@ -295,14 +298,81 @@ object ClipboardSyncClient {
         }
     }
 
+    private fun sha256Hex(bytes: ByteArray): String {
+        val md = MessageDigest.getInstance("SHA-256")
+        return md.digest(bytes).joinToString("") { "%02x".format(it) }
+    }
+
+    fun pushClipboardImageUriAsync(
+        context: Context,
+        uri: Uri,
+        force: Boolean = false,
+        onDone: ((Boolean) -> Unit)? = null
+    ) {
+        if (!force && !isSendImageEnabled(context)) {
+            onDone?.invoke(false)
+            return
+        }
+        executor.execute {
+            try {
+                val mime = context.contentResolver.getType(uri) ?: "image/png"
+                if (!mime.startsWith("image/", ignoreCase = true)) {
+                    onDone?.invoke(false)
+                    return@execute
+                }
+                val baos = ByteArrayOutputStream()
+                val buf = ByteArray(16384)
+                var total = 0
+                val maxBytes = 15 * 1024 * 1024
+                context.contentResolver.openInputStream(uri)?.use { inp ->
+                    while (true) {
+                        val n = inp.read(buf)
+                        if (n <= 0) break
+                        total += n
+                        if (total > maxBytes) {
+                            onDone?.invoke(false)
+                            return@execute
+                        }
+                        baos.write(buf, 0, n)
+                    }
+                } ?: run {
+                    onDone?.invoke(false)
+                    return@execute
+                }
+                val bytes = baos.toByteArray()
+                if (bytes.isEmpty()) {
+                    onDone?.invoke(false)
+                    return@execute
+                }
+                val ext = when {
+                    mime.contains("jpeg", true) || mime.contains("jpg", true) -> "jpg"
+                    mime.contains("webp", true) -> "webp"
+                    mime.contains("gif", true) -> "gif"
+                    else -> "png"
+                }
+                pushImageBytesAsync(
+                    context,
+                    bytes,
+                    "clipboard_image_${System.currentTimeMillis()}.$ext",
+                    mime,
+                    force = force,
+                    onDone = onDone
+                )
+            } catch (_: Exception) {
+                onDone?.invoke(false)
+            }
+        }
+    }
+
     fun pushImageBytesAsync(
         context: Context,
         bytes: ByteArray,
         filename: String,
         mimeType: String,
+        force: Boolean = false,
         onDone: ((Boolean) -> Unit)? = null
     ) {
-        if (!isSendImageEnabled(context)) {
+        if (!force && !isSendImageEnabled(context)) {
             onDone?.invoke(false)
             return
         }
@@ -310,11 +380,23 @@ object ClipboardSyncClient {
             onDone?.invoke(false)
             return
         }
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val digest = try { sha256Hex(bytes) } catch (_: Exception) { "" }
+        if (!force && digest.isNotEmpty()) {
+            val lastHash = prefs.getString(KEY_LAST_SENT_IMAGE_HASH, "") ?: ""
+            if (digest == lastHash) {
+                onDone?.invoke(false)
+                return
+            }
+        }
         val baseUrl = getBackendUrl(context)
         val token = getAuthToken(context)
         if (baseUrl.isEmpty() || token.isEmpty()) {
             onDone?.invoke(false)
             return
+        }
+        if (digest.isNotEmpty()) {
+            prefs.edit().putString(KEY_LAST_SENT_IMAGE_HASH, digest).apply()
         }
 
         executor.execute {

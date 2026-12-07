@@ -20,7 +20,7 @@ class ClipboardAccessibilityService : AccessibilityService() {
     private val mainHandler = Handler(Looper.getMainLooper())
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        if (event == null || !ClipboardSyncClient.isSendTextEnabled(this)) return
+        if (event == null || (!ClipboardSyncClient.isSendTextEnabled(this) && !ClipboardSyncClient.isSendImageEnabled(this))) return
 
         val pkg = event.packageName?.toString() ?: ""
         if (pkg == packageName || pkg == "com.android.systemui") return
@@ -98,7 +98,8 @@ class ClipboardAccessibilityService : AccessibilityService() {
             type == AccessibilityEvent.TYPE_ANNOUNCEMENT
         ) {
             return texts.any { t ->
-                t.contains("copied") || t.contains("disalin") || t.contains("papan klip")
+                t.contains("copied") || t.contains("disalin") || t.contains("papan klip") ||
+                    t.contains("gambar disalin") || t.contains("image copied")
             }
         }
         return false
@@ -109,7 +110,18 @@ class ClipboardAccessibilityService : AccessibilityService() {
             val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return false
             val clip = cm.primaryClip ?: return false
             if (clip.itemCount <= 0) return false
-            val text = clip.getItemAt(0).coerceToText(this)?.toString()?.trim() ?: return false
+            val item = clip.getItemAt(0)
+            val uri = item.uri
+            val uriMime = if (uri != null) (contentResolver.getType(uri) ?: "") else ""
+            if (uri != null && (uriMime.startsWith("image/", true) || clip.description?.hasMimeType("image/*") == true)) {
+                if (ClipboardSyncClient.isSendImageEnabled(this)) {
+                    ClipboardSyncClient.pushClipboardImageUriAsync(this, uri, force = false)
+                    return true
+                }
+                return false
+            }
+            if (!ClipboardSyncClient.isSendTextEnabled(this)) return false
+            val text = item.coerceToText(this)?.toString()?.trim() ?: return false
             if (text.isNotEmpty() && !text.startsWith("content://")) {
                 ClipboardSyncClient.pushTextAsync(this, text, force = false)
                 true
