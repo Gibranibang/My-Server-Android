@@ -159,7 +159,8 @@ class ClipboardSyncService : Service() {
                                 val rawJson = trimmed.substring(5).trim()
                                 try {
                                     val obj = JSONObject(rawJson)
-                                    val item = obj.optJSONObject("item")
+                                    val dataObj = obj.optJSONObject("data")
+                                    val item = dataObj?.optJSONObject("item") ?: obj.optJSONObject("item")
                                     if (item != null) {
                                         val id = item.optString("id", "")
                                         val dev = item.optString("device_name", "")
