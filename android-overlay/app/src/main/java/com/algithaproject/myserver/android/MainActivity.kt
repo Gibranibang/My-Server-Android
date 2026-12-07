@@ -253,5 +253,53 @@ class MainActivity : TauriActivity() {
         fun setAutoScreenshotSync(enabled: Boolean) {
             activity.setAutoScreenshotSync(enabled)
         }
+
+        @JavascriptInterface
+        fun configureClipboardSync(
+            backendUrl: String,
+            authToken: String,
+            autoScreenshot: Boolean,
+            autoText: Boolean
+        ) {
+            ClipboardSyncClient.saveConfig(activity, backendUrl, authToken, autoScreenshot, autoText)
+            val svcIntent = Intent(activity, ClipboardSyncService::class.java).apply {
+                action = if (autoScreenshot || autoText) {
+                    ClipboardSyncService.ACTION_START
+                } else {
+                    ClipboardSyncService.ACTION_STOP
+                }
+            }
+            try {
+                if ((autoScreenshot || autoText) && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    activity.startForegroundService(svcIntent)
+                } else {
+                    activity.startService(svcIntent)
+                }
+            } catch (_: Exception) {
+            }
+        }
+
+        @JavascriptInterface
+        fun openAccessibilitySettings() {
+            activity.runOnUiThread {
+                try {
+                    activity.startActivity(Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                } catch (_: Exception) {
+                }
+            }
+        }
+
+        @JavascriptInterface
+        fun isAccessibilitySyncEnabled(): Boolean {
+            return try {
+                val enabled = android.provider.Settings.Secure.getString(
+                    activity.contentResolver,
+                    android.provider.Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
+                ) ?: ""
+                enabled.contains("ClipboardAccessibilityService", ignoreCase = true)
+            } catch (_: Exception) {
+                false
+            }
+        }
     }
 }

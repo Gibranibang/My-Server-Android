@@ -6027,9 +6027,9 @@
               <div class="panel-card-header">
                 <div>
                   <h2 class="t-heading">MyServer Android App Update</h2>
-                  <p class="t-meta" id="androidAppUpdateDetail">Installed version: v0.0.3 (checks Gibranibang/My-Server-Android)</p>
+                  <p class="t-meta" id="androidAppUpdateDetail">Installed version: v0.0.4 (checks Gibranibang/My-Server-Android)</p>
                 </div>
-                <span class="chip mono" id="androidAppVersionChip">v0.0.3</span>
+                <span class="chip mono" id="androidAppVersionChip">v0.0.4</span>
               </div>
               <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;">
                 <button type="button" class="btn btn-sec btn-sm" onclick="checkAndroidAppUpdate()">Check Android App Update</button>
@@ -20012,11 +20012,18 @@
       <div class="modal-body" style="display:flex;flex-direction:column;gap:12px;">
         <label style="display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 12px;border:1px solid var(--line);border-radius:10px;background:var(--sec-surface);cursor:pointer;">
           <div>
-            <div class="t-body-strong">Auto-send new screenshots to Desktop</div>
-            <div class="t-meta">Automatically syncs new Android screenshots to your Windows Clipboard. You can also use Android Share -> Send to MyServer Clipboard from any app.</div>
+            <div class="t-body-strong">Background Auto-Screenshot &amp; 2-Way Sync</div>
+            <div class="t-meta">Automatically sends new screenshots to Desktop and receives Desktop Ctrl+C even when the app is closed.</div>
           </div>
-          <input type="checkbox" id="chkAutoScreenshotSync" onchange="toggleAutoScreenshotSync(this.checked)">
+          <input type="checkbox" id="chkAutoScreenshotSync" checked onchange="toggleAutoScreenshotSync(this.checked)">
         </label>
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 12px;border:1px solid var(--line);border-radius:10px;background:var(--bg-surface);">
+          <div>
+            <div class="t-body-strong">Zero-Tap Auto-Copy Text (Accessibility)</div>
+            <div class="t-meta" id="clipA11yStatus">Enable "MyServer Auto Clipboard" in Android Accessibility Settings to auto-send copied text from any app. Or use Quick Settings Tile "Send Clipboard".</div>
+          </div>
+          <button type="button" class="btn btn-sec btn-sm" onclick="window.MyServerNativeAndroid?.openAccessibilitySettings?.()">Settings</button>
+        </div>
         <div class="form-group">
           <label class="form-label" for="clipTextInput">Share Text to Desktop / Mobile</label>
           <textarea class="form-input" id="clipTextInput" rows="3" placeholder="Paste or type text to sync across devices..."></textarea>
@@ -20128,12 +20135,25 @@
     function toggleAutoScreenshotSync(enabled) {
       try {
         localStorage.setItem('myserver_auto_screenshot_sync', enabled ? '1' : '0');
-        if (window.MyServerNativeAndroid && typeof window.MyServerNativeAndroid.setAutoScreenshotSync === 'function') {
-          window.MyServerNativeAndroid.setAutoScreenshotSync(Boolean(enabled));
-        }
-        if (typeof showToast === 'function') showToast(enabled ? 'Auto-screenshot sync enabled' : 'Auto-screenshot sync disabled', 'info');
+        syncBackgroundClipboardConfig();
+        if (typeof showToast === 'function') showToast(enabled ? 'Background sync active' : 'Background sync paused', 'info');
       } catch (_) {}
     }
+
+    function syncBackgroundClipboardConfig() {
+      try {
+        const enabled = localStorage.getItem('myserver_auto_screenshot_sync') !== '0';
+        const chk = document.getElementById('chkAutoScreenshotSync');
+        if (chk) chk.checked = enabled;
+        const tok = (typeof authToken !== 'undefined' && authToken) || localStorage.getItem('myserver_auth_token') || '';
+        const hostEl = document.getElementById('authActiveServerHost');
+        const realUrl = (hostEl && hostEl.textContent && hostEl.textContent.startsWith('http')) ? hostEl.textContent.trim() : '';
+        if (realUrl && tok && window.MyServerNativeAndroid && typeof window.MyServerNativeAndroid.configureClipboardSync === 'function') {
+          window.MyServerNativeAndroid.configureClipboardSync(realUrl, tok, enabled, enabled);
+        }
+      } catch (_) {}
+    }
+    setInterval(syncBackgroundClipboardConfig, 8000);
 
     // Receive Android Share Sheet (ACTION_SEND text/image) and Auto-Screenshot events immediately
     window.__onAndroidShareIntent = async function (payload) {
@@ -20169,14 +20189,14 @@
         const rel = await res.json();
         const latestTag = String(rel.tag_name || '').trim();
         const apkAsset = (rel.assets || []).find((a) => String(a.name || '').endsWith('.apk'));
-        if (latestTag && latestTag !== 'v0.0.3') {
-          if (detail) detail.textContent = `New Android version available: ${latestTag} (installed: v0.0.3)`;
+        if (latestTag && latestTag !== 'v0.0.4') {
+          if (detail) detail.textContent = `New Android version available: ${latestTag} (installed: v0.0.4)`;
           if (dlBtn) {
             dlBtn.href = (apkAsset && apkAsset.browser_download_url) || rel.html_url;
             dlBtn.style.display = 'inline-flex';
           }
         } else {
-          if (detail) detail.textContent = 'You are running the latest MyServer Android version (v0.0.3).';
+          if (detail) detail.textContent = 'You are running the latest MyServer Android version (v0.0.4).';
           if (dlBtn) dlBtn.style.display = 'none';
         }
       } catch (e) {

@@ -20,6 +20,10 @@ fi
 
 mkdir -p "${TARGET_MAIN}/java"
 cp -r "${OVERLAY_JAVA}/." "${TARGET_MAIN}/java/"
+if [ -d "${ROOT_DIR}/android-overlay/app/src/main/res" ]; then
+  mkdir -p "${TARGET_MAIN}/res"
+  cp -r "${ROOT_DIR}/android-overlay/app/src/main/res/." "${TARGET_MAIN}/res/"
+fi
 
 python3 - "${TARGET_MANIFEST}" <<'PY'
 import sys
@@ -80,6 +84,45 @@ if app_el is not None:
         svc.set(attr("enabled"), "true")
         svc.set(attr("exported"), "false")
         svc.set(attr("foregroundServiceType"), "dataSync")
+
+    if ".ClipboardSyncService" not in existing_services:
+        svc = ET.SubElement(app_el, "service")
+        svc.set(attr("name"), ".ClipboardSyncService")
+        svc.set(attr("enabled"), "true")
+        svc.set(attr("exported"), "false")
+        svc.set(attr("foregroundServiceType"), "dataSync")
+
+    if ".ClipboardAccessibilityService" not in existing_services:
+        svc = ET.SubElement(app_el, "service")
+        svc.set(attr("name"), ".ClipboardAccessibilityService")
+        svc.set(attr("label"), "MyServer Auto Clipboard")
+        svc.set(attr("permission"), "android.permission.BIND_ACCESSIBILITY_SERVICE")
+        svc.set(attr("exported"), "false")
+        inf = ET.SubElement(svc, "intent-filter")
+        a = ET.SubElement(inf, "action")
+        a.set(attr("name"), "android.accessibilityservice.AccessibilityService")
+        md = ET.SubElement(svc, "meta-data")
+        md.set(attr("name"), "android.accessibilityservice")
+        md.set(attr("resource"), "@xml/clipboard_accessibility_config")
+
+    if ".ClipboardTileService" not in existing_services:
+        svc = ET.SubElement(app_el, "service")
+        svc.set(attr("name"), ".ClipboardTileService")
+        svc.set(attr("label"), "Send Clipboard")
+        svc.set(attr("icon"), "@android:drawable/stat_notify_sync")
+        svc.set(attr("permission"), "android.permission.BIND_QUICK_SETTINGS_TILE")
+        svc.set(attr("exported"), "true")
+        inf = ET.SubElement(svc, "intent-filter")
+        a = ET.SubElement(inf, "action")
+        a.set(attr("name"), "android.service.quicksettings.action.QS_TILE")
+
+    existing_acts = {el.get(attr("name")) for el in app_el.findall("activity")}
+    if ".ClipboardQuickSendActivity" not in existing_acts:
+        act = ET.SubElement(app_el, "activity")
+        act.set(attr("name"), ".ClipboardQuickSendActivity")
+        act.set(attr("exported"), "false")
+        act.set(attr("excludeFromRecents"), "true")
+        act.set(attr("theme"), "@android:style/Theme.Translucent.NoTitleBar")
 
     # Add Android Share Sheet intent filters (ACTION_SEND text/plain & image/*) on MainActivity
     for act in app_el.findall("activity"):
