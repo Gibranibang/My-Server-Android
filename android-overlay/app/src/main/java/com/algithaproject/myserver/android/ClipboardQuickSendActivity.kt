@@ -14,7 +14,7 @@ import android.widget.Toast
 /**
  * Isolated translucent helper Activity (taskAffinity="", launchMode="singleInstance").
  * Never pulls MainActivity to the foreground. Handles:
- * 1. Android Share Sheet (ACTION_SEND text/* or image/*) -> uploads & shows Toast only.
+ * 1. Android Share Sheet (ACTION_SEND with text or image content) -> uploads & shows Toast only.
  * 2. Quick Settings Tile / Notification / Accessibility copy trigger -> reads primaryClip
  *    (image URI or text), uploads, shows Toast only, and removes its own invisible task.
  */
