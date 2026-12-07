@@ -120,29 +120,21 @@ if app_el is not None:
     if ".ClipboardQuickSendActivity" not in existing_acts:
         act = ET.SubElement(app_el, "activity")
         act.set(attr("name"), ".ClipboardQuickSendActivity")
-        act.set(attr("exported"), "false")
+        act.set(attr("exported"), "true")
+        act.set(attr("taskAffinity"), "")
+        act.set(attr("launchMode"), "singleInstance")
+        act.set(attr("noHistory"), "true")
         act.set(attr("excludeFromRecents"), "true")
         act.set(attr("theme"), "@android:style/Theme.Translucent.NoTitleBar")
-
-    # Add Android Share Sheet intent filters (ACTION_SEND text/plain & image/*) on MainActivity
-    for act in app_el.findall("activity"):
-        act_name = act.get(attr("name")) or ""
-        if act_name.endswith("MainActivity"):
-            has_send = any(
-                a.get(attr("name")) == "android.intent.action.SEND"
-                for inf in act.findall("intent-filter")
-                for a in inf.findall("action")
-            )
-            if not has_send:
-                for mime in ("text/plain", "image/*"):
-                    inf = ET.SubElement(act, "intent-filter")
-                    inf.set(attr("label"), "Send to MyServer Clipboard")
-                    a = ET.SubElement(inf, "action")
-                    a.set(attr("name"), "android.intent.action.SEND")
-                    c = ET.SubElement(inf, "category")
-                    c.set(attr("name"), "android.intent.category.DEFAULT")
-                    d = ET.SubElement(inf, "data")
-                    d.set(attr("mimeType"), mime)
+        for mime in ("text/plain", "image/*"):
+            inf = ET.SubElement(act, "intent-filter")
+            inf.set(attr("label"), "Send to MyServer")
+            a = ET.SubElement(inf, "action")
+            a.set(attr("name"), "android.intent.action.SEND")
+            c = ET.SubElement(inf, "category")
+            c.set(attr("name"), "android.intent.category.DEFAULT")
+            d = ET.SubElement(inf, "data")
+            d.set(attr("mimeType"), mime)
 
 tree.write(manifest_path, encoding="utf-8", xml_declaration=True)
 print(f"Merged MyServer Android manifest attributes into {manifest_path}")

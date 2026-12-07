@@ -3,31 +3,97 @@ package com.algithaproject.myserver.android
 import android.app.Activity
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.widget.Toast
 
 /**
- * Transparent 80ms helper Activity triggered by Quick Settings Tile, Notification
- * "Send Clipboard" button, or Accessibility copy detection. Acquires brief focus
- * (satisfying Android 10+ clipboard rule), reads primaryClip, uploads to
- * MyServer Backend -> Desktop, and finishes immediately.
+ * Isolated translucent helper Activity (taskAffinity="", launchMode="singleInstance").
+ * Never pulls MainActivity to the foreground. Handles:
+ * 1. Android Share Sheet (ACTION_SEND text/* or image/*) -> uploads & shows Toast only.
+ * 2. Quick Settings Tile / Notification / Accessibility copy trigger -> reads primaryClip
+ *    (image URI or text), uploads, shows Toast only, and removes its own invisible task.
  */
 class ClipboardQuickSendActivity : Activity() {
 
     private var dispatched = false
     private var silent = false
 
+    private fun showAppToast(msg: String) {
+        val appCtx = applicationContext
+        Handler(Looper.getMainLooper()).post {
+            try {
+                Toast.makeText(appCtx, msg, Toast.LENGTH_SHORT).show()
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    private fun finishSilently() {
+        try {
+            finishAndRemoveTask()
+        } catch (_: Exception) {
+            finish()
+        }
+        @Suppress("DEPRECATION")
+        overridePendingTransition(0, 0)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         silent = intent?.getBooleanExtra("silent", false) ?: false
         @Suppress("DEPRECATION")
         overridePendingTransition(0, 0)
+
+        if (intent?.action == Intent.ACTION_SEND) {
+            dispatched = true
+            handleShareSendIntent(intent)
+            finishSilently()
+        }
+    }
+
+    private fun handleShareSendIntent(inIntent: Intent) {
+        val type = inIntent.type ?: ""
+        val appCtx = applicationContext
+        try {
+            if (type.startsWith("text/", ignoreCase = true)) {
+                val text = inIntent.getStringExtra(Intent.EXTRA_TEXT)?.trim() ?: ""
+                if (text.isNotEmpty()) {
+                    ClipboardSyncClient.pushTextAsync(appCtx, text, force = true) { ok ->
+                        showAppToast(if (ok) "Text sent to Desktop" else "Failed to send text")
+                    }
+                } else {
+                    showAppToast("Shared text is empty")
+                }
+            } else if (type.startsWith("image/", ignoreCase = true)) {
+                @Suppress("DEPRECATION")
+                val uri: Uri? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    inIntent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
+                } else {
+                    inIntent.getParcelableExtra(Intent.EXTRA_STREAM)
+                }
+                if (uri != null) {
+                    ClipboardSyncClient.pushClipboardImageUriAsync(appCtx, uri, force = true) { ok ->
+                        showAppToast(if (ok) "Image sent to Desktop" else "Failed to send image")
+                    }
+                } else {
+                    showAppToast("No image found")
+                }
+            }
+        } catch (_: Exception) {
+            showAppToast("Failed to share to Desktop")
+        }
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
         if (!hasFocus || dispatched) return
         dispatched = true
+        val appCtx = applicationContext
         try {
             val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
             val clip = cm?.primaryClip
@@ -35,40 +101,30 @@ class ClipboardQuickSendActivity : Activity() {
             val uri = item?.uri
             val uriMime = if (uri != null) (contentResolver.getType(uri) ?: "") else ""
             if (uri != null && (uriMime.startsWith("image/", true) || clip?.description?.hasMimeType("image/*") == true)) {
-                ClipboardSyncClient.pushClipboardImageUriAsync(this, uri, force = !silent) { ok ->
-                    if (!silent) {
-                        runOnUiThread {
-                            Toast.makeText(
-                                applicationContext,
-                                if (ok) "Image sent to Desktop" else "Failed to send image",
-                                Toast.LENGTH_SHORT
-                            ).show()
-                        }
+                ClipboardSyncClient.pushClipboardImageUriAsync(appCtx, uri, force = !silent) { ok ->
+                    if (ok) {
+                        showAppToast("Image sent to Desktop")
+                    } else if (!silent) {
+                        showAppToast("Failed to send image")
                     }
                 }
             } else {
                 val text = item?.coerceToText(this)?.toString()?.trim() ?: ""
                 if (text.isNotEmpty() && !text.startsWith("content://")) {
-                    ClipboardSyncClient.pushTextAsync(this, text, force = !silent) { ok ->
-                        if (!silent) {
-                            runOnUiThread {
-                                Toast.makeText(
-                                    applicationContext,
-                                    if (ok) "Clipboard sent to Desktop" else "Failed to send clipboard",
-                                    Toast.LENGTH_SHORT
-                                ).show()
-                            }
+                    ClipboardSyncClient.pushTextAsync(appCtx, text, force = !silent) { ok ->
+                        if (ok) {
+                            showAppToast("Copied to Desktop")
+                        } else if (!silent) {
+                            showAppToast("Failed to send clipboard")
                         }
                     }
                 } else if (!silent) {
-                    Toast.makeText(applicationContext, "Clipboard is empty", Toast.LENGTH_SHORT).show()
+                    showAppToast("Clipboard is empty")
                 }
             }
         } catch (_: Exception) {
         } finally {
-            finish()
-            @Suppress("DEPRECATION")
-            overridePendingTransition(0, 0)
+            finishSilently()
         }
     }
 }
