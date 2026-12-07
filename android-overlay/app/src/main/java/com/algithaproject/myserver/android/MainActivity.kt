@@ -1,34 +1,36 @@
 package com.algithaproject.myserver.android
 
+import android.Manifest
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
-import android.database.ContentObserver
+import android.content.pm.PackageManager
 import android.graphics.Color
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
-import android.os.Handler
-import android.os.Looper
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
-import android.provider.MediaStore
 import android.system.Os
 import android.util.Base64
 import android.webkit.JavascriptInterface
 import android.webkit.WebView
+import androidx.core.app.ActivityCompat
+import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import org.json.JSONObject
 
 class MainActivity : TauriActivity() {
 
+    companion object {
+        private const val REQ_MEDIA_PERMS = 4108
+    }
+
     private var activeWebView: WebView? = null
     private var pendingSharePayload: String? = null
-    private var screenshotObserver: ContentObserver? = null
-    private var lastScreenshotUri: String = ""
 
     override fun onCreate(savedInstanceState: Bundle?) {
         try {
@@ -42,12 +44,23 @@ class MainActivity : TauriActivity() {
         window.navigationBarColor = Color.TRANSPARENT
         applySystemBarAppearance(isLight = true)
         handleIncomingShareIntent(intent)
+        requestMissingSyncPermissions()
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
         handleIncomingShareIntent(intent)
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus && ClipboardSyncClient.isAutoTextEnabled(this)) {
+            val text = readClipboardText().trim()
+            if (text.isNotEmpty()) {
+                ClipboardSyncClient.pushTextAsync(this, text, force = false)
+            }
+        }
     }
 
     override fun onWebViewCreate(webView: WebView) {
@@ -62,9 +75,41 @@ class MainActivity : TauriActivity() {
         }
     }
 
-    override fun onDestroy() {
-        unregisterScreenshotObserver()
-        super.onDestroy()
+    fun hasMediaPermission(): Boolean {
+        val perm = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            Manifest.permission.READ_MEDIA_IMAGES
+        } else {
+            Manifest.permission.READ_EXTERNAL_STORAGE
+        }
+        return ContextCompat.checkSelfPermission(this, perm) == PackageManager.PERMISSION_GRANTED
+    }
+
+    fun requestMissingSyncPermissions() {
+        val needed = mutableListOf<String>()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            if (ContextCompat.checkSelfPermission(this, Manifest.permission.READ_MEDIA_IMAGES)
+                != PackageManager.PERMISSION_GRANTED
+            ) {
+                needed.add(Manifest.permission.READ_MEDIA_IMAGES)
+            }
+            if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
+                != PackageManager.PERMISSION_GRANTED
+            ) {
+                needed.add(Manifest.permission.POST_NOTIFICATIONS)
+            }
+        } else {
+            if (ContextCompat.checkSelfPermission(this, Manifest.permission.READ_EXTERNAL_STORAGE)
+                != PackageManager.PERMISSION_GRANTED
+            ) {
+                needed.add(Manifest.permission.READ_EXTERNAL_STORAGE)
+            }
+        }
+        if (needed.isNotEmpty()) {
+            try {
+                ActivityCompat.requestPermissions(this, needed.toTypedArray(), REQ_MEDIA_PERMS)
+            } catch (_: Exception) {
+            }
+        }
     }
 
     private fun handleIncomingShareIntent(intent: Intent?) {
@@ -122,56 +167,6 @@ class MainActivity : TauriActivity() {
                 null
             )
         }
-    }
-
-    fun setAutoScreenshotSync(enabled: Boolean) {
-        runOnUiThread {
-            unregisterScreenshotObserver()
-            if (!enabled) return@runOnUiThread
-            val observer = object : ContentObserver(Handler(Looper.getMainLooper())) {
-                override fun onChange(selfChange: Boolean, uri: Uri?) {
-                    super.onChange(selfChange, uri)
-                    if (uri == null) return
-                    val uriStr = uri.toString()
-                    if (uriStr == lastScreenshotUri) return
-                    try {
-                        val proj = arrayOf(
-                            MediaStore.Images.Media.DISPLAY_NAME,
-                            MediaStore.Images.Media.RELATIVE_PATH,
-                            MediaStore.Images.Media.MIME_TYPE
-                        )
-                        contentResolver.query(uri, proj, null, null, null)?.use { c ->
-                            if (c.moveToFirst()) {
-                                val name = c.getString(0) ?: ""
-                                val rel = c.getString(1) ?: ""
-                                val mime = c.getString(2) ?: "image/png"
-                                if (rel.contains("Screenshots", ignoreCase = true) || name.contains("screenshot", ignoreCase = true)) {
-                                    lastScreenshotUri = uriStr
-                                    readUriAndDispatchImage(uri, mime)
-                                }
-                            }
-                        }
-                    } catch (_: Exception) {
-                    }
-                }
-            }
-            screenshotObserver = observer
-            contentResolver.registerContentObserver(
-                MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
-                true,
-                observer
-            )
-        }
-    }
-
-    private fun unregisterScreenshotObserver() {
-        screenshotObserver?.let {
-            try {
-                contentResolver.unregisterContentObserver(it)
-            } catch (_: Exception) {
-            }
-        }
-        screenshotObserver = null
     }
 
     fun applySystemBarAppearance(isLight: Boolean) {
@@ -251,7 +246,20 @@ class MainActivity : TauriActivity() {
 
         @JavascriptInterface
         fun setAutoScreenshotSync(enabled: Boolean) {
-            activity.setAutoScreenshotSync(enabled)
+            // Handled cleanly by ClipboardSyncService in both foreground and background.
+            if (enabled) {
+                activity.runOnUiThread { activity.requestMissingSyncPermissions() }
+            }
+        }
+
+        @JavascriptInterface
+        fun hasMediaPermission(): Boolean {
+            return activity.hasMediaPermission()
+        }
+
+        @JavascriptInterface
+        fun requestMediaPermission() {
+            activity.runOnUiThread { activity.requestMissingSyncPermissions() }
         }
 
         @JavascriptInterface

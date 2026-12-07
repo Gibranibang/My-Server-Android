@@ -7,16 +7,21 @@ import android.os.Bundle
 import android.widget.Toast
 
 /**
- * Transparent 80ms helper Activity triggered by Quick Settings Tile or Notification
- * "Send Clipboard" button. Acquires brief focus (satisfying Android 10+ clipboard rule),
- * reads primaryClip, uploads to MyServer Backend -> Desktop, and finishes immediately.
+ * Transparent 80ms helper Activity triggered by Quick Settings Tile, Notification
+ * "Send Clipboard" button, or Accessibility copy detection. Acquires brief focus
+ * (satisfying Android 10+ clipboard rule), reads primaryClip, uploads to
+ * MyServer Backend -> Desktop, and finishes immediately.
  */
 class ClipboardQuickSendActivity : Activity() {
 
     private var dispatched = false
+    private var silent = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        silent = intent?.getBooleanExtra("silent", false) ?: false
+        @Suppress("DEPRECATION")
+        overridePendingTransition(0, 0)
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
@@ -32,21 +37,25 @@ class ClipboardQuickSendActivity : Activity() {
                 ""
             }
             if (text.isNotEmpty()) {
-                ClipboardSyncClient.pushTextAsync(this, text, force = true) { ok ->
-                    runOnUiThread {
-                        Toast.makeText(
-                            applicationContext,
-                            if (ok) "Clipboard sent to Desktop" else "Failed to send clipboard",
-                            Toast.LENGTH_SHORT
-                        ).show()
+                ClipboardSyncClient.pushTextAsync(this, text, force = !silent) { ok ->
+                    if (!silent) {
+                        runOnUiThread {
+                            Toast.makeText(
+                                applicationContext,
+                                if (ok) "Clipboard sent to Desktop" else "Failed to send clipboard",
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        }
                     }
                 }
-            } else {
+            } else if (!silent) {
                 Toast.makeText(applicationContext, "Clipboard is empty", Toast.LENGTH_SHORT).show()
             }
         } catch (_: Exception) {
         } finally {
             finish()
+            @Suppress("DEPRECATION")
+            overridePendingTransition(0, 0)
         }
     }
 }
