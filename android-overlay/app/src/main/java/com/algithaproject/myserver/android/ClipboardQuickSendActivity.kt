@@ -36,7 +36,7 @@ class ClipboardQuickSendActivity : Activity() {
             } else {
                 ""
             }
-            if (text.isNotEmpty()) {
+            if (text.isNotEmpty() && !text.startsWith("content://")) {
                 ClipboardSyncClient.pushTextAsync(this, text, force = !silent) { ok ->
                     if (!silent) {
                         runOnUiThread {

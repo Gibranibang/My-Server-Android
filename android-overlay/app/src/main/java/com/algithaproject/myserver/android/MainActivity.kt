@@ -55,9 +55,9 @@ class MainActivity : TauriActivity() {
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
-        if (hasFocus && ClipboardSyncClient.isAutoTextEnabled(this)) {
+        if (hasFocus && ClipboardSyncClient.isSendTextEnabled(this)) {
             val text = readClipboardText().trim()
-            if (text.isNotEmpty()) {
+            if (text.isNotEmpty() && !text.startsWith("content://")) {
                 ClipboardSyncClient.pushTextAsync(this, text, force = false)
             }
         }
@@ -269,21 +269,55 @@ class MainActivity : TauriActivity() {
             autoScreenshot: Boolean,
             autoText: Boolean
         ) {
-            ClipboardSyncClient.saveConfig(activity, backendUrl, authToken, autoScreenshot, autoText)
-            val svcIntent = Intent(activity, ClipboardSyncService::class.java).apply {
-                action = if (autoScreenshot || autoText) {
-                    ClipboardSyncService.ACTION_START
-                } else {
-                    ClipboardSyncService.ACTION_STOP
+            configureClipboardSyncV2(
+                backendUrl,
+                authToken,
+                sendText = autoText,
+                receiveText = autoText,
+                sendImage = autoScreenshot,
+                receiveImage = autoScreenshot
+            )
+        }
+
+        @JavascriptInterface
+        fun configureClipboardSyncV2(
+            backendUrl: String,
+            authToken: String,
+            sendText: Boolean,
+            receiveText: Boolean,
+            sendImage: Boolean,
+            receiveImage: Boolean
+        ) {
+            val changed = ClipboardSyncClient.saveGranularConfig(
+                activity,
+                backendUrl,
+                authToken,
+                sendText,
+                receiveText,
+                sendImage,
+                receiveImage
+            )
+            val shouldRun = sendText || receiveText || sendImage || receiveImage
+            if (shouldRun && (!ClipboardSyncService.isRunning || changed)) {
+                val svcIntent = Intent(activity, ClipboardSyncService::class.java).apply {
+                    action = ClipboardSyncService.ACTION_START
                 }
-            }
-            try {
-                if ((autoScreenshot || autoText) && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                    activity.startForegroundService(svcIntent)
-                } else {
+                try {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                        activity.startForegroundService(svcIntent)
+                    } else {
+                        activity.startService(svcIntent)
+                    }
+                } catch (_: Exception) {
+                }
+            } else if (!shouldRun && ClipboardSyncService.isRunning) {
+                val svcIntent = Intent(activity, ClipboardSyncService::class.java).apply {
+                    action = ClipboardSyncService.ACTION_STOP
+                }
+                try {
                     activity.startService(svcIntent)
+                } catch (_: Exception) {
                 }
-            } catch (_: Exception) {
             }
         }
 

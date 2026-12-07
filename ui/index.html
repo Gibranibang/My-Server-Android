@@ -5033,6 +5033,15 @@
                 <span class="nav-text truncate" id="lblNavSyncthing">Syncthing</span>
               </button>
             </li>
+            <li>
+              <button type="button" class="nav-item" id="navSettings" title="Settings" onclick="openGeneralSettingsView()">
+                <svg width="17" height="17" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <circle cx="8" cy="8" r="2.2"/>
+                  <path d="M13.2 8a5.2 5.2 0 0 0-.08-.9l1.38-1.08-1.3-2.25-1.66.66a5.1 5.1 0 0 0-1.56-.9L9.7 1.8H7.1l-.28 1.73a5.1 5.1 0 0 0-1.56.9L3.6 3.77 2.3 6.02l1.38 1.08a5.2 5.2 0 0 0 0 1.8L2.3 9.98l1.3 2.25 1.66-.66c.48.38 1 .68 1.56.9l.28 1.73h2.6l.28-1.73c.56-.22 1.08-.52 1.56-.9l1.66.66 1.3-2.25-1.38-1.08c.05-.3.08-.6.08-.9z"/>
+                </svg>
+                <span class="nav-text truncate" id="lblNavSettings">Settings</span>
+              </button>
+            </li>
             <li id="adminNavSlot" style="display: none;"></li>
           </ul>
         </nav>
@@ -6023,20 +6032,6 @@
               </div>
             </section>
 
-            <section class="panel-card" id="androidAppUpdateCard">
-              <div class="panel-card-header">
-                <div>
-                  <h2 class="t-heading">MyServer Android App Update</h2>
-                  <p class="t-meta" id="androidAppUpdateDetail">Installed version: v0.0.8 (checks Gibranibang/My-Server-Android)</p>
-                </div>
-                <span class="chip mono" id="androidAppVersionChip">v0.0.8</span>
-              </div>
-              <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;">
-                <button type="button" class="btn btn-sec btn-sm" onclick="checkAndroidAppUpdate()">Check Android App Update</button>
-                <button type="button" class="btn btn-primary btn-sm" id="btnDownloadAndroidApk" style="display:none;" onclick="openAndroidApkDownload()">Download Latest APK</button>
-              </div>
-            </section>
-
             <section class="panel-card" id="adminSshCard">
               <div class="panel-card-header">
                 <div>
@@ -6183,6 +6178,95 @@
             </form>
             <pre id="syncLogsOutput" class="mono" style="background:var(--bg-base);border:1px solid var(--line);border-radius:8px;padding:10px;max-height:180px;overflow:auto;font-size:11px;line-height:1.4;white-space:pre-wrap;word-break:break-word;">No daemon logs yet.</pre>
           </section>
+        </div>
+      </div>
+
+      <!-- General Settings View (Accessible by all users without Admin role) -->
+      <div id="settingsView" class="workspace-view" style="display: none;">
+        <header class="topbar">
+          <div class="topbar-left">
+            <button type="button" class="mobile-menu-btn" aria-expanded="false" aria-controls="appSidebar" aria-label="Open navigation menu" onclick="openMobileDrawer()">
+              <svg width="18" height="18" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true">
+                <line x1="2.5" y1="4.5" x2="13.5" y2="4.5"/><line x1="2.5" y1="8" x2="13.5" y2="8"/><line x1="2.5" y1="11.5" x2="13.5" y2="11.5"/>
+              </svg>
+            </button>
+            <h1 id="lblSettingsPageTitle">Settings</h1>
+          </div>
+        </header>
+        <div class="view-scroll">
+          <div class="admin-grid">
+            <section class="panel-card" id="settingsAppearanceCard">
+              <div class="panel-card-header">
+                <div>
+                  <h2 class="t-heading">General &amp; Appearance</h2>
+                  <p class="t-meta">Theme, language, and active server connection.</p>
+                </div>
+              </div>
+              <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;">
+                <button type="button" class="btn btn-sec btn-sm" onclick="toggleTheme()">Toggle Theme (Light / Dark)</button>
+                <button type="button" class="btn btn-sec btn-sm" onclick="toggleLanguage()">Switch Language (ENG / ID)</button>
+                <button type="button" class="btn btn-sec btn-sm" onclick="window.MyServerAndroidUI?.openServerManagerModal?.()">Manage Servers &amp; EasyTier</button>
+              </div>
+            </section>
+
+            <section class="panel-card" id="settingsClipboardCard">
+              <div class="panel-card-header">
+                <div>
+                  <h2 class="t-heading">Universal Clipboard &amp; Screenshot Sync</h2>
+                  <p class="t-meta">Control automatic text and screenshot sync between Android and Desktop.</p>
+                </div>
+                <button type="button" class="btn btn-sec btn-sm" onclick="openClipboardSyncModal()">History &amp; Manual</button>
+              </div>
+              <div style="display:flex;flex-direction:column;gap:8px;">
+                <label style="display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 12px;border:1px solid var(--line);border-radius:10px;background:var(--sec-surface);cursor:pointer;">
+                  <div>
+                    <div class="t-body-strong">Send Text Automatically (HP to Laptop)</div>
+                    <div class="t-meta">Push copied text from Android to Desktop clipboard.</div>
+                  </div>
+                  <input type="checkbox" id="chkSettingsClipSendText" checked onchange="setClipboardPref('send_text', this.checked)">
+                </label>
+                <label style="display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 12px;border:1px solid var(--line);border-radius:10px;background:var(--sec-surface);cursor:pointer;">
+                  <div>
+                    <div class="t-body-strong">Receive Text Automatically (Laptop to HP)</div>
+                    <div class="t-meta">Write Desktop Ctrl+C text into Android clipboard automatically.</div>
+                  </div>
+                  <input type="checkbox" id="chkSettingsClipReceiveText" checked onchange="setClipboardPref('receive_text', this.checked)">
+                </label>
+                <label style="display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 12px;border:1px solid var(--line);border-radius:10px;background:var(--sec-surface);cursor:pointer;">
+                  <div>
+                    <div class="t-body-strong">Send Screenshots Automatically (HP to Laptop)</div>
+                    <div class="t-meta">Detect new Android screenshots and copy them to Desktop clipboard.</div>
+                  </div>
+                  <input type="checkbox" id="chkSettingsClipSendImage" checked onchange="setClipboardPref('send_image', this.checked)">
+                </label>
+                <label style="display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 12px;border:1px solid var(--line);border-radius:10px;background:var(--sec-surface);cursor:pointer;">
+                  <div>
+                    <div class="t-body-strong">Receive Screenshots Automatically (Laptop to HP)</div>
+                    <div class="t-meta">Save Desktop screenshots to Pictures/MyServer with a notification preview.</div>
+                  </div>
+                  <input type="checkbox" id="chkSettingsClipReceiveImage" checked onchange="setClipboardPref('receive_image', this.checked)">
+                </label>
+                <div style="display:flex;flex-wrap:wrap;gap:8px;margin-top:4px;">
+                  <button type="button" class="btn btn-sec btn-sm" id="btnSettingsMediaPerm" onclick="window.MyServerNativeAndroid?.requestMediaPermission?.()">Photos / Media Permission</button>
+                  <button type="button" class="btn btn-sec btn-sm" id="btnSettingsA11yPerm" onclick="window.MyServerNativeAndroid?.openAccessibilitySettings?.()">Accessibility Settings</button>
+                </div>
+              </div>
+            </section>
+
+            <section class="panel-card" id="androidAppUpdateCard">
+              <div class="panel-card-header">
+                <div>
+                  <h2 class="t-heading">MyServer Android App Update</h2>
+                  <p class="t-meta" id="androidAppUpdateDetail">Installed version: v0.0.9 (checks Gibranibang/My-Server-Android)</p>
+                </div>
+                <span class="chip mono" id="androidAppVersionChip">v0.0.9</span>
+              </div>
+              <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;">
+                <button type="button" class="btn btn-sec btn-sm" onclick="checkAndroidAppUpdate()">Check Android App Update</button>
+                <button type="button" class="btn btn-primary btn-sm" id="btnDownloadAndroidApk" style="display:none;" onclick="openAndroidApkDownload()">Download Latest APK</button>
+              </div>
+            </section>
+          </div>
         </div>
       </div>
     </main>
@@ -9357,6 +9441,7 @@
         gallery: document.getElementById('galleryView'),
         'shared-links': document.getElementById('sharedLinksView'),
         syncthing: document.getElementById('syncthingView'),
+        settings: document.getElementById('settingsView'),
         admin: document.getElementById('adminView'),
       };
       document.getElementById('dashboardView').style.display = viewName === 'home' ? 'flex' : 'none';
@@ -9365,6 +9450,8 @@
       document.getElementById('sharedLinksView').style.display = viewName === 'shared-links' ? 'flex' : 'none';
       const syncEl = document.getElementById('syncthingView');
       if (syncEl) syncEl.style.display = viewName === 'syncthing' ? 'flex' : 'none';
+      const settingsEl = document.getElementById('settingsView');
+      if (settingsEl) settingsEl.style.display = viewName === 'settings' ? 'flex' : 'none';
       document.getElementById('adminView').style.display = (viewName === 'admin' && currentUserIsAdmin) ? 'flex' : 'none';
       if (viewName !== 'home' && typeof stopDashGallerySlideshow === 'function') {
         stopDashGallerySlideshow();
@@ -9391,6 +9478,13 @@
         navSyncthing.classList.toggle('active', syncActive);
         if (syncActive) navSyncthing.setAttribute('aria-current', 'page');
         else navSyncthing.removeAttribute('aria-current');
+      }
+      const navSettings = document.getElementById('navSettings');
+      if (navSettings) {
+        const setActive = viewName === 'settings';
+        navSettings.classList.toggle('active', setActive);
+        if (setActive) navSettings.setAttribute('aria-current', 'page');
+        else navSettings.removeAttribute('aria-current');
       }
 
       if (navHome) {
@@ -20034,13 +20128,24 @@
         </button>
       </div>
       <div class="modal-body" style="display:flex;flex-direction:column;gap:12px;">
-        <label style="display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 12px;border:1px solid var(--line);border-radius:10px;background:var(--sec-surface);cursor:pointer;">
-          <div>
-            <div class="t-body-strong">Background Auto-Screenshot &amp; 2-Way Sync</div>
-            <div class="t-meta">Automatically sends new screenshots to Desktop and receives Desktop Ctrl+C even when the app is closed.</div>
-          </div>
-          <input type="checkbox" id="chkAutoScreenshotSync" checked onchange="toggleAutoScreenshotSync(this.checked)">
-        </label>
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+          <label style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 10px;border:1px solid var(--line);border-radius:8px;background:var(--sec-surface);cursor:pointer;">
+            <span class="t-meta" style="color:var(--ink);font-weight:600;">Send Text</span>
+            <input type="checkbox" id="chkModalClipSendText" checked onchange="setClipboardPref('send_text', this.checked)">
+          </label>
+          <label style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 10px;border:1px solid var(--line);border-radius:8px;background:var(--sec-surface);cursor:pointer;">
+            <span class="t-meta" style="color:var(--ink);font-weight:600;">Receive Text</span>
+            <input type="checkbox" id="chkModalClipReceiveText" checked onchange="setClipboardPref('receive_text', this.checked)">
+          </label>
+          <label style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 10px;border:1px solid var(--line);border-radius:8px;background:var(--sec-surface);cursor:pointer;">
+            <span class="t-meta" style="color:var(--ink);font-weight:600;">Send Image/SS</span>
+            <input type="checkbox" id="chkModalClipSendImage" checked onchange="setClipboardPref('send_image', this.checked)">
+          </label>
+          <label style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 10px;border:1px solid var(--line);border-radius:8px;background:var(--sec-surface);cursor:pointer;">
+            <span class="t-meta" style="color:var(--ink);font-weight:600;">Receive Image/SS</span>
+            <input type="checkbox" id="chkModalClipReceiveImage" checked onchange="setClipboardPref('receive_image', this.checked)">
+          </label>
+        </div>
         <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 12px;border:1px solid var(--line);border-radius:10px;background:var(--bg-surface);">
           <div>
             <div class="t-body-strong">Zero-Tap Auto-Copy Text (Accessibility)</div>
@@ -20153,32 +20258,69 @@
         if (out) { out.textContent += (data.stdout || '') + (data.stderr ? `\n[stderr] ${data.stderr}` : ''); out.scrollTop = out.scrollHeight; }
       } catch (e) { if (badge) badge.textContent = 'Error'; if (out) out.textContent += `\n[error] ${e.message || 'Execution failed'}\n`; }
     }
-    function openClipboardSyncModal() { if (typeof closeMobileDrawer === 'function') closeMobileDrawer(); document.getElementById('clipboardSyncModal')?.classList.add('active'); loadClipboardHistory(); }
+    function openGeneralSettingsView() {
+      if (typeof closeMobileDrawer === 'function') closeMobileDrawer();
+      if (typeof setActiveView === 'function') setActiveView('settings');
+      syncBackgroundClipboardConfig();
+    }
+    function openClipboardSyncModal() { if (typeof closeMobileDrawer === 'function') closeMobileDrawer(); document.getElementById('clipboardSyncModal')?.classList.add('active'); syncBackgroundClipboardConfig(); loadClipboardHistory(); }
     function closeClipboardSyncModal() { document.getElementById('clipboardSyncModal')?.classList.remove('active'); }
 
-    function toggleAutoScreenshotSync(enabled) {
+    function getClipboardPrefs() {
+      const legacy = localStorage.getItem('myserver_auto_screenshot_sync') !== '0';
+      const readKey = (k) => {
+        const v = localStorage.getItem(k);
+        return v === null ? legacy : v !== '0';
+      };
+      return {
+        send_text: readKey('myserver_clip_send_text'),
+        receive_text: readKey('myserver_clip_receive_text'),
+        send_image: readKey('myserver_clip_send_image'),
+        receive_image: readKey('myserver_clip_receive_image'),
+      };
+    }
+
+    function setClipboardPref(key, enabled) {
       try {
-        localStorage.setItem('myserver_auto_screenshot_sync', enabled ? '1' : '0');
+        localStorage.setItem(`myserver_clip_${key}`, enabled ? '1' : '0');
         syncBackgroundClipboardConfig();
-        if (typeof showToast === 'function') showToast(enabled ? 'Background sync active' : 'Background sync paused', 'info');
+        if (typeof showToast === 'function') showToast('Clipboard setting updated', 'info');
       } catch (_) {}
     }
 
     function syncBackgroundClipboardConfig() {
       try {
-        const enabled = localStorage.getItem('myserver_auto_screenshot_sync') !== '0';
-        const chk = document.getElementById('chkAutoScreenshotSync');
-        if (chk) chk.checked = enabled;
+        const prefs = getClipboardPrefs();
+        const pairs = [
+          ['chkSettingsClipSendText', prefs.send_text],
+          ['chkModalClipSendText', prefs.send_text],
+          ['chkSettingsClipReceiveText', prefs.receive_text],
+          ['chkModalClipReceiveText', prefs.receive_text],
+          ['chkSettingsClipSendImage', prefs.send_image],
+          ['chkModalClipSendImage', prefs.send_image],
+          ['chkSettingsClipReceiveImage', prefs.receive_image],
+          ['chkModalClipReceiveImage', prefs.receive_image],
+        ];
+        pairs.forEach(([id, val]) => {
+          const el = document.getElementById(id);
+          if (el) el.checked = val;
+        });
         const tok = (typeof authToken !== 'undefined' && authToken) || localStorage.getItem('myserver_auth_token') || '';
         const hostEl = document.getElementById('authActiveServerHost');
         const realUrl = (hostEl && hostEl.textContent && hostEl.textContent.startsWith('http')) ? hostEl.textContent.trim() : '';
-        if (realUrl && tok && window.MyServerNativeAndroid && typeof window.MyServerNativeAndroid.configureClipboardSync === 'function') {
-          window.MyServerNativeAndroid.configureClipboardSync(realUrl, tok, enabled, enabled);
+        if (realUrl && tok && window.MyServerNativeAndroid) {
+          if (typeof window.MyServerNativeAndroid.configureClipboardSyncV2 === 'function') {
+            window.MyServerNativeAndroid.configureClipboardSyncV2(
+              realUrl, tok, prefs.send_text, prefs.receive_text, prefs.send_image, prefs.receive_image
+            );
+          } else if (typeof window.MyServerNativeAndroid.configureClipboardSync === 'function') {
+            window.MyServerNativeAndroid.configureClipboardSync(realUrl, tok, prefs.send_image, prefs.send_text);
+          }
         }
       } catch (_) {}
     }
     setTimeout(syncBackgroundClipboardConfig, 1500);
-    setInterval(syncBackgroundClipboardConfig, 8000);
+    setInterval(syncBackgroundClipboardConfig, 15000);
 
     // Receive Android Share Sheet (ACTION_SEND text/image) and Auto-Screenshot events immediately
     window.__onAndroidShareIntent = async function (payload) {
@@ -20225,12 +20367,12 @@
         const rel = await res.json();
         const latestTag = String(rel.tag_name || '').trim();
         const apkAsset = (rel.assets || []).find((a) => String(a.name || '').endsWith('.apk'));
-        if (latestTag && latestTag !== 'v0.0.8') {
+        if (latestTag && latestTag !== 'v0.0.9') {
           latestAndroidApkUrl = (apkAsset && apkAsset.browser_download_url) || rel.html_url;
-          if (detail) detail.textContent = `New Android version available: ${latestTag} (installed: v0.0.8)`;
+          if (detail) detail.textContent = `New Android version available: ${latestTag} (installed: v0.0.9)`;
           if (dlBtn) dlBtn.style.display = 'inline-flex';
         } else {
-          if (detail) detail.textContent = 'You are running the latest MyServer Android version (v0.0.8).';
+          if (detail) detail.textContent = 'You are running the latest MyServer Android version (v0.0.9).';
           if (dlBtn) dlBtn.style.display = 'none';
         }
       } catch (e) {

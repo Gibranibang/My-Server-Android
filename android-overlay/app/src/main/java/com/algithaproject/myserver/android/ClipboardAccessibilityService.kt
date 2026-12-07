@@ -11,8 +11,7 @@ import android.view.accessibility.AccessibilityEvent
 /**
  * Lightweight AccessibilityService that enables zero-tap automatic text clipboard
  * syncing (Copy in any app -> immediately pushed to Desktop Windows Clipboard).
- * On Android 10+ where background primaryClip reads return null, detects Copy/Salin
- * clicks or "Copied" toasts and briefly launches silent ClipboardQuickSendActivity.
+ * Ignores own package, SystemUI, and recent remote writes to prevent focus-steal loops.
  */
 class ClipboardAccessibilityService : AccessibilityService() {
 
@@ -21,8 +20,13 @@ class ClipboardAccessibilityService : AccessibilityService() {
     private val mainHandler = Handler(Looper.getMainLooper())
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        if (event == null || !ClipboardSyncClient.isAutoTextEnabled(this)) return
+        if (event == null || !ClipboardSyncClient.isSendTextEnabled(this)) return
+
+        val pkg = event.packageName?.toString() ?: ""
+        if (pkg == packageName || pkg == "com.android.systemui") return
+
         val now = System.currentTimeMillis()
+        if (now - ClipboardSyncClient.getLastRemoteWriteMs(this) < 4000L) return
 
         val copyTrigger = isCopyEvent(event)
         if (!copyTrigger && now - lastCheckMs < 400L) return
@@ -56,27 +60,35 @@ class ClipboardAccessibilityService : AccessibilityService() {
         val texts = mutableListOf<String>()
         event.text?.forEach { cs -> cs?.toString()?.let { texts.add(it.lowercase()) } }
         event.contentDescription?.toString()?.let { texts.add(it.lowercase()) }
-        try {
-            val src = event.source
-            src?.text?.toString()?.let { texts.add(it.lowercase()) }
-            src?.contentDescription?.toString()?.let { texts.add(it.lowercase()) }
-        } catch (_: Exception) {
-        }
-        if (texts.isEmpty()) return false
 
         if (type == AccessibilityEvent.TYPE_VIEW_CLICKED) {
+            val src = try {
+                event.source
+            } catch (_: Exception) {
+                null
+            }
+            if (src != null) {
+                try {
+                    src.text?.toString()?.let { texts.add(it.lowercase()) }
+                    src.contentDescription?.toString()?.let { texts.add(it.lowercase()) }
+                } catch (_: Exception) {
+                } finally {
+                    @Suppress("DEPRECATION")
+                    try { src.recycle() } catch (_: Exception) {}
+                }
+            }
             return texts.any { t ->
                 t == "copy" || t == "salin" || t == "cut" || t == "potong" ||
                     t.contains("copy ") || t.contains(" copy") ||
                     t.contains("salin ") || t.contains(" salin")
             }
         }
+
         if (type == AccessibilityEvent.TYPE_NOTIFICATION_STATE_CHANGED ||
             type == AccessibilityEvent.TYPE_ANNOUNCEMENT
         ) {
             return texts.any { t ->
-                t.contains("copied") || t.contains("disalin") ||
-                    t.contains("papan klip") || t.contains("clipboard")
+                t.contains("copied") || t.contains("disalin") || t.contains("papan klip")
             }
         }
         return false
@@ -88,7 +100,7 @@ class ClipboardAccessibilityService : AccessibilityService() {
             val clip = cm.primaryClip ?: return false
             if (clip.itemCount <= 0) return false
             val text = clip.getItemAt(0).coerceToText(this)?.toString()?.trim() ?: return false
-            if (text.isNotEmpty()) {
+            if (text.isNotEmpty() && !text.startsWith("content://")) {
                 ClipboardSyncClient.pushTextAsync(this, text, force = false)
                 true
             } else {
