@@ -10,6 +10,20 @@
   const ANDROID_I18N = {
     en: {
       navSyncthing: 'Syncthing',
+      navSettings: 'Settings',
+      settingsAppearanceTitle: 'Appearance & Connection',
+      settingsAppearanceSub: 'Theme, language, saved servers, and mesh VPN.',
+      settingsClipTitle: 'Clipboard Sync',
+      settingsClipSub: 'Sync copied text and screenshots between this phone and your desktop.',
+      clipSendText: 'Send copied text',
+      clipSendTextSub: 'Push text you copy on this phone to your desktop clipboard.',
+      clipReceiveText: 'Receive copied text',
+      clipReceiveTextSub: "Copy text from your desktop into this phone's clipboard.",
+      clipSendImage: 'Send screenshots',
+      clipSendImageSub: 'Send new screenshots from this phone to your desktop clipboard.',
+      clipReceiveImage: 'Receive screenshots',
+      clipReceiveImageSub: 'Save desktop screenshots to Pictures/MyServer with a notification.',
+      settingsUpdateTitle: 'App Updates',
       serverSwitcherTitle: 'Switch or manage servers',
       noServerSelected: 'No server configured',
       activeServerLabel: 'Connected Server',
@@ -69,6 +83,20 @@
     },
     id: {
       navSyncthing: 'Syncthing',
+      navSettings: 'Pengaturan',
+      settingsAppearanceTitle: 'Tampilan & Koneksi',
+      settingsAppearanceSub: 'Tema, bahasa, daftar server, dan mesh VPN.',
+      settingsClipTitle: 'Sinkronisasi Clipboard',
+      settingsClipSub: 'Sinkronkan teks dan screenshot antara HP ini dan desktop.',
+      clipSendText: 'Kirim teks yang disalin',
+      clipSendTextSub: 'Kirim teks dari HP ini ke clipboard desktop.',
+      clipReceiveText: 'Terima teks dari desktop',
+      clipReceiveTextSub: 'Salin teks dari desktop ke clipboard HP ini.',
+      clipSendImage: 'Kirim screenshot',
+      clipSendImageSub: 'Kirim screenshot baru dari HP ini ke clipboard desktop.',
+      clipReceiveImage: 'Terima screenshot',
+      clipReceiveImageSub: 'Simpan screenshot dari desktop ke Pictures/MyServer dengan notifikasi.',
+      settingsUpdateTitle: 'Pembaruan Aplikasi',
       serverSwitcherTitle: 'Ganti atau kelola server',
       noServerSelected: 'Belum ada server',
       activeServerLabel: 'Server Aktif',
@@ -189,6 +217,21 @@
   function applyAndroidTranslations() {
     const map = [
       ['lblNavSyncthing', 'navSyncthing'],
+      ['lblNavSettings', 'navSettings'],
+      ['lblSettingsPageTitle', 'navSettings'],
+      ['lblSettingsAppearanceTitle', 'settingsAppearanceTitle'],
+      ['lblSettingsAppearanceSub', 'settingsAppearanceSub'],
+      ['lblSettingsClipTitle', 'settingsClipTitle'],
+      ['lblSettingsClipSub', 'settingsClipSub'],
+      ['lblClipSendText', 'clipSendText'],
+      ['lblClipSendTextSub', 'clipSendTextSub'],
+      ['lblClipReceiveText', 'clipReceiveText'],
+      ['lblClipReceiveTextSub', 'clipReceiveTextSub'],
+      ['lblClipSendImage', 'clipSendImage'],
+      ['lblClipSendImageSub', 'clipSendImageSub'],
+      ['lblClipReceiveImage', 'clipReceiveImage'],
+      ['lblClipReceiveImageSub', 'clipReceiveImageSub'],
+      ['lblSettingsUpdateTitle', 'settingsUpdateTitle'],
       ['btnAuthSwitchServer', 'switchServerBtn'],
       ['lblServerManagerTitle', 'manageServersTitle'],
       ['btnOpenWizardFromManager', 'addServerBtn'],
@@ -392,9 +435,30 @@
   }
 
   // ---------------- Multi-Server Manager ----------------
-  async function openServerManagerModal() {
+  function switchServerModalTab(tab) {
+    const isEt = tab === 'easytier';
+    const btnSrv = document.getElementById('btnSrvTabServers');
+    const btnEt = document.getElementById('btnSrvTabEasyTier');
+    const pnlSrv = document.getElementById('serverTabPanelServers');
+    const pnlEt = document.getElementById('serverTabPanelEasyTier');
+    const addBtn = document.getElementById('btnOpenWizardFromManager');
+    if (btnSrv) {
+      btnSrv.classList.toggle('is-active', !isEt);
+      btnSrv.setAttribute('aria-selected', String(!isEt));
+    }
+    if (btnEt) {
+      btnEt.classList.toggle('is-active', isEt);
+      btnEt.setAttribute('aria-selected', String(isEt));
+    }
+    if (pnlSrv) pnlSrv.classList.toggle('is-active', !isEt);
+    if (pnlEt) pnlEt.classList.toggle('is-active', isEt);
+    if (addBtn) addBtn.style.display = isEt ? 'none' : 'inline-flex';
+  }
+
+  async function openServerManagerModal(initialTab) {
     androidState.lastFocusedTrigger = document.activeElement;
     if (typeof closeMobileDrawer === 'function') closeMobileDrawer();
+    switchServerModalTab(initialTab === 'easytier' ? 'easytier' : 'servers');
     const modal = document.getElementById('serverManagerModal');
     if (modal) modal.classList.add('active');
     await Promise.all([refreshServerManagerList(), refreshEasyTierState()]);
@@ -993,6 +1057,7 @@
     runWizardConnectionTest,
     submitWizardSave,
     openServerManagerModal,
+    switchServerModalTab,
     closeServerManagerModal,
     switchServer,
     deleteServer,

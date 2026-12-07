@@ -55,6 +55,16 @@ class ClipboardAccessibilityService : AccessibilityService() {
 
     override fun onInterrupt() {}
 
+    override fun onUnbind(intent: Intent?): Boolean {
+        mainHandler.removeCallbacksAndMessages(null)
+        return super.onUnbind(intent)
+    }
+
+    override fun onDestroy() {
+        mainHandler.removeCallbacksAndMessages(null)
+        super.onDestroy()
+    }
+
     private fun isCopyEvent(event: AccessibilityEvent): Boolean {
         val type = event.eventType
         val texts = mutableListOf<String>()

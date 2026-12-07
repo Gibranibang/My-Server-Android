@@ -4814,6 +4814,160 @@
         transition: none !important;
       }
     }
+
+    /* Settings & Server Manager Mobile-First Layout */
+    .settings-scroll {
+      flex: 1;
+      min-height: 0;
+      overflow-y: auto;
+      -webkit-overflow-scrolling: touch;
+      padding-bottom: calc(48px + env(safe-area-inset-bottom));
+    }
+    .settings-toggle-list {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .settings-toggle-row {
+      min-height: 52px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 12px 14px;
+      border: 1px solid var(--line);
+      border-radius: 12px;
+      background: var(--sec-surface);
+      cursor: pointer;
+      min-width: 0;
+    }
+    .settings-toggle-copy {
+      min-width: 0;
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+    .settings-switch {
+      appearance: none;
+      -webkit-appearance: none;
+      width: 44px;
+      height: 26px;
+      border-radius: 999px;
+      background: var(--line-strong);
+      position: relative;
+      flex-shrink: 0;
+      cursor: pointer;
+      transition: background 150ms ease;
+    }
+    .settings-switch::after {
+      content: '';
+      position: absolute;
+      top: 3px;
+      left: 3px;
+      width: 20px;
+      height: 20px;
+      border-radius: 50%;
+      background: #ffffff;
+      box-shadow: 0 1px 2px rgba(0, 0, 0, 0.25);
+      transition: transform 150ms ease;
+    }
+    .settings-switch:checked {
+      background: var(--accent);
+    }
+    .settings-switch:checked::after {
+      transform: translateX(18px);
+    }
+    .settings-actions-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      align-items: center;
+    }
+    .clip-modal-toggles {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 8px;
+    }
+    .modal-seg-tabs {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 4px;
+      padding: 4px;
+      border-radius: 10px;
+      background: var(--seg-track);
+      flex-shrink: 0;
+    }
+    .modal-seg-tab {
+      min-height: 40px;
+      border: 0;
+      border-radius: 8px;
+      background: transparent;
+      font-weight: 600;
+      font-size: 13px;
+      color: var(--ink-subtle);
+      cursor: pointer;
+      transition: background 150ms ease, color 150ms ease;
+    }
+    .modal-seg-tab.is-active {
+      background: var(--bg-surface);
+      color: var(--ink);
+      box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
+    }
+    .server-modal-panel {
+      display: none;
+      flex-direction: column;
+      gap: 12px;
+      min-width: 0;
+    }
+    .server-modal-panel.is-active {
+      display: flex;
+    }
+    .easytier-form-stack {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      min-width: 0;
+    }
+    @media (max-width: 640px) {
+      #settingsView .panel-card {
+        padding: 16px;
+        gap: 12px;
+      }
+      #settingsView .btn,
+      #serverManagerModal .btn,
+      #clipboardSyncModal .btn {
+        min-height: 44px;
+      }
+      #serverManagerModal .modal-dialog,
+      #clipboardSyncModal .modal-dialog {
+        width: 100%;
+        max-height: 88dvh;
+      }
+      .modal-body {
+        padding: 14px 16px;
+      }
+      .modal-header,
+      .modal-footer {
+        padding: 12px 16px;
+      }
+    }
+    @media (max-width: 520px) {
+      .clip-modal-toggles {
+        grid-template-columns: 1fr;
+      }
+      .server-item {
+        flex-direction: column !important;
+        align-items: stretch !important;
+        gap: 10px !important;
+      }
+      .server-item-actions {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+        justify-content: flex-end;
+      }
+    }
   </style>
   <link rel="stylesheet" href="/android-modules.css">
 </head>
@@ -6193,62 +6347,63 @@
             <h1 id="lblSettingsPageTitle">Settings</h1>
           </div>
         </header>
-        <div class="view-scroll">
-          <div class="admin-grid">
+        <div class="content-scroll settings-scroll">
+          <div class="panel-stack">
             <section class="panel-card" id="settingsAppearanceCard">
               <div class="panel-card-header">
                 <div>
-                  <h2 class="t-heading">General &amp; Appearance</h2>
-                  <p class="t-meta">Theme, language, and active server connection.</p>
+                  <h2 class="t-heading" id="lblSettingsAppearanceTitle">Appearance &amp; Connection</h2>
+                  <p class="t-meta" id="lblSettingsAppearanceSub">Theme, language, saved servers, and mesh VPN.</p>
                 </div>
               </div>
-              <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;">
-                <button type="button" class="btn btn-sec btn-sm" onclick="toggleTheme()">Toggle Theme (Light / Dark)</button>
-                <button type="button" class="btn btn-sec btn-sm" onclick="toggleLanguage()">Switch Language (ENG / ID)</button>
-                <button type="button" class="btn btn-sec btn-sm" onclick="window.MyServerAndroidUI?.openServerManagerModal?.()">Manage Servers &amp; EasyTier</button>
+              <div class="settings-actions-row">
+                <button type="button" class="btn btn-sec btn-sm" onclick="toggleTheme()">Theme</button>
+                <button type="button" class="btn btn-sec btn-sm" onclick="toggleLanguage()">Language</button>
+                <button type="button" class="btn btn-sec btn-sm" onclick="window.MyServerAndroidUI?.openServerManagerModal?.('servers')">Servers</button>
+                <button type="button" class="btn btn-sec btn-sm" onclick="window.MyServerAndroidUI?.openServerManagerModal?.('easytier')">EasyTier VPN</button>
               </div>
             </section>
 
             <section class="panel-card" id="settingsClipboardCard">
               <div class="panel-card-header">
                 <div>
-                  <h2 class="t-heading">Universal Clipboard &amp; Screenshot Sync</h2>
-                  <p class="t-meta">Control automatic text and screenshot sync between Android and Desktop.</p>
+                  <h2 class="t-heading" id="lblSettingsClipTitle">Clipboard Sync</h2>
+                  <p class="t-meta" id="lblSettingsClipSub">Sync copied text and screenshots between this phone and your desktop.</p>
                 </div>
-                <button type="button" class="btn btn-sec btn-sm" onclick="openClipboardSyncModal()">History &amp; Manual</button>
+                <button type="button" class="btn btn-sec btn-sm" onclick="openClipboardSyncModal()">History</button>
               </div>
-              <div style="display:flex;flex-direction:column;gap:8px;">
-                <label style="display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 12px;border:1px solid var(--line);border-radius:10px;background:var(--sec-surface);cursor:pointer;">
-                  <div>
-                    <div class="t-body-strong">Send Text Automatically (HP to Laptop)</div>
-                    <div class="t-meta">Push copied text from Android to Desktop clipboard.</div>
+              <div class="settings-toggle-list">
+                <label class="settings-toggle-row">
+                  <div class="settings-toggle-copy">
+                    <div class="t-body-strong" id="lblClipSendText">Send copied text</div>
+                    <div class="t-meta" id="lblClipSendTextSub">Push text you copy on this phone to your desktop clipboard.</div>
                   </div>
-                  <input type="checkbox" id="chkSettingsClipSendText" checked onchange="setClipboardPref('send_text', this.checked)">
+                  <input type="checkbox" class="settings-switch" id="chkSettingsClipSendText" checked onchange="setClipboardPref('send_text', this.checked)">
                 </label>
-                <label style="display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 12px;border:1px solid var(--line);border-radius:10px;background:var(--sec-surface);cursor:pointer;">
-                  <div>
-                    <div class="t-body-strong">Receive Text Automatically (Laptop to HP)</div>
-                    <div class="t-meta">Write Desktop Ctrl+C text into Android clipboard automatically.</div>
+                <label class="settings-toggle-row">
+                  <div class="settings-toggle-copy">
+                    <div class="t-body-strong" id="lblClipReceiveText">Receive copied text</div>
+                    <div class="t-meta" id="lblClipReceiveTextSub">Copy text from your desktop into this phone's clipboard.</div>
                   </div>
-                  <input type="checkbox" id="chkSettingsClipReceiveText" checked onchange="setClipboardPref('receive_text', this.checked)">
+                  <input type="checkbox" class="settings-switch" id="chkSettingsClipReceiveText" checked onchange="setClipboardPref('receive_text', this.checked)">
                 </label>
-                <label style="display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 12px;border:1px solid var(--line);border-radius:10px;background:var(--sec-surface);cursor:pointer;">
-                  <div>
-                    <div class="t-body-strong">Send Screenshots Automatically (HP to Laptop)</div>
-                    <div class="t-meta">Detect new Android screenshots and copy them to Desktop clipboard.</div>
+                <label class="settings-toggle-row">
+                  <div class="settings-toggle-copy">
+                    <div class="t-body-strong" id="lblClipSendImage">Send screenshots</div>
+                    <div class="t-meta" id="lblClipSendImageSub">Send new screenshots from this phone to your desktop clipboard.</div>
                   </div>
-                  <input type="checkbox" id="chkSettingsClipSendImage" checked onchange="setClipboardPref('send_image', this.checked)">
+                  <input type="checkbox" class="settings-switch" id="chkSettingsClipSendImage" checked onchange="setClipboardPref('send_image', this.checked)">
                 </label>
-                <label style="display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 12px;border:1px solid var(--line);border-radius:10px;background:var(--sec-surface);cursor:pointer;">
-                  <div>
-                    <div class="t-body-strong">Receive Screenshots Automatically (Laptop to HP)</div>
-                    <div class="t-meta">Save Desktop screenshots to Pictures/MyServer with a notification preview.</div>
+                <label class="settings-toggle-row">
+                  <div class="settings-toggle-copy">
+                    <div class="t-body-strong" id="lblClipReceiveImage">Receive screenshots</div>
+                    <div class="t-meta" id="lblClipReceiveImageSub">Save desktop screenshots to Pictures/MyServer with a notification.</div>
                   </div>
-                  <input type="checkbox" id="chkSettingsClipReceiveImage" checked onchange="setClipboardPref('receive_image', this.checked)">
+                  <input type="checkbox" class="settings-switch" id="chkSettingsClipReceiveImage" checked onchange="setClipboardPref('receive_image', this.checked)">
                 </label>
-                <div style="display:flex;flex-wrap:wrap;gap:8px;margin-top:4px;">
-                  <button type="button" class="btn btn-sec btn-sm" id="btnSettingsMediaPerm" onclick="window.MyServerNativeAndroid?.requestMediaPermission?.()">Photos / Media Permission</button>
-                  <button type="button" class="btn btn-sec btn-sm" id="btnSettingsA11yPerm" onclick="window.MyServerNativeAndroid?.openAccessibilitySettings?.()">Accessibility Settings</button>
+                <div class="settings-actions-row" style="margin-top: 4px;">
+                  <button type="button" class="btn btn-sec btn-sm" id="btnSettingsMediaPerm" onclick="window.MyServerNativeAndroid?.requestMediaPermission?.()">Photos permission</button>
+                  <button type="button" class="btn btn-sec btn-sm" id="btnSettingsA11yPerm" onclick="window.MyServerNativeAndroid?.openAccessibilitySettings?.()">Accessibility</button>
                 </div>
               </div>
             </section>
@@ -6256,14 +6411,14 @@
             <section class="panel-card" id="androidAppUpdateCard">
               <div class="panel-card-header">
                 <div>
-                  <h2 class="t-heading">MyServer Android App Update</h2>
-                  <p class="t-meta" id="androidAppUpdateDetail">Installed version: v0.0.9 (checks Gibranibang/My-Server-Android)</p>
+                  <h2 class="t-heading" id="lblSettingsUpdateTitle">App Updates</h2>
+                  <p class="t-meta" id="androidAppUpdateDetail">Installed: v0.0.10</p>
                 </div>
-                <span class="chip mono" id="androidAppVersionChip">v0.0.9</span>
+                <span class="chip mono" id="androidAppVersionChip">v0.0.10</span>
               </div>
-              <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;">
-                <button type="button" class="btn btn-sec btn-sm" onclick="checkAndroidAppUpdate()">Check Android App Update</button>
-                <button type="button" class="btn btn-primary btn-sm" id="btnDownloadAndroidApk" style="display:none;" onclick="openAndroidApkDownload()">Download Latest APK</button>
+              <div class="settings-actions-row">
+                <button type="button" class="btn btn-sec btn-sm" onclick="checkAndroidAppUpdate()">Check for updates</button>
+                <button type="button" class="btn btn-primary btn-sm" id="btnDownloadAndroidApk" style="display:none;" onclick="openAndroidApkDownload()">Download APK</button>
               </div>
             </section>
           </div>
@@ -19998,31 +20153,38 @@
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>
         </button>
       </div>
-      <div class="modal-body" style="display:flex;flex-direction:column;gap:16px;">
-        <div class="server-list" id="serverManagerList"></div>
+      <div class="modal-body" style="display:flex;flex-direction:column;gap:14px;">
+        <div class="modal-seg-tabs" role="tablist" aria-label="Server manager sections">
+          <button type="button" class="modal-seg-tab is-active" id="btnSrvTabServers" role="tab" aria-selected="true" onclick="window.MyServerAndroidUI.switchServerModalTab('servers')">Servers</button>
+          <button type="button" class="modal-seg-tab" id="btnSrvTabEasyTier" role="tab" aria-selected="false" onclick="window.MyServerAndroidUI.switchServerModalTab('easytier')">EasyTier VPN</button>
+        </div>
 
-        <div style="border-top:1px solid var(--line);padding-top:14px;display:flex;flex-direction:column;gap:10px;">
+        <div class="server-modal-panel is-active" id="serverTabPanelServers" role="tabpanel">
+          <div class="server-list" id="serverManagerList"></div>
+        </div>
+
+        <div class="server-modal-panel" id="serverTabPanelEasyTier" role="tabpanel">
           <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
-            <span class="t-body-strong">EasyTier Mesh VPN (--no-tun)</span>
+            <span class="t-body-strong">EasyTier Mesh</span>
             <span class="chip mono" id="easyTierStatusBadge">Stopped</span>
           </div>
           <div class="alert-inline" id="easyTierErrorBox" role="alert"></div>
-          <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:8px;">
+          <div class="easytier-form-stack">
             <div class="form-group">
-              <label class="form-label" for="etNetworkNameInput">Network Name / Remote ID</label>
+              <label class="form-label" for="etNetworkNameInput">Network ID</label>
               <input type="text" class="form-input mono" id="etNetworkNameInput" placeholder="16-char ZimaOS Remote ID">
             </div>
             <div class="form-group">
-              <label class="form-label" for="etNetworkSecretInput">Network Secret (optional)</label>
-              <input type="password" class="form-input mono" id="etNetworkSecretInput" placeholder="Defaults to Remote ID">
+              <label class="form-label" for="etNetworkSecretInput">Network secret (optional)</label>
+              <input type="password" class="form-input mono" id="etNetworkSecretInput" placeholder="Defaults to Network ID">
             </div>
           </div>
-          <div style="display:flex;flex-wrap:wrap;gap:8px;">
-            <button type="button" class="btn btn-primary btn-sm" id="btnEtConnect" onclick="window.MyServerAndroidUI.startEasyTierMesh()">Connect Mesh</button>
+          <div class="settings-actions-row">
+            <button type="button" class="btn btn-primary btn-sm" id="btnEtConnect" onclick="window.MyServerAndroidUI.startEasyTierMesh()">Connect</button>
             <button type="button" class="btn btn-sec btn-sm" id="btnEtDisconnect" style="display:none;" onclick="window.MyServerAndroidUI.stopEasyTierMesh()">Disconnect</button>
-            <button type="button" class="btn btn-sec btn-sm" onclick="window.MyServerAndroidUI.refreshEasyTierState()">Refresh Logs</button>
+            <button type="button" class="btn btn-sec btn-sm" onclick="window.MyServerAndroidUI.refreshEasyTierState()">Refresh logs</button>
           </div>
-          <pre id="easyTierLogsOutput" class="mono" style="background:var(--bg-base);border:1px solid var(--line);border-radius:8px;padding:8px;max-height:110px;overflow:auto;font-size:11px;line-height:1.35;white-space:pre-wrap;word-break:break-word;">EasyTier idle.</pre>
+          <pre id="easyTierLogsOutput" class="mono" style="background:var(--bg-base);border:1px solid var(--line);border-radius:8px;padding:10px;max-height:130px;overflow:auto;font-size:11px;line-height:1.4;white-space:pre-wrap;word-break:break-word;">EasyTier idle.</pre>
         </div>
       </div>
       <div class="modal-footer">
@@ -20122,46 +20284,46 @@
   <div class="modal-backdrop" id="clipboardSyncModal" role="dialog" aria-modal="true" aria-labelledby="lblClipSyncTitle" onclick="closeClipboardSyncModal()">
     <div class="modal-dialog" onclick="stopSheetProp(event)">
       <div class="modal-header">
-        <span class="t-heading" id="lblClipSyncTitle">Universal Clipboard &amp; Screenshot Sync</span>
+        <span class="t-heading" id="lblClipSyncTitle">Clipboard Sync</span>
         <button type="button" class="icon-btn" aria-label="Close" onclick="closeClipboardSyncModal()">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>
         </button>
       </div>
       <div class="modal-body" style="display:flex;flex-direction:column;gap:12px;">
-        <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
-          <label style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 10px;border:1px solid var(--line);border-radius:8px;background:var(--sec-surface);cursor:pointer;">
-            <span class="t-meta" style="color:var(--ink);font-weight:600;">Send Text</span>
-            <input type="checkbox" id="chkModalClipSendText" checked onchange="setClipboardPref('send_text', this.checked)">
+        <div class="clip-modal-toggles">
+          <label class="settings-toggle-row" style="min-height:46px;padding:8px 12px;">
+            <span class="t-meta" style="color:var(--ink);font-weight:600;">Send copied text</span>
+            <input type="checkbox" class="settings-switch" id="chkModalClipSendText" checked onchange="setClipboardPref('send_text', this.checked)">
           </label>
-          <label style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 10px;border:1px solid var(--line);border-radius:8px;background:var(--sec-surface);cursor:pointer;">
-            <span class="t-meta" style="color:var(--ink);font-weight:600;">Receive Text</span>
-            <input type="checkbox" id="chkModalClipReceiveText" checked onchange="setClipboardPref('receive_text', this.checked)">
+          <label class="settings-toggle-row" style="min-height:46px;padding:8px 12px;">
+            <span class="t-meta" style="color:var(--ink);font-weight:600;">Receive copied text</span>
+            <input type="checkbox" class="settings-switch" id="chkModalClipReceiveText" checked onchange="setClipboardPref('receive_text', this.checked)">
           </label>
-          <label style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 10px;border:1px solid var(--line);border-radius:8px;background:var(--sec-surface);cursor:pointer;">
-            <span class="t-meta" style="color:var(--ink);font-weight:600;">Send Image/SS</span>
-            <input type="checkbox" id="chkModalClipSendImage" checked onchange="setClipboardPref('send_image', this.checked)">
+          <label class="settings-toggle-row" style="min-height:46px;padding:8px 12px;">
+            <span class="t-meta" style="color:var(--ink);font-weight:600;">Send screenshots</span>
+            <input type="checkbox" class="settings-switch" id="chkModalClipSendImage" checked onchange="setClipboardPref('send_image', this.checked)">
           </label>
-          <label style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 10px;border:1px solid var(--line);border-radius:8px;background:var(--sec-surface);cursor:pointer;">
-            <span class="t-meta" style="color:var(--ink);font-weight:600;">Receive Image/SS</span>
-            <input type="checkbox" id="chkModalClipReceiveImage" checked onchange="setClipboardPref('receive_image', this.checked)">
+          <label class="settings-toggle-row" style="min-height:46px;padding:8px 12px;">
+            <span class="t-meta" style="color:var(--ink);font-weight:600;">Receive screenshots</span>
+            <input type="checkbox" class="settings-switch" id="chkModalClipReceiveImage" checked onchange="setClipboardPref('receive_image', this.checked)">
           </label>
         </div>
-        <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 12px;border:1px solid var(--line);border-radius:10px;background:var(--bg-surface);">
-          <div>
-            <div class="t-body-strong">Zero-Tap Auto-Copy Text (Accessibility)</div>
-            <div class="t-meta" id="clipA11yStatus">Enable "MyServer Auto Clipboard" in Android Accessibility Settings to auto-send copied text from any app. Or use Quick Settings Tile "Send Clipboard".</div>
+        <div class="settings-toggle-row" style="background:var(--bg-surface);cursor:default;">
+          <div class="settings-toggle-copy">
+            <div class="t-body-strong">Background copy access</div>
+            <div class="t-meta" id="clipA11yStatus">Enable MyServer Auto Clipboard in Android Accessibility to send copied text from other apps.</div>
           </div>
-          <button type="button" class="btn btn-sec btn-sm" onclick="window.MyServerNativeAndroid?.openAccessibilitySettings?.()">Settings</button>
+          <button type="button" class="btn btn-sec btn-sm" onclick="window.MyServerNativeAndroid?.openAccessibilitySettings?.()">Open</button>
         </div>
         <div class="form-group">
-          <label class="form-label" for="clipTextInput">Share Text to Desktop / Mobile</label>
-          <textarea class="form-input" id="clipTextInput" rows="3" placeholder="Paste or type text to sync across devices..."></textarea>
+          <label class="form-label" for="clipTextInput">Send text manually</label>
+          <textarea class="form-input" id="clipTextInput" rows="3" placeholder="Paste or type text..."></textarea>
         </div>
-        <div style="display:flex;flex-wrap:wrap;gap:8px;">
-          <button type="button" class="btn btn-primary btn-sm" onclick="pushClipboardText()">Send Text</button>
-          <button type="button" class="btn btn-sec btn-sm" onclick="pasteFromNativeClipboard()">Read Device Clipboard</button>
+        <div class="settings-actions-row">
+          <button type="button" class="btn btn-primary btn-sm" onclick="pushClipboardText()">Send text</button>
+          <button type="button" class="btn btn-sec btn-sm" onclick="pasteFromNativeClipboard()">Paste clipboard</button>
           <label class="btn btn-sec btn-sm" style="cursor:pointer;">
-            Send Screenshot / Image
+            Send image
             <input type="file" id="clipImageInput" accept="image/*" style="display:none;" onchange="pushClipboardImage(this)">
           </label>
         </div>
@@ -20320,7 +20482,6 @@
       } catch (_) {}
     }
     setTimeout(syncBackgroundClipboardConfig, 1500);
-    setInterval(syncBackgroundClipboardConfig, 15000);
 
     // Receive Android Share Sheet (ACTION_SEND text/image) and Auto-Screenshot events immediately
     window.__onAndroidShareIntent = async function (payload) {
@@ -20367,12 +20528,12 @@
         const rel = await res.json();
         const latestTag = String(rel.tag_name || '').trim();
         const apkAsset = (rel.assets || []).find((a) => String(a.name || '').endsWith('.apk'));
-        if (latestTag && latestTag !== 'v0.0.9') {
+        if (latestTag && latestTag !== 'v0.0.10') {
           latestAndroidApkUrl = (apkAsset && apkAsset.browser_download_url) || rel.html_url;
-          if (detail) detail.textContent = `New Android version available: ${latestTag} (installed: v0.0.9)`;
+          if (detail) detail.textContent = `New Android version available: ${latestTag} (installed: v0.0.10)`;
           if (dlBtn) dlBtn.style.display = 'inline-flex';
         } else {
-          if (detail) detail.textContent = 'You are running the latest MyServer Android version (v0.0.9).';
+          if (detail) detail.textContent = 'You are running the latest MyServer Android version (v0.0.10).';
           if (dlBtn) dlBtn.style.display = 'none';
         }
       } catch (e) {

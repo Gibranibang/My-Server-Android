@@ -25,6 +25,7 @@ import androidx.core.app.NotificationCompat
 import org.json.JSONObject
 import java.io.BufferedReader
 import java.io.ByteArrayOutputStream
+import java.io.InputStream
 import java.io.InputStreamReader
 import java.net.HttpURLConnection
 import java.net.URL
@@ -32,9 +33,9 @@ import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * Foreground Service for 100% automatic 2-way Screenshot & Clipboard Sync
- * between Android and Desktop (SSE + 4s fallback poll + MediaStore observer).
- * Uses safe downsampled RGB_565 thumbnails for notifications so SystemUI never freezes.
+ * Foreground Service for 2-way Clipboard & Screenshot Sync between Android and Desktop.
+ * Uses debounced MediaStore scanning, bounded stream reads, SSE with exponential backoff,
+ * adaptive fallback polling, and downsampled RGB_565 notification thumbnails.
  */
 class ClipboardSyncService : Service() {
 
@@ -56,10 +57,22 @@ class ClipboardSyncService : Service() {
     private val scanHandler = Handler(Looper.getMainLooper())
     private val scanExecutor = Executors.newSingleThreadExecutor()
     private val running = AtomicBoolean(false)
+    private val sseConnected = AtomicBoolean(false)
     private var sseThread: Thread? = null
     private var pollThread: Thread? = null
     @Volatile
     private var lastClipId: String = ""
+
+    private val scanTask700 = Runnable {
+        if (!scanExecutor.isShutdown) {
+            scanExecutor.execute { scanRecentScreenshots() }
+        }
+    }
+    private val scanTask1800 = Runnable {
+        if (!scanExecutor.isShutdown) {
+            scanExecutor.execute { scanRecentScreenshots() }
+        }
+    }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -86,12 +99,14 @@ class ClipboardSyncService : Service() {
 
     override fun onDestroy() {
         stopEverything()
+        scanExecutor.shutdownNow()
         super.onDestroy()
     }
 
     private fun stopEverything() {
         isRunning = false
         running.set(false)
+        sseConnected.set(false)
         scanHandler.removeCallbacksAndMessages(null)
         sseThread?.interrupt()
         sseThread = null
@@ -106,15 +121,30 @@ class ClipboardSyncService : Service() {
         screenshotObserver = null
     }
 
+    private fun readStreamBounded(inp: InputStream, maxBytes: Int): ByteArray? {
+        val baos = ByteArrayOutputStream()
+        val buf = ByteArray(16384)
+        var total = 0
+        while (true) {
+            val n = inp.read(buf)
+            if (n <= 0) break
+            total += n
+            if (total > maxBytes) return null
+            baos.write(buf, 0, n)
+        }
+        return baos.toByteArray()
+    }
+
     private fun registerScreenshotObserver() {
         if (screenshotObserver != null) return
         val observer = object : ContentObserver(scanHandler) {
             override fun onChange(selfChange: Boolean, uri: Uri?) {
                 super.onChange(selfChange, uri)
                 if (!ClipboardSyncClient.isSendImageEnabled(this@ClipboardSyncService)) return
-                // Delay 700ms and 1800ms so Android finishes writing the file and clears IS_PENDING=1.
-                scanHandler.postDelayed({ scanExecutor.execute { scanRecentScreenshots() } }, 700L)
-                scanHandler.postDelayed({ scanExecutor.execute { scanRecentScreenshots() } }, 1800L)
+                scanHandler.removeCallbacks(scanTask700)
+                scanHandler.removeCallbacks(scanTask1800)
+                scanHandler.postDelayed(scanTask700, 700L)
+                scanHandler.postDelayed(scanTask1800, 1800L)
             }
         }
         screenshotObserver = observer
@@ -177,8 +207,8 @@ class ClipboardSyncService : Service() {
                     if (alreadySent) continue
 
                     val itemUri = ContentUris.withAppendedId(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, id)
-                    val bytes = contentResolver.openInputStream(itemUri)?.use { it.readBytes() }
-                    if (bytes != null && bytes.isNotEmpty() && bytes.size <= MAX_IMAGE_BYTES) {
+                    val bytes = contentResolver.openInputStream(itemUri)?.use { readStreamBounded(it, MAX_IMAGE_BYTES) }
+                    if (bytes != null && bytes.isNotEmpty()) {
                         synchronized(uploadedMediaIds) {
                             uploadedMediaIds.add(id)
                             while (uploadedMediaIds.size > 64) {
@@ -202,11 +232,15 @@ class ClipboardSyncService : Service() {
     private fun startSyncLoops() {
         if (!running.compareAndSet(false, true)) return
         sseThread = Thread {
+            var backoffMs = 4000L
             while (running.get()) {
+                val wantReceive = ClipboardSyncClient.isReceiveTextEnabled(this) ||
+                    ClipboardSyncClient.isReceiveImageEnabled(this)
                 val baseUrl = ClipboardSyncClient.getBackendUrl(this)
                 val token = ClipboardSyncClient.getAuthToken(this)
-                if (baseUrl.isEmpty() || token.isEmpty()) {
-                    try { Thread.sleep(5000) } catch (_: InterruptedException) { break }
+                if (!wantReceive || baseUrl.isEmpty() || token.isEmpty()) {
+                    sseConnected.set(false)
+                    try { Thread.sleep(10000L) } catch (_: InterruptedException) { break }
                     continue
                 }
                 var conn: HttpURLConnection? = null
@@ -219,8 +253,15 @@ class ClipboardSyncService : Service() {
                         setRequestProperty("Accept", "text/event-stream")
                     }
                     BufferedReader(InputStreamReader(conn.inputStream, Charsets.UTF_8)).use { reader ->
+                        sseConnected.set(true)
+                        backoffMs = 4000L
                         var eventType = ""
                         while (running.get()) {
+                            if (!ClipboardSyncClient.isReceiveTextEnabled(this) &&
+                                !ClipboardSyncClient.isReceiveImageEnabled(this)
+                            ) {
+                                break
+                            }
                             val line = reader.readLine() ?: break
                             val trimmed = line.trim()
                             if (trimmed.startsWith("event:")) {
@@ -241,8 +282,11 @@ class ClipboardSyncService : Service() {
                         }
                     }
                 } catch (_: Exception) {
-                    try { Thread.sleep(6000) } catch (_: InterruptedException) { break }
+                    sseConnected.set(false)
+                    try { Thread.sleep(backoffMs) } catch (_: InterruptedException) { break }
+                    backoffMs = (backoffMs * 2L).coerceAtMost(30000L)
                 } finally {
+                    sseConnected.set(false)
                     conn?.disconnect()
                 }
             }
@@ -254,8 +298,12 @@ class ClipboardSyncService : Service() {
 
         pollThread = Thread {
             while (running.get()) {
-                try { Thread.sleep(4000) } catch (_: InterruptedException) { break }
+                val sleepMs = if (sseConnected.get()) 25000L else 6000L
+                try { Thread.sleep(sleepMs) } catch (_: InterruptedException) { break }
                 if (!running.get()) break
+                val wantReceive = ClipboardSyncClient.isReceiveTextEnabled(this) ||
+                    ClipboardSyncClient.isReceiveImageEnabled(this)
+                if (!wantReceive) continue
                 val baseUrl = ClipboardSyncClient.getBackendUrl(this)
                 val token = ClipboardSyncClient.getAuthToken(this)
                 if (baseUrl.isEmpty() || token.isEmpty()) continue
@@ -339,20 +387,7 @@ class ClipboardSyncService : Service() {
                 setRequestProperty("Authorization", "Bearer $token")
             }
             if (conn.responseCode !in 200..299) return
-
-            val baos = ByteArrayOutputStream()
-            val buf = ByteArray(16384)
-            var total = 0
-            conn.inputStream.use { inp ->
-                while (true) {
-                    val n = inp.read(buf)
-                    if (n <= 0) break
-                    total += n
-                    if (total > MAX_IMAGE_BYTES) return
-                    baos.write(buf, 0, n)
-                }
-            }
-            val bytes = baos.toByteArray()
+            val bytes = conn.inputStream.use { readStreamBounded(it, MAX_IMAGE_BYTES) } ?: return
             if (bytes.isEmpty()) return
 
             val values = ContentValues().apply {
@@ -425,8 +460,8 @@ class ClipboardSyncService : Service() {
             )
             thumb = decodeSafeNotificationThumbnail(bytes, 512)
             val builder = NotificationCompat.Builder(this, ALERT_CHANNEL_ID)
-                .setContentTitle("Screenshot from Desktop")
-                .setContentText("Saved to Pictures/MyServer (tap to view)")
+                .setContentTitle("Screenshot received")
+                .setContentText("Saved to Pictures/MyServer")
                 .setSmallIcon(android.R.drawable.stat_notify_sync)
                 .setAutoCancel(true)
                 .setContentIntent(pending)
@@ -449,20 +484,20 @@ class ClipboardSyncService : Service() {
             val nm = getSystemService(NotificationManager::class.java)
             val ch = NotificationChannel(
                 CHANNEL_ID,
-                "MyServer Clipboard & Screenshot Sync",
+                "Clipboard Sync",
                 NotificationManager.IMPORTANCE_LOW
             ).apply {
-                description = "Auto-syncs screenshots and clipboard between Android and Desktop"
+                description = "Background clipboard and screenshot sync"
                 setShowBadge(false)
             }
             nm.createNotificationChannel(ch)
 
             val alertCh = NotificationChannel(
                 ALERT_CHANNEL_ID,
-                "MyServer Received Screenshots",
+                "Received Screenshots",
                 NotificationManager.IMPORTANCE_DEFAULT
             ).apply {
-                description = "Alerts when a screenshot arrives from Desktop"
+                description = "Notifications for screenshots received from desktop"
             }
             nm.createNotificationChannel(alertCh)
         }
@@ -490,12 +525,12 @@ class ClipboardSyncService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
         return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setContentTitle("MyServer Clipboard Sync")
-            .setContentText("Auto-screenshot & Desktop sync active")
+            .setContentTitle("Clipboard Sync")
+            .setContentText("Syncing with desktop")
             .setSmallIcon(android.R.drawable.stat_notify_sync)
             .setOngoing(true)
             .setContentIntent(openPending)
-            .addAction(0, "Send Clipboard", sendPending)
+            .addAction(0, "Send clipboard", sendPending)
             .addAction(0, "Stop", stopPending)
             .build()
     }
