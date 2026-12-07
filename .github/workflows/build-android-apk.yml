@@ -116,7 +116,16 @@ jobs:
             ARGS+=("--target" "${TARGET}")
           fi
           echo "Running: tauri android build ${ARGS[*]}"
-          tauri android build "${ARGS[@]}"
+          set -o pipefail
+          tauri android build "${ARGS[@]}" 2>&1 | tee build.log
+
+      - name: Surface build errors as annotations
+        if: failure()
+        run: |
+          if [ -f build.log ]; then
+            grep -n -E "^e: |error:|error\[|FAILURE:|What went wrong|Execution failed|AAPT|Manifest merger|Lint found" -A3 build.log | head -n 60 | sed 's/%/%25/g' | sed ':a;N;$!ba;s/\n/%0A/g' > build-errors.txt || true
+            echo "::error title=Android build errors::$(cat build-errors.txt)"
+          fi
 
       - name: Align, sign (v1+v2+v3), and verify APK
         env:
