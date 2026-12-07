@@ -13,7 +13,12 @@ use std::process::{Child, Command, Stdio};
 const DEFAULT_RELAY_PEERS: &[&str] = &[
     "udp://139.162.29.247:11010",
     "udp://103.29.68.33:11010",
-    "tcp://public.easytier.top:11010",
+    "udp://172.239.28.141:11010",
+    "tcp://139.162.29.247:11010",
+    "tcp://103.29.68.33:11010",
+    "tcp://172.239.28.141:11010",
+    "wss://39.96.54.49:443/",
+    "wss://106.14.186.206:443/",
 ];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -120,10 +125,16 @@ impl EasyTierManager {
             .arg("--no-tun")
             .arg("--socks5")
             .arg("10808")
+            .arg("-l")
+            .arg("udp://0.0.0.0:0")
+            .arg("-l")
+            .arg("tcp://0.0.0.0:0")
             .arg("--network-name")
             .arg(&net_name)
             .arg("--network-secret")
             .arg(&net_secret)
+            .arg("-i")
+            .arg("10.126.126.3/24")
             .arg("-d");
 
         if let Some(peer) = input.custom_peer.as_deref().map(|s| s.trim()).filter(|s| !s.is_empty()) {

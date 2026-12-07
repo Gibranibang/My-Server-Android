@@ -1,6 +1,10 @@
 package com.algithaproject.myserver.android
 
 import android.content.Context
+import android.net.Uri
+import android.os.Build
+import android.provider.MediaStore
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.DataOutputStream
 import java.net.HttpURLConnection
@@ -24,6 +28,10 @@ object ClipboardSyncClient {
     private const val KEY_LAST_RECEIVED_TEXT = "last_received_text"
     private const val KEY_LAST_CLIP_ID = "last_clip_id"
     private const val KEY_LAST_REMOTE_WRITE_MS = "last_remote_write_ms"
+    private const val KEY_AUTO_DELETE_MINUTES = "auto_delete_minutes"
+    private const val KEY_OWNED_IMAGES_JSON = "owned_received_images_json"
+
+    private val ownedLedgerLock = Any()
 
     private val executor = Executors.newSingleThreadExecutor()
 
@@ -129,6 +137,105 @@ object ClipboardSyncClient {
     fun getLastRemoteWriteMs(context: Context): Long =
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .getLong(KEY_LAST_REMOTE_WRITE_MS, 0L)
+
+    fun setAutoDeleteMinutes(context: Context, minutes: Int) {
+        val clamped = minutes.coerceIn(0, 43200)
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
+            .putInt(KEY_AUTO_DELETE_MINUTES, clamped)
+            .apply()
+    }
+
+    fun getAutoDeleteMinutes(context: Context): Int =
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getInt(KEY_AUTO_DELETE_MINUTES, 0)
+
+    fun recordOwnedReceivedImage(context: Context, uriStr: String, displayName: String) {
+        if (uriStr.isBlank() || displayName.isBlank()) return
+        synchronized(ownedLedgerLock) {
+            try {
+                val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                val raw = prefs.getString(KEY_OWNED_IMAGES_JSON, "[]") ?: "[]"
+                val arr = try { JSONArray(raw) } catch (_: Exception) { JSONArray() }
+                val entry = JSONObject().apply {
+                    put("uri", uriStr)
+                    put("name", displayName)
+                    put("ts", System.currentTimeMillis())
+                }
+                arr.put(entry)
+                val trimmed = JSONArray()
+                val startIdx = (arr.length() - 200).coerceAtLeast(0)
+                for (i in startIdx until arr.length()) {
+                    trimmed.put(arr.get(i))
+                }
+                prefs.edit().putString(KEY_OWNED_IMAGES_JSON, trimmed.toString()).apply()
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    fun pruneExpiredOwnedImages(context: Context): Int {
+        val minutes = getAutoDeleteMinutes(context)
+        if (minutes <= 0) return 0
+        val cutoffMs = System.currentTimeMillis() - (minutes.toLong() * 60_000L)
+        var deletedCount = 0
+        synchronized(ownedLedgerLock) {
+            try {
+                val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                val raw = prefs.getString(KEY_OWNED_IMAGES_JSON, "[]") ?: "[]"
+                val arr = try { JSONArray(raw) } catch (_: Exception) { JSONArray() }
+                if (arr.length() == 0) return 0
+
+                val kept = JSONArray()
+                var changed = false
+                val proj = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    arrayOf(MediaStore.Images.Media.DISPLAY_NAME, MediaStore.Images.Media.RELATIVE_PATH)
+                } else {
+                    @Suppress("DEPRECATION")
+                    arrayOf(MediaStore.Images.Media.DISPLAY_NAME, MediaStore.Images.Media.DATA)
+                }
+
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    val uriStr = obj.optString("uri", "")
+                    val expectedName = obj.optString("name", "")
+                    val ts = obj.optLong("ts", 0L)
+                    if (uriStr.isBlank() || expectedName.isBlank()) {
+                        changed = true
+                        continue
+                    }
+                    if (ts > cutoffMs) {
+                        kept.put(obj)
+                        continue
+                    }
+                    // Expired: double-verify exact URI + DISPLAY_NAME + Pictures/MyServer before deleting.
+                    changed = true
+                    try {
+                        val uri = Uri.parse(uriStr)
+                        var verified = false
+                        context.contentResolver.query(uri, proj, null, null, null)?.use { c ->
+                            if (c.moveToFirst()) {
+                                val curName = c.getString(0) ?: ""
+                                val pathOrRel = c.getString(1) ?: ""
+                                if (curName == expectedName && pathOrRel.contains("MyServer", ignoreCase = true)) {
+                                    verified = true
+                                }
+                            }
+                        }
+                        if (verified) {
+                            val rows = context.contentResolver.delete(uri, null, null)
+                            if (rows > 0) deletedCount++
+                        }
+                    } catch (_: Exception) {
+                    }
+                }
+                if (changed) {
+                    prefs.edit().putString(KEY_OWNED_IMAGES_JSON, kept.toString()).apply()
+                }
+            } catch (_: Exception) {
+            }
+        }
+        return deletedCount
+    }
 
     fun setLastReceivedText(context: Context, text: String) {
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()

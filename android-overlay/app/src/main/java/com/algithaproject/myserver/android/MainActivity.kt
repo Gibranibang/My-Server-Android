@@ -263,6 +263,16 @@ class MainActivity : TauriActivity() {
         }
 
         @JavascriptInterface
+        fun setAutoDeleteReceivedMinutes(minutes: Int) {
+            ClipboardSyncClient.setAutoDeleteMinutes(activity, minutes)
+            if (minutes > 0) {
+                Thread {
+                    ClipboardSyncClient.pruneExpiredOwnedImages(activity)
+                }.start()
+            }
+        }
+
+        @JavascriptInterface
         fun configureClipboardSync(
             backendUrl: String,
             authToken: String,

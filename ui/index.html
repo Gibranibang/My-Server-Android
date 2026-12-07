@@ -4828,6 +4828,9 @@
       flex-direction: column;
       gap: 8px;
     }
+    .modal-body > * {
+      flex-shrink: 0;
+    }
     .settings-toggle-row {
       min-height: 52px;
       display: flex;
@@ -4840,6 +4843,36 @@
       background: var(--sec-surface);
       cursor: pointer;
       min-width: 0;
+      flex-shrink: 0;
+    }
+    .settings-autodel-card {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      padding: 12px 14px;
+      border: 1px solid var(--line);
+      border-radius: 12px;
+      background: var(--sec-surface);
+      min-width: 0;
+      flex-shrink: 0;
+    }
+    .settings-autodel-custom {
+      display: none;
+      align-items: center;
+      gap: 8px;
+    }
+    .settings-autodel-custom.is-open {
+      display: flex;
+    }
+    .clip-modal-panel {
+      display: none;
+      flex-direction: column;
+      gap: 12px;
+      min-width: 0;
+      flex-shrink: 0;
+    }
+    .clip-modal-panel.is-active {
+      display: flex;
     }
     .settings-toggle-copy {
       min-width: 0;
@@ -6401,6 +6434,24 @@
                   </div>
                   <input type="checkbox" class="settings-switch" id="chkSettingsClipReceiveImage" checked onchange="setClipboardPref('receive_image', this.checked)">
                 </label>
+                <div class="settings-autodel-card">
+                  <div class="settings-toggle-copy">
+                    <div class="t-body-strong" id="lblClipAutoDelete">Auto-delete received screenshots</div>
+                    <div class="t-meta" id="lblClipAutoDeleteSub">Deletes only screenshots saved by MyServer in Pictures/MyServer. Never touches your other photos.</div>
+                  </div>
+                  <select class="form-input" id="selSettingsAutoDelete" onchange="setAutoDeletePreset(this.value)">
+                    <option value="0">Off (keep forever)</option>
+                    <option value="5">After 5 minutes</option>
+                    <option value="15">After 15 minutes</option>
+                    <option value="30">After 30 minutes</option>
+                    <option value="1440">After 24 hours</option>
+                    <option value="custom">Custom (minutes)</option>
+                  </select>
+                  <div class="settings-autodel-custom" id="wrapSettingsAutoDeleteCustom">
+                    <input type="number" class="form-input mono" id="inpSettingsAutoDeleteCustom" min="1" max="43200" placeholder="Minutes (1-43200)" style="flex:1;min-width:0;">
+                    <button type="button" class="btn btn-primary btn-sm" onclick="saveCustomAutoDeleteMinutes('inpSettingsAutoDeleteCustom')">Save</button>
+                  </div>
+                </div>
                 <div class="settings-actions-row" style="margin-top: 4px;">
                   <button type="button" class="btn btn-sec btn-sm" id="btnSettingsMediaPerm" onclick="window.MyServerNativeAndroid?.requestMediaPermission?.()">Photos permission</button>
                   <button type="button" class="btn btn-sec btn-sm" id="btnSettingsA11yPerm" onclick="window.MyServerNativeAndroid?.openAccessibilitySettings?.()">Accessibility</button>
@@ -6412,9 +6463,9 @@
               <div class="panel-card-header">
                 <div>
                   <h2 class="t-heading" id="lblSettingsUpdateTitle">App Updates</h2>
-                  <p class="t-meta" id="androidAppUpdateDetail">Installed: v0.0.10</p>
+                  <p class="t-meta" id="androidAppUpdateDetail">Installed: v0.0.11</p>
                 </div>
-                <span class="chip mono" id="androidAppVersionChip">v0.0.10</span>
+                <span class="chip mono" id="androidAppVersionChip">v0.0.11</span>
               </div>
               <div class="settings-actions-row">
                 <button type="button" class="btn btn-sec btn-sm" onclick="checkAndroidAppUpdate()">Check for updates</button>
@@ -8379,6 +8430,7 @@
       const activeAcc = accounts.find((a) => Number(a.user_id) === activeId) || null;
       if (activeAcc && activeAcc.access_token) {
         try { localStorage.setItem(TOKEN_STORAGE_KEY, activeAcc.access_token); } catch (e) {}
+        if (typeof syncBackgroundClipboardConfig === 'function') syncBackgroundClipboardConfig();
       } else {
         try { localStorage.removeItem(TOKEN_STORAGE_KEY); } catch (e) {}
       }
@@ -8667,7 +8719,10 @@
 
     function applyAuthSession(data) {
       authToken = (data && data.access_token) || authToken;
-      if (authToken) localStorage.setItem(TOKEN_STORAGE_KEY, authToken);
+      if (authToken) {
+        localStorage.setItem(TOKEN_STORAGE_KEY, authToken);
+        if (typeof syncBackgroundClipboardConfig === 'function') syncBackgroundClipboardConfig();
+      }
       currentUserId = Number((data && data.user_id) || currentUserId || 0);
       currentUser = (data && data.username) || '';
       const rawRole = String((data && data.role) || 'user').toLowerCase();
@@ -14323,11 +14378,13 @@
       return true;
     }
 
+    let storyRenderSeq = 0;
+
     function openMemoriesStory(memIndex, opts = {}) {
-      const mem = galleryMemories[memIndex];
+      const mem = (memIndex && typeof memIndex === 'object') ? memIndex : galleryMemories[memIndex];
       if (!mem || !Array.isArray(mem.items) || !mem.items.length) return;
       activeMemoryStory = mem;
-      activeMemoryStoryIndex = memIndex;
+      activeMemoryStoryIndex = (typeof memIndex === 'number') ? memIndex : -1;
       storySlideIndex = 0;
       storyPaused = false;
       const modal = document.getElementById('memoriesStoryModal');
@@ -14351,6 +14408,7 @@
     }
 
     function renderActiveStorySlide() {
+      const seq = ++storyRenderSeq;
       if (storyTimer) { clearTimeout(storyTimer); storyTimer = null; }
       const vidEl = document.getElementById('storySlideVideo');
       if (vidEl) {
@@ -14377,7 +14435,7 @@
         } else {
           fill.style.width = '0%';
           requestAnimationFrame(() => {
-            if (!storyPaused) {
+            if (seq === storyRenderSeq && !storyPaused) {
               fill.style.transition = 'width 5.2s linear';
               fill.style.width = '100%';
             }
@@ -14387,22 +14445,38 @@
       document.getElementById('storyItemMeta').textContent = `${item.name || ''} (${storySlideIndex + 1}/${items.length})`;
       const imgA = document.getElementById('storySlideImgA');
       const imgB = document.getElementById('storySlideImgB');
+      if (imgA) { imgA.onload = null; imgA.onerror = null; }
+      if (imgB) { imgB.onload = null; imgB.onerror = null; }
       const nextImg = storyUseLayerA ? imgA : imgB;
       const prevImg = storyUseLayerA ? imgB : imgA;
       storyUseLayerA = !storyUseLayerA;
+
+      const targetUrl = buildThumbUrl(item, 1920);
       prevImg.classList.remove('is-active');
       nextImg.classList.remove('is-active');
-      void nextImg.offsetWidth;
-      nextImg.src = buildThumbUrl(item, 1920);
-      nextImg.alt = item.name || '';
-      nextImg.classList.add('is-active');
+      nextImg.removeAttribute('src');
+
+      let applied = false;
+      const applySlideImage = () => {
+        if (applied || seq !== storyRenderSeq) return;
+        applied = true;
+        nextImg.src = targetUrl;
+        nextImg.alt = item.name || '';
+        void nextImg.offsetWidth;
+        nextImg.classList.add('is-active');
+      };
+      const preloader = new Image();
+      preloader.onload = applySlideImage;
+      preloader.onerror = applySlideImage;
+      preloader.src = targetUrl;
+      if (preloader.complete) applySlideImage();
 
       const isVid = Boolean(item && (isVideoExtension(item.extension || item.name) || item.media_kind === 'video'));
       if (isVid && vidEl && item.relative_path) {
         vidEl.muted = true;
         vidEl.playsInline = true;
         const showVid = () => {
-          if (activeMemoryStory && activeMemoryStory.items[storySlideIndex] === item) {
+          if (seq === storyRenderSeq && activeMemoryStory && activeMemoryStory.items[storySlideIndex] === item) {
             vidEl.classList.add('is-active');
           }
         };
@@ -14414,7 +14488,9 @@
       }
 
       if (!storyPaused) {
-        storyTimer = setTimeout(() => storyNextSlide(), 5300);
+        storyTimer = setTimeout(() => {
+          if (seq === storyRenderSeq) storyNextSlide();
+        }, 5300);
       }
     }
 
@@ -14453,14 +14529,17 @@
           if (p && typeof p.catch === 'function') p.catch(() => {});
         }
       }
-      if (storyPaused) {
-        if (storyTimer) { clearTimeout(storyTimer); storyTimer = null; }
-      } else if (activeMemoryStory) {
-        storyTimer = setTimeout(() => storyNextSlide(), 3200);
+      if (storyTimer) { clearTimeout(storyTimer); storyTimer = null; }
+      if (!storyPaused && activeMemoryStory) {
+        const seq = storyRenderSeq;
+        storyTimer = setTimeout(() => {
+          if (seq === storyRenderSeq && !storyPaused) storyNextSlide();
+        }, 3200);
       }
     }
 
     function closeMemoriesStory() {
+      storyRenderSeq += 1;
       if (storyTimer) { clearTimeout(storyTimer); storyTimer = null; }
       activeMemoryStory = null;
       activeMemoryStoryIndex = -1;
@@ -20290,44 +20369,72 @@
         </button>
       </div>
       <div class="modal-body" style="display:flex;flex-direction:column;gap:12px;">
-        <div class="clip-modal-toggles">
-          <label class="settings-toggle-row" style="min-height:46px;padding:8px 12px;">
-            <span class="t-meta" style="color:var(--ink);font-weight:600;">Send copied text</span>
-            <input type="checkbox" class="settings-switch" id="chkModalClipSendText" checked onchange="setClipboardPref('send_text', this.checked)">
-          </label>
-          <label class="settings-toggle-row" style="min-height:46px;padding:8px 12px;">
-            <span class="t-meta" style="color:var(--ink);font-weight:600;">Receive copied text</span>
-            <input type="checkbox" class="settings-switch" id="chkModalClipReceiveText" checked onchange="setClipboardPref('receive_text', this.checked)">
-          </label>
-          <label class="settings-toggle-row" style="min-height:46px;padding:8px 12px;">
-            <span class="t-meta" style="color:var(--ink);font-weight:600;">Send screenshots</span>
-            <input type="checkbox" class="settings-switch" id="chkModalClipSendImage" checked onchange="setClipboardPref('send_image', this.checked)">
-          </label>
-          <label class="settings-toggle-row" style="min-height:46px;padding:8px 12px;">
-            <span class="t-meta" style="color:var(--ink);font-weight:600;">Receive screenshots</span>
-            <input type="checkbox" class="settings-switch" id="chkModalClipReceiveImage" checked onchange="setClipboardPref('receive_image', this.checked)">
-          </label>
+        <div class="modal-seg-tabs" role="tablist" aria-label="Clipboard sections">
+          <button type="button" class="modal-seg-tab is-active" id="btnClipTabHistory" role="tab" aria-selected="true" onclick="switchClipboardModalTab('history')">History</button>
+          <button type="button" class="modal-seg-tab" id="btnClipTabOptions" role="tab" aria-selected="false" onclick="switchClipboardModalTab('options')">Options</button>
         </div>
-        <div class="settings-toggle-row" style="background:var(--bg-surface);cursor:default;">
-          <div class="settings-toggle-copy">
-            <div class="t-body-strong">Background copy access</div>
-            <div class="t-meta" id="clipA11yStatus">Enable MyServer Auto Clipboard in Android Accessibility to send copied text from other apps.</div>
+
+        <div class="clip-modal-panel is-active" id="clipTabPanelHistory" role="tabpanel">
+          <div class="form-group">
+            <label class="form-label" for="clipTextInput">Send text manually</label>
+            <textarea class="form-input" id="clipTextInput" rows="3" placeholder="Paste or type text..."></textarea>
           </div>
-          <button type="button" class="btn btn-sec btn-sm" onclick="window.MyServerNativeAndroid?.openAccessibilitySettings?.()">Open</button>
+          <div class="settings-actions-row">
+            <button type="button" class="btn btn-primary btn-sm" onclick="pushClipboardText()">Send text</button>
+            <button type="button" class="btn btn-sec btn-sm" onclick="pasteFromNativeClipboard()">Paste clipboard</button>
+            <label class="btn btn-sec btn-sm" style="cursor:pointer;">
+              Send image
+              <input type="file" id="clipImageInput" accept="image/*" style="display:none;" onchange="pushClipboardImage(this)">
+            </label>
+          </div>
+          <div id="clipHistoryList" style="display:flex;flex-direction:column;gap:8px;"></div>
         </div>
-        <div class="form-group">
-          <label class="form-label" for="clipTextInput">Send text manually</label>
-          <textarea class="form-input" id="clipTextInput" rows="3" placeholder="Paste or type text..."></textarea>
+
+        <div class="clip-modal-panel" id="clipTabPanelOptions" role="tabpanel">
+          <div class="clip-modal-toggles">
+            <label class="settings-toggle-row" style="min-height:48px;padding:10px 12px;">
+              <span class="t-meta" style="color:var(--ink);font-weight:600;">Send copied text</span>
+              <input type="checkbox" class="settings-switch" id="chkModalClipSendText" checked onchange="setClipboardPref('send_text', this.checked)">
+            </label>
+            <label class="settings-toggle-row" style="min-height:48px;padding:10px 12px;">
+              <span class="t-meta" style="color:var(--ink);font-weight:600;">Receive copied text</span>
+              <input type="checkbox" class="settings-switch" id="chkModalClipReceiveText" checked onchange="setClipboardPref('receive_text', this.checked)">
+            </label>
+            <label class="settings-toggle-row" style="min-height:48px;padding:10px 12px;">
+              <span class="t-meta" style="color:var(--ink);font-weight:600;">Send screenshots</span>
+              <input type="checkbox" class="settings-switch" id="chkModalClipSendImage" checked onchange="setClipboardPref('send_image', this.checked)">
+            </label>
+            <label class="settings-toggle-row" style="min-height:48px;padding:10px 12px;">
+              <span class="t-meta" style="color:var(--ink);font-weight:600;">Receive screenshots</span>
+              <input type="checkbox" class="settings-switch" id="chkModalClipReceiveImage" checked onchange="setClipboardPref('receive_image', this.checked)">
+            </label>
+          </div>
+          <div class="settings-autodel-card">
+            <div class="settings-toggle-copy">
+              <div class="t-body-strong">Auto-delete received screenshots</div>
+              <div class="t-meta">Deletes only screenshots saved by MyServer in Pictures/MyServer.</div>
+            </div>
+            <select class="form-input" id="selModalAutoDelete" onchange="setAutoDeletePreset(this.value)">
+              <option value="0">Off (keep forever)</option>
+              <option value="5">After 5 minutes</option>
+              <option value="15">After 15 minutes</option>
+              <option value="30">After 30 minutes</option>
+              <option value="1440">After 24 hours</option>
+              <option value="custom">Custom (minutes)</option>
+            </select>
+            <div class="settings-autodel-custom" id="wrapModalAutoDeleteCustom">
+              <input type="number" class="form-input mono" id="inpModalAutoDeleteCustom" min="1" max="43200" placeholder="Minutes (1-43200)" style="flex:1;min-width:0;">
+              <button type="button" class="btn btn-primary btn-sm" onclick="saveCustomAutoDeleteMinutes('inpModalAutoDeleteCustom')">Save</button>
+            </div>
+          </div>
+          <div class="settings-toggle-row" style="background:var(--bg-surface);cursor:default;">
+            <div class="settings-toggle-copy">
+              <div class="t-body-strong">Background copy access</div>
+              <div class="t-meta" id="clipA11yStatus">Enable MyServer Auto Clipboard in Android Accessibility to send copied text from other apps.</div>
+            </div>
+            <button type="button" class="btn btn-sec btn-sm" onclick="window.MyServerNativeAndroid?.openAccessibilitySettings?.()">Open</button>
+          </div>
         </div>
-        <div class="settings-actions-row">
-          <button type="button" class="btn btn-primary btn-sm" onclick="pushClipboardText()">Send text</button>
-          <button type="button" class="btn btn-sec btn-sm" onclick="pasteFromNativeClipboard()">Paste clipboard</button>
-          <label class="btn btn-sec btn-sm" style="cursor:pointer;">
-            Send image
-            <input type="file" id="clipImageInput" accept="image/*" style="display:none;" onchange="pushClipboardImage(this)">
-          </label>
-        </div>
-        <div id="clipHistoryList" style="display:flex;flex-direction:column;gap:8px;max-height:260px;overflow-y:auto;"></div>
       </div>
       <div class="modal-footer">
         <button type="button" class="btn btn-sec" onclick="loadClipboardHistory()">Refresh</button>
@@ -20425,7 +20532,83 @@
       if (typeof setActiveView === 'function') setActiveView('settings');
       syncBackgroundClipboardConfig();
     }
-    function openClipboardSyncModal() { if (typeof closeMobileDrawer === 'function') closeMobileDrawer(); document.getElementById('clipboardSyncModal')?.classList.add('active'); syncBackgroundClipboardConfig(); loadClipboardHistory(); }
+    function switchClipboardModalTab(tab) {
+      const isOpt = tab === 'options';
+      const btnH = document.getElementById('btnClipTabHistory');
+      const btnO = document.getElementById('btnClipTabOptions');
+      const pnlH = document.getElementById('clipTabPanelHistory');
+      const pnlO = document.getElementById('clipTabPanelOptions');
+      if (btnH) { btnH.classList.toggle('is-active', !isOpt); btnH.setAttribute('aria-selected', String(!isOpt)); }
+      if (btnO) { btnO.classList.toggle('is-active', isOpt); btnO.setAttribute('aria-selected', String(isOpt)); }
+      if (pnlH) pnlH.classList.toggle('is-active', !isOpt);
+      if (pnlO) pnlO.classList.toggle('is-active', isOpt);
+    }
+
+    function openClipboardSyncModal() {
+      if (typeof closeMobileDrawer === 'function') closeMobileDrawer();
+      switchClipboardModalTab('history');
+      document.getElementById('clipboardSyncModal')?.classList.add('active');
+      syncBackgroundClipboardConfig();
+      loadClipboardHistory();
+    }
+
+    function getAutoDeleteMinutesPref() {
+      const n = parseInt(localStorage.getItem('myserver_clip_autodel_min') || '0', 10);
+      return Number.isFinite(n) && n > 0 ? Math.min(43200, n) : 0;
+    }
+
+    function applyAutoDeleteUi(minutes) {
+      const presets = ['0', '5', '15', '30', '1440'];
+      const str = String(minutes);
+      const isCustom = !presets.includes(str);
+      ['selSettingsAutoDelete', 'selModalAutoDelete'].forEach((id) => {
+        const el = document.getElementById(id);
+        if (el) el.value = isCustom ? 'custom' : str;
+      });
+      ['wrapSettingsAutoDeleteCustom', 'wrapModalAutoDeleteCustom'].forEach((id) => {
+        const el = document.getElementById(id);
+        if (el) el.classList.toggle('is-open', isCustom);
+      });
+      if (isCustom) {
+        ['inpSettingsAutoDeleteCustom', 'inpModalAutoDeleteCustom'].forEach((id) => {
+          const el = document.getElementById(id);
+          if (el) el.value = str;
+        });
+      }
+    }
+
+    function setAutoDeletePreset(val) {
+      if (val === 'custom') {
+        ['selSettingsAutoDelete', 'selModalAutoDelete'].forEach((id) => {
+          const el = document.getElementById(id);
+          if (el) el.value = 'custom';
+        });
+        ['wrapSettingsAutoDeleteCustom', 'wrapModalAutoDeleteCustom'].forEach((id) => {
+          const el = document.getElementById(id);
+          if (el) el.classList.add('is-open');
+        });
+        return;
+      }
+      const mins = Math.max(0, Math.min(43200, parseInt(val || '0', 10) || 0));
+      localStorage.setItem('myserver_clip_autodel_min', String(mins));
+      applyAutoDeleteUi(mins);
+      if (window.MyServerNativeAndroid && typeof window.MyServerNativeAndroid.setAutoDeleteReceivedMinutes === 'function') {
+        window.MyServerNativeAndroid.setAutoDeleteReceivedMinutes(mins);
+      }
+      if (typeof showToast === 'function') showToast(mins > 0 ? `Auto-delete set to ${mins} min` : 'Auto-delete disabled', 'info');
+    }
+
+    function saveCustomAutoDeleteMinutes(inputId) {
+      const inp = document.getElementById(inputId);
+      const mins = Math.max(1, Math.min(43200, parseInt((inp && inp.value) || '0', 10) || 0));
+      if (!mins) return;
+      localStorage.setItem('myserver_clip_autodel_min', String(mins));
+      applyAutoDeleteUi(mins);
+      if (window.MyServerNativeAndroid && typeof window.MyServerNativeAndroid.setAutoDeleteReceivedMinutes === 'function') {
+        window.MyServerNativeAndroid.setAutoDeleteReceivedMinutes(mins);
+      }
+      if (typeof showToast === 'function') showToast(`Auto-delete set to ${mins} min`, 'ok');
+    }
     function closeClipboardSyncModal() { document.getElementById('clipboardSyncModal')?.classList.remove('active'); }
 
     function getClipboardPrefs() {
@@ -20467,6 +20650,11 @@
           const el = document.getElementById(id);
           if (el) el.checked = val;
         });
+        const autoDelMin = getAutoDeleteMinutesPref();
+        applyAutoDeleteUi(autoDelMin);
+        if (window.MyServerNativeAndroid && typeof window.MyServerNativeAndroid.setAutoDeleteReceivedMinutes === 'function') {
+          window.MyServerNativeAndroid.setAutoDeleteReceivedMinutes(autoDelMin);
+        }
         const tok = (typeof authToken !== 'undefined' && authToken) || localStorage.getItem('myserver_auth_token') || '';
         const hostEl = document.getElementById('authActiveServerHost');
         const realUrl = (hostEl && hostEl.textContent && hostEl.textContent.startsWith('http')) ? hostEl.textContent.trim() : '';
@@ -20528,12 +20716,12 @@
         const rel = await res.json();
         const latestTag = String(rel.tag_name || '').trim();
         const apkAsset = (rel.assets || []).find((a) => String(a.name || '').endsWith('.apk'));
-        if (latestTag && latestTag !== 'v0.0.10') {
+        if (latestTag && latestTag !== 'v0.0.11') {
           latestAndroidApkUrl = (apkAsset && apkAsset.browser_download_url) || rel.html_url;
-          if (detail) detail.textContent = `New Android version available: ${latestTag} (installed: v0.0.10)`;
+          if (detail) detail.textContent = `New Android version available: ${latestTag} (installed: v0.0.11)`;
           if (dlBtn) dlBtn.style.display = 'inline-flex';
         } else {
-          if (detail) detail.textContent = 'You are running the latest MyServer Android version (v0.0.10).';
+          if (detail) detail.textContent = 'You are running the latest MyServer Android version (v0.0.11).';
           if (dlBtn) dlBtn.style.display = 'none';
         }
       } catch (e) {

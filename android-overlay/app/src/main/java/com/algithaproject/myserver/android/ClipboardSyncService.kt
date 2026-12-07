@@ -62,6 +62,8 @@ class ClipboardSyncService : Service() {
     private var pollThread: Thread? = null
     @Volatile
     private var lastClipId: String = ""
+    @Volatile
+    private var lastPruneMs: Long = 0L
 
     private val scanTask700 = Runnable {
         if (!scanExecutor.isShutdown) {
@@ -94,6 +96,12 @@ class ClipboardSyncService : Service() {
         startForeground(NOTIFICATION_ID, buildNotification())
         registerScreenshotObserver()
         startSyncLoops()
+        if (!scanExecutor.isShutdown) {
+            scanExecutor.execute {
+                lastPruneMs = System.currentTimeMillis()
+                ClipboardSyncClient.pruneExpiredOwnedImages(this)
+            }
+        }
         return START_STICKY
     }
 
@@ -301,6 +309,13 @@ class ClipboardSyncService : Service() {
                 val sleepMs = if (sseConnected.get()) 25000L else 6000L
                 try { Thread.sleep(sleepMs) } catch (_: InterruptedException) { break }
                 if (!running.get()) break
+
+                val nowMs = System.currentTimeMillis()
+                if (ClipboardSyncClient.getAutoDeleteMinutes(this) > 0 && nowMs - lastPruneMs >= 60_000L) {
+                    lastPruneMs = nowMs
+                    ClipboardSyncClient.pruneExpiredOwnedImages(this)
+                }
+
                 val wantReceive = ClipboardSyncClient.isReceiveTextEnabled(this) ||
                     ClipboardSyncClient.isReceiveImageEnabled(this)
                 if (!wantReceive) continue
@@ -405,6 +420,8 @@ class ClipboardSyncService : Service() {
                 contentResolver.update(savedUri, done, null, null)
             }
 
+            ClipboardSyncClient.recordOwnedReceivedImage(this, savedUri.toString(), filename)
+            ClipboardSyncClient.pruneExpiredOwnedImages(this)
             ClipboardSyncClient.markRemoteWriteNow(this)
             showReceivedImageNotification(savedUri, bytes)
         } catch (_: Exception) {
