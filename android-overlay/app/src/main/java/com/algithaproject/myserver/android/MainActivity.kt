@@ -290,6 +290,22 @@ class MainActivity : TauriActivity() {
         }
 
         @JavascriptInterface
+        fun openExternalUrl(url: String) {
+            activity.runOnUiThread {
+                try {
+                    val clean = url.trim()
+                    if (clean.startsWith("http://") || clean.startsWith("https://")) {
+                        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(clean)).apply {
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                        activity.startActivity(intent)
+                    }
+                } catch (_: Exception) {
+                }
+            }
+        }
+
+        @JavascriptInterface
         fun isAccessibilitySyncEnabled(): Boolean {
             return try {
                 val enabled = android.provider.Settings.Secure.getString(
