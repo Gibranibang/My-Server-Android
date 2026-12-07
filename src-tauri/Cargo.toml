@@ -1,6 +1,6 @@
 [package]
 name = "myserver-android"
-version = "0.0.2"
+version = "0.0.3"
 description = "MyServer Native Android Client with Multi-Server & Native Syncthing"
 authors = ["Project Algitha"]
 license = "MIT"
@@ -24,7 +24,7 @@ tauri-plugin-log = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1", features = ["full"] }
-reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "rustls-tls"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "rustls-tls", "socks"] }
 axum = "0.8"
 tower-http = { version = "0.6", features = ["cors", "fs"] }
 http-body-util = "0.1"

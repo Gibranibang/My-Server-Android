@@ -16,7 +16,7 @@ use serde_json::json;
 use std::sync::Arc;
 use tokio::net::TcpListener;
 use tokio::sync::RwLock;
-use tower_http::cors::CorsLayer;
+use tower_http::cors::{AllowHeaders, AllowMethods, AllowOrigin, CorsLayer};
 
 #[derive(Clone)]
 pub struct ProxyState {
@@ -147,11 +147,17 @@ pub async fn start_local_proxy(servers: Arc<RwLock<ServerStore>>) -> Result<u16,
         proxy_port: port,
     };
 
+    let cors = CorsLayer::new()
+        .allow_origin(AllowOrigin::mirror_request())
+        .allow_credentials(true)
+        .allow_methods(AllowMethods::mirror_request())
+        .allow_headers(AllowHeaders::mirror_request());
+
     let app = Router::new()
         .route("/_android/health", get(proxy_health))
         .fallback(forward_to_active_server)
         .layer(DefaultBodyLimit::disable())
-        .layer(CorsLayer::permissive())
+        .layer(cors)
         .with_state(state);
 
     tokio::spawn(async move {

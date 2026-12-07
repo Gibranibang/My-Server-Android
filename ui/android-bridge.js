@@ -142,6 +142,26 @@
       return invokeOrFetch('syncthing_update_options', { options }, 'POST', '/_android/syncthing/options', options);
     },
 
+    syncthingUpdateFolder(input) {
+      return invokeOrFetch('syncthing_update_folder', { input }, 'POST', '/_android/syncthing/folders/update', input);
+    },
+
+    syncthingTestRemoteServer(url, apiKey) {
+      return invokeOrFetch('syncthing_test_remote_server', { url, apiKey }, 'POST', '/_android/syncthing/remote-test', { url, apiKey });
+    },
+
+    easytierGetState() {
+      return invokeOrFetch('easytier_get_state', {}, 'GET', '/_android/easytier/state');
+    },
+
+    easytierStart(input) {
+      return invokeOrFetch('easytier_start', { input }, 'POST', '/_android/easytier/start', input);
+    },
+
+    easytierStop() {
+      return invokeOrFetch('easytier_stop', {}, 'POST', '/_android/easytier/stop', {});
+    },
+
     syncthingAddFolder(input) {
       return invokeOrFetch('syncthing_add_folder', { input }, 'POST', '/_android/syncthing/folders', input);
     },

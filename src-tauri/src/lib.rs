@@ -1,9 +1,12 @@
 //! MyServer Android (Tauri v2 Rust Core) entrypoint and IPC commands.
 
 mod android_bridge;
+mod easytier;
 mod proxy;
 mod servers;
 mod syncthing;
+
+use easytier::{EasyTierManager, EasyTierStartInput, EasyTierState};
 
 use serde::Serialize;
 use servers::{
@@ -20,6 +23,7 @@ use tokio::sync::{Mutex, RwLock};
 pub struct AppState {
     pub servers: Arc<RwLock<ServerStore>>,
     pub syncthing: Arc<Mutex<SyncthingManager>>,
+    pub easytier: Arc<Mutex<EasyTierManager>>,
     pub proxy_port: u16,
 }
 
@@ -143,6 +147,49 @@ async fn syncthing_add_folder(
 }
 
 #[tauri::command]
+async fn syncthing_update_folder(
+    state: State<'_, AppState>,
+    input: SyncFolderInput,
+) -> Result<SyncthingState, String> {
+    let mut mgr = state.syncthing.lock().await;
+    mgr.update_folder(input).await?;
+    Ok(mgr.get_state().await)
+}
+
+#[tauri::command]
+async fn syncthing_test_remote_server(
+    state: State<'_, AppState>,
+    url: String,
+    api_key: String,
+) -> Result<serde_json::Value, String> {
+    let mgr = state.syncthing.lock().await;
+    mgr.test_remote_server(&url, &api_key).await
+}
+
+#[tauri::command]
+async fn easytier_get_state(state: State<'_, AppState>) -> Result<EasyTierState, String> {
+    let mut mgr = state.easytier.lock().await;
+    Ok(mgr.get_state())
+}
+
+#[tauri::command]
+async fn easytier_start(
+    state: State<'_, AppState>,
+    input: EasyTierStartInput,
+) -> Result<EasyTierState, String> {
+    let mut mgr = state.easytier.lock().await;
+    mgr.start(input)?;
+    Ok(mgr.get_state())
+}
+
+#[tauri::command]
+async fn easytier_stop(state: State<'_, AppState>) -> Result<EasyTierState, String> {
+    let mut mgr = state.easytier.lock().await;
+    mgr.stop()?;
+    Ok(mgr.get_state())
+}
+
+#[tauri::command]
 async fn syncthing_remove_folder(
     state: State<'_, AppState>,
     folder_id: String,
@@ -216,6 +263,7 @@ pub fn run() {
 
             let servers = Arc::new(RwLock::new(ServerStore::load(&data_dir)));
             let syncthing = Arc::new(Mutex::new(SyncthingManager::new(&data_dir)));
+            let easytier = Arc::new(Mutex::new(EasyTierManager::new(&data_dir)));
 
             let proxy_port = tauri::async_runtime::block_on(proxy::start_local_proxy(
                 Arc::clone(&servers),
@@ -225,6 +273,7 @@ pub fn run() {
             app.manage(AppState {
                 servers,
                 syncthing,
+                easytier,
                 proxy_port,
             });
             Ok(())
@@ -244,7 +293,12 @@ pub fn run() {
             syncthing_pause_all,
             syncthing_update_options,
             syncthing_add_folder,
+            syncthing_update_folder,
+            syncthing_test_remote_server,
             syncthing_remove_folder,
+            easytier_get_state,
+            easytier_start,
+            easytier_stop,
             syncthing_toggle_folder_pause,
             syncthing_rescan_folder,
             syncthing_add_device,

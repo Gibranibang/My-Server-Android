@@ -2383,10 +2383,7 @@
     .kv-val {
       font-weight: 400;
       font-family: var(--font-mono);
-      flex: 0 1 auto;
-      max-width: 58%;
-      overflow: hidden;
-      text-overflow: ellipsis;
+      flex: 0 0 auto;
       white-space: nowrap;
       display: inline-flex;
       align-items: center;
@@ -6023,6 +6020,20 @@
               </div>
               <div style="display: flex; flex-wrap: wrap; gap: 8px; align-items: center;">
                 <button type="button" class="btn btn-sec" id="btnMetaIndexPrewarm" onclick="triggerMetaIndexPrewarm()">Scan Locations &amp; Dates</button>
+              </div>
+            </section>
+
+            <section class="panel-card" id="androidAppUpdateCard">
+              <div class="panel-card-header">
+                <div>
+                  <h2 class="t-heading">MyServer Android App Update</h2>
+                  <p class="t-meta" id="androidAppUpdateDetail">Installed version: v0.0.3 (checks Gibranibang/My-Server-Android)</p>
+                </div>
+                <span class="chip mono" id="androidAppVersionChip">v0.0.3</span>
+              </div>
+              <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;">
+                <button type="button" class="btn btn-sec btn-sm" onclick="checkAndroidAppUpdate()">Check Android App Update</button>
+                <a class="btn btn-primary btn-sm" id="btnDownloadAndroidApk" href="https://github.com/Gibranibang/My-Server-Android/releases/latest" target="_blank" rel="noopener" style="display:none;">Download Latest APK</a>
               </div>
             </section>
 
@@ -15025,10 +15036,10 @@
       document.body.classList.toggle('has-viewer-open', vOpen || sOpen);
     }
 
-    function closeMediaViewer() {
+    function closeMediaViewer(skipSwipeReset = false) {
       closeFloatingMediaPill();
       pauseActiveViewerMedia();
-      if (typeof resetViewerVertSwipeStyles === 'function') resetViewerVertSwipeStyles();
+      if (!skipSwipeReset && typeof resetViewerVertSwipeStyles === 'function') resetViewerVertSwipeStyles();
       resetViewerState();
       activeViewerItem = null;
       document.getElementById('mediaViewerModal').classList.remove('active');
@@ -18626,16 +18637,14 @@
               vm.style.opacity = '0';
               vm.style.visibility = 'hidden';
             }
-            closeMediaViewer();
-            requestAnimationFrame(() => {
-              requestAnimationFrame(() => {
-                resetViewerVertSwipeStyles();
-                if (vm) {
-                  vm.style.opacity = '';
-                  vm.style.visibility = '';
-                }
-              });
-            });
+            closeMediaViewer(true);
+            setTimeout(() => {
+              resetViewerVertSwipeStyles();
+              if (vm) {
+                vm.style.opacity = '';
+                vm.style.visibility = '';
+              }
+            }, 60);
           }, 220);
         } else {
           if (vc) {
@@ -20001,6 +20010,13 @@
         </button>
       </div>
       <div class="modal-body" style="display:flex;flex-direction:column;gap:12px;">
+        <label style="display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 12px;border:1px solid var(--line);border-radius:10px;background:var(--sec-surface);cursor:pointer;">
+          <div>
+            <div class="t-body-strong">Auto-send new screenshots to Desktop</div>
+            <div class="t-meta">Automatically syncs new Android screenshots to your Windows Clipboard. You can also use Android Share -> Send to MyServer Clipboard from any app.</div>
+          </div>
+          <input type="checkbox" id="chkAutoScreenshotSync" onchange="toggleAutoScreenshotSync(this.checked)">
+        </label>
         <div class="form-group">
           <label class="form-label" for="clipTextInput">Share Text to Desktop / Mobile</label>
           <textarea class="form-input" id="clipTextInput" rows="3" placeholder="Paste or type text to sync across devices..."></textarea>
@@ -20108,6 +20124,65 @@
     }
     function openClipboardSyncModal() { if (typeof closeMobileDrawer === 'function') closeMobileDrawer(); document.getElementById('clipboardSyncModal')?.classList.add('active'); loadClipboardHistory(); }
     function closeClipboardSyncModal() { document.getElementById('clipboardSyncModal')?.classList.remove('active'); }
+
+    function toggleAutoScreenshotSync(enabled) {
+      try {
+        localStorage.setItem('myserver_auto_screenshot_sync', enabled ? '1' : '0');
+        if (window.MyServerNativeAndroid && typeof window.MyServerNativeAndroid.setAutoScreenshotSync === 'function') {
+          window.MyServerNativeAndroid.setAutoScreenshotSync(Boolean(enabled));
+        }
+        if (typeof showToast === 'function') showToast(enabled ? 'Auto-screenshot sync enabled' : 'Auto-screenshot sync disabled', 'info');
+      } catch (_) {}
+    }
+
+    // Receive Android Share Sheet (ACTION_SEND text/image) and Auto-Screenshot events immediately
+    window.__onAndroidShareIntent = async function (payload) {
+      if (!payload) return;
+      try {
+        if (payload.kind === 'text' && payload.text) {
+          const res = await authFetch(`${backendOrigin}/api/v1/clipboard/push`, {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ kind: 'text', text: payload.text, device_name: 'Android' }),
+          });
+          if (res.ok && typeof showToast === 'function') showToast('Text sent to Desktop Clipboard', 'ok');
+        } else if (payload.kind === 'image' && payload.data_base64) {
+          const bin = atob(payload.data_base64);
+          const arr = new Uint8Array(bin.length);
+          for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
+          const blob = new Blob([arr], { type: payload.mime_type || 'image/png' });
+          const fd = new FormData();
+          fd.append('file', blob, payload.filename || 'screenshot.png');
+          fd.append('device_name', 'Android');
+          const res = await authFetch(`${backendOrigin}/api/v1/clipboard/push`, { method: 'POST', body: fd });
+          if (res.ok && typeof showToast === 'function') showToast('Screenshot sent to Desktop Clipboard', 'ok');
+        }
+      } catch (_) {}
+    };
+
+    async function checkAndroidAppUpdate() {
+      const detail = document.getElementById('androidAppUpdateDetail');
+      const dlBtn = document.getElementById('btnDownloadAndroidApk');
+      if (detail) detail.textContent = 'Checking Gibranibang/My-Server-Android releases...';
+      try {
+        const res = await fetch('https://api.github.com/repos/Gibranibang/My-Server-Android/releases/latest');
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const rel = await res.json();
+        const latestTag = String(rel.tag_name || '').trim();
+        const apkAsset = (rel.assets || []).find((a) => String(a.name || '').endsWith('.apk'));
+        if (latestTag && latestTag !== 'v0.0.3') {
+          if (detail) detail.textContent = `New Android version available: ${latestTag} (installed: v0.0.3)`;
+          if (dlBtn) {
+            dlBtn.href = (apkAsset && apkAsset.browser_download_url) || rel.html_url;
+            dlBtn.style.display = 'inline-flex';
+          }
+        } else {
+          if (detail) detail.textContent = 'You are running the latest MyServer Android version (v0.0.3).';
+          if (dlBtn) dlBtn.style.display = 'none';
+        }
+      } catch (e) {
+        if (detail) detail.textContent = `Could not check Android app updates: ${e.message || 'network error'}`;
+      }
+    }
     async function pasteFromNativeClipboard() {
       const inp = document.getElementById('clipTextInput'); if (!inp) return;
       try {

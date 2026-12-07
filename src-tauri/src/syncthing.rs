@@ -597,6 +597,56 @@ impl SyncthingManager {
         Ok(())
     }
 
+    pub async fn update_folder(&self, input: SyncFolderInput) -> Result<(), String> {
+        let api_key = self.read_api_key().ok_or_else(|| "Syncthing is not running.".to_string())?;
+        let folder_id = input.id.clone().ok_or_else(|| "Folder ID is required.".to_string())?;
+        let devices: Vec<serde_json::Value> = input
+            .device_ids
+            .unwrap_or_default()
+            .into_iter()
+            .map(|id| serde_json::json!({ "deviceID": id }))
+            .collect();
+        let body = serde_json::json!({
+            "label": input.label,
+            "path": input.path,
+            "type": input.folder_type.unwrap_or_else(|| "sendreceive".to_string()),
+            "versioning": { "type": input.versioning_type.unwrap_or_default() },
+            "devices": devices,
+        });
+        let res = self
+            .client
+            .patch(format!("{}/rest/config/folders/{}", SYNCTHING_GUI_URL, folder_id))
+            .header("X-API-Key", &api_key)
+            .json(&body)
+            .send()
+            .await
+            .map_err(|e| format!("Failed to update folder: {}", e))?;
+        if !res.status().is_success() {
+            return Err(format!("Syncthing returned HTTP {}", res.status().as_u16()));
+        }
+        Ok(())
+    }
+
+    pub async fn test_remote_server(&self, url: &str, api_key: &str) -> Result<serde_json::Value, String> {
+        let clean = url.trim().trim_end_matches('/');
+        if clean.is_empty() {
+            return Err("Remote Syncthing URL is required.".to_string());
+        }
+        let res = self
+            .client
+            .get(format!("{}/rest/system/status", clean))
+            .header("X-API-Key", api_key.trim())
+            .send()
+            .await
+            .map_err(|e| format!("Could not connect to {}: {}", clean, e))?;
+        if !res.status().is_success() {
+            return Err(format!("Remote Syncthing returned HTTP {}", res.status().as_u16()));
+        }
+        res.json::<serde_json::Value>()
+            .await
+            .map_err(|e| format!("Invalid response from remote Syncthing: {}", e))
+    }
+
     pub async fn remove_folder(&self, folder_id: &str) -> Result<(), String> {
         let api_key = self.read_api_key().ok_or_else(|| "Syncthing daemon is not initialized yet.".to_string())?;
         let res = self

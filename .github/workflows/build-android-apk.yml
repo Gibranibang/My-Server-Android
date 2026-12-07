@@ -99,8 +99,10 @@ jobs:
       - name: Apply MyServer Android overlay (Manifest, SyncthingService, SDK 35)
         run: bash scripts/apply-android-overlay.sh
 
-      - name: Bundle native Syncthing Android binaries
-        run: bash android-overlay/scripts/fetch-syncthing-android.sh "${{ inputs.syncthing_version || 'v1.28.1' }}"
+      - name: Bundle native Syncthing and EasyTier Android binaries
+        run: |
+          bash android-overlay/scripts/fetch-syncthing-android.sh "${{ inputs.syncthing_version || 'v1.28.1' }}"
+          bash android-overlay/scripts/fetch-easytier-android.sh "v2.2.4"
 
       - name: Build Android APK
         run: |
@@ -148,15 +150,11 @@ jobs:
             K_ALIAS="${KEY_ALIAS}"
             K_PASS="${KEY_PASS:-${KEYSTORE_PASS}}"
           else
+            # Reuse persistent project release keystore so every future update installs in-place without uninstalling!
+            cp android-overlay/myserver-android-release.p12 "${KEYSTORE_FILE}"
             KS_PASS="myserver-android-keystore"
             K_ALIAS="myserver"
             K_PASS="myserver-android-keystore"
-            keytool -genkeypair -v \
-              -keystore "${KEYSTORE_FILE}" \
-              -alias "${K_ALIAS}" \
-              -keyalg RSA -keysize 2048 -validity 10000 \
-              -storepass "${KS_PASS}" -keypass "${K_PASS}" \
-              -dname "CN=MyServer Android, OU=Project Algitha, O=Algitha, L=ID, ST=ID, C=ID"
           fi
 
           "${APKSIGNER}" sign \
