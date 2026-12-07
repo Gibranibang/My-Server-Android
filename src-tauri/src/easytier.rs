@@ -156,6 +156,14 @@ impl EasyTierManager {
         Ok(())
     }
 
+    pub fn is_running(&mut self) -> bool {
+        if let Some(ref mut ch) = self.child {
+            matches!(ch.try_wait(), Ok(None))
+        } else {
+            false
+        }
+    }
+
     pub fn get_state(&mut self) -> EasyTierState {
         let bin = self.resolve_binary_path();
         let mut running = false;

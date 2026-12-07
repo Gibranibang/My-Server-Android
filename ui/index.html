@@ -6027,9 +6027,9 @@
               <div class="panel-card-header">
                 <div>
                   <h2 class="t-heading">MyServer Android App Update</h2>
-                  <p class="t-meta" id="androidAppUpdateDetail">Installed version: v0.0.4 (checks Gibranibang/My-Server-Android)</p>
+                  <p class="t-meta" id="androidAppUpdateDetail">Installed version: v0.0.5 (checks Gibranibang/My-Server-Android)</p>
                 </div>
-                <span class="chip mono" id="androidAppVersionChip">v0.0.4</span>
+                <span class="chip mono" id="androidAppVersionChip">v0.0.5</span>
               </div>
               <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;">
                 <button type="button" class="btn btn-sec btn-sm" onclick="checkAndroidAppUpdate()">Check Android App Update</button>
@@ -19904,8 +19904,32 @@
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>
         </button>
       </div>
-      <div class="modal-body">
+      <div class="modal-body" style="display:flex;flex-direction:column;gap:16px;">
         <div class="server-list" id="serverManagerList"></div>
+
+        <div style="border-top:1px solid var(--line);padding-top:14px;display:flex;flex-direction:column;gap:10px;">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+            <span class="t-body-strong">EasyTier Mesh VPN (--no-tun)</span>
+            <span class="chip mono" id="easyTierStatusBadge">Stopped</span>
+          </div>
+          <div class="alert-inline" id="easyTierErrorBox" role="alert"></div>
+          <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:8px;">
+            <div class="form-group">
+              <label class="form-label" for="etNetworkNameInput">Network Name / Remote ID</label>
+              <input type="text" class="form-input mono" id="etNetworkNameInput" placeholder="16-char ZimaOS Remote ID">
+            </div>
+            <div class="form-group">
+              <label class="form-label" for="etNetworkSecretInput">Network Secret (optional)</label>
+              <input type="password" class="form-input mono" id="etNetworkSecretInput" placeholder="Defaults to Remote ID">
+            </div>
+          </div>
+          <div style="display:flex;flex-wrap:wrap;gap:8px;">
+            <button type="button" class="btn btn-primary btn-sm" id="btnEtConnect" onclick="window.MyServerAndroidUI.startEasyTierMesh()">Connect Mesh</button>
+            <button type="button" class="btn btn-sec btn-sm" id="btnEtDisconnect" style="display:none;" onclick="window.MyServerAndroidUI.stopEasyTierMesh()">Disconnect</button>
+            <button type="button" class="btn btn-sec btn-sm" onclick="window.MyServerAndroidUI.refreshEasyTierState()">Refresh Logs</button>
+          </div>
+          <pre id="easyTierLogsOutput" class="mono" style="background:var(--bg-base);border:1px solid var(--line);border-radius:8px;padding:8px;max-height:110px;overflow:auto;font-size:11px;line-height:1.35;white-space:pre-wrap;word-break:break-word;">EasyTier idle.</pre>
+        </div>
       </div>
       <div class="modal-footer">
         <button type="button" class="btn btn-sec" onclick="window.MyServerAndroidUI.closeServerManagerModal()">Close</button>
@@ -20189,14 +20213,14 @@
         const rel = await res.json();
         const latestTag = String(rel.tag_name || '').trim();
         const apkAsset = (rel.assets || []).find((a) => String(a.name || '').endsWith('.apk'));
-        if (latestTag && latestTag !== 'v0.0.4') {
-          if (detail) detail.textContent = `New Android version available: ${latestTag} (installed: v0.0.4)`;
+        if (latestTag && latestTag !== 'v0.0.5') {
+          if (detail) detail.textContent = `New Android version available: ${latestTag} (installed: v0.0.5)`;
           if (dlBtn) {
             dlBtn.href = (apkAsset && apkAsset.browser_download_url) || rel.html_url;
             dlBtn.style.display = 'inline-flex';
           }
         } else {
-          if (detail) detail.textContent = 'You are running the latest MyServer Android version (v0.0.4).';
+          if (detail) detail.textContent = 'You are running the latest MyServer Android version (v0.0.5).';
           if (dlBtn) dlBtn.style.display = 'none';
         }
       } catch (e) {

@@ -397,7 +397,7 @@
     if (typeof closeMobileDrawer === 'function') closeMobileDrawer();
     const modal = document.getElementById('serverManagerModal');
     if (modal) modal.classList.add('active');
-    await refreshServerManagerList();
+    await Promise.all([refreshServerManagerList(), refreshEasyTierState()]);
   }
 
   function closeServerManagerModal() {
@@ -489,6 +489,63 @@
       }
     } catch (err) {
       notify(err.message || 'Failed to remove server.', 'error');
+    }
+  }
+
+  async function refreshEasyTierState() {
+    try {
+      const saved = JSON.parse(localStorage.getItem('myserver_easytier_cfg_v1') || '{}');
+      const nameEl = document.getElementById('etNetworkNameInput');
+      const secEl = document.getElementById('etNetworkSecretInput');
+      if (nameEl && !nameEl.value && saved.network_name) nameEl.value = saved.network_name;
+      if (secEl && !secEl.value && saved.network_secret) secEl.value = saved.network_secret;
+
+      const st = await window.MyServerAndroidBridge.easytierGetState();
+      const badge = document.getElementById('easyTierStatusBadge');
+      const errBox = document.getElementById('easyTierErrorBox');
+      const btnOn = document.getElementById('btnEtConnect');
+      const btnOff = document.getElementById('btnEtDisconnect');
+      const logsEl = document.getElementById('easyTierLogsOutput');
+      if (badge) badge.textContent = st.running ? `Running (${st.network_name || 'mesh'})` : (st.binary_found ? 'Stopped' : 'Binary missing');
+      if (btnOn) btnOn.style.display = st.running ? 'none' : 'inline-flex';
+      if (btnOff) btnOff.style.display = st.running ? 'inline-flex' : 'none';
+      if (errBox) {
+        if (st.error) { errBox.textContent = st.error; errBox.classList.add('visible'); }
+        else { errBox.classList.remove('visible'); }
+      }
+      if (logsEl) {
+        const lines = Array.isArray(st.last_logs) ? st.last_logs : [];
+        logsEl.textContent = lines.length ? lines.join('\n') : (st.running ? 'EasyTier running on socks5h://127.0.0.1:10808' : 'EasyTier idle.');
+      }
+    } catch (_) {}
+  }
+
+  async function startEasyTierMesh() {
+    const network_name = (document.getElementById('etNetworkNameInput')?.value || '').trim();
+    const network_secret = (document.getElementById('etNetworkSecretInput')?.value || '').trim();
+    if (!network_name) { notify('Enter Network Name / Remote ID first.', 'warn'); return; }
+    try {
+      localStorage.setItem('myserver_easytier_cfg_v1', JSON.stringify({ network_name, network_secret }));
+      await window.MyServerAndroidBridge.easytierStart({
+        network_name,
+        network_secret: network_secret || null,
+        custom_peer: null,
+      });
+      notify('EasyTier mesh started', 'ok');
+      await refreshEasyTierState();
+    } catch (err) {
+      notify(err.message || 'Failed to start EasyTier.', 'error');
+      await refreshEasyTierState();
+    }
+  }
+
+  async function stopEasyTierMesh() {
+    try {
+      await window.MyServerAndroidBridge.easytierStop();
+      notify('EasyTier mesh stopped', 'info');
+      await refreshEasyTierState();
+    } catch (err) {
+      notify(err.message || 'Failed to stop EasyTier.', 'error');
     }
   }
 
@@ -939,6 +996,9 @@
     closeServerManagerModal,
     switchServer,
     deleteServer,
+    refreshEasyTierState,
+    startEasyTierMesh,
+    stopEasyTierMesh,
     openSyncthingView,
     daemonAction,
     saveSyncthingOptions,

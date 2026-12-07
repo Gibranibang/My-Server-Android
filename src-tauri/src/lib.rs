@@ -267,6 +267,7 @@ pub fn run() {
 
             let proxy_port = tauri::async_runtime::block_on(proxy::start_local_proxy(
                 Arc::clone(&servers),
+                Arc::clone(&easytier),
             ))
             .expect("Failed to start local MyServer proxy");
 
