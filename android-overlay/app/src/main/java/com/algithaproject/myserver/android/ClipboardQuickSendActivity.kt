@@ -49,9 +49,10 @@ class ClipboardQuickSendActivity : Activity() {
         @Suppress("DEPRECATION")
         overridePendingTransition(0, 0)
 
-        if (intent?.action == Intent.ACTION_SEND) {
+        val inIntent = intent
+        if (inIntent != null && inIntent.action == Intent.ACTION_SEND) {
             dispatched = true
-            handleShareSendIntent(intent)
+            handleShareSendIntent(inIntent)
             finishSilently()
         }
     }
