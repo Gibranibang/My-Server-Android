@@ -6,6 +6,7 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
 import android.content.Intent
+import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
 import androidx.core.app.NotificationCompat
@@ -35,20 +36,46 @@ class SyncthingService : Service() {
         ensureNotificationChannel()
     }
 
-    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        when (intent?.action) {
-            ACTION_STOP -> {
-                stopSyncthingProcess()
-                stopForeground(STOP_FOREGROUND_REMOVE)
-                stopSelf()
-                return START_NOT_STICKY
+    private fun startForegroundSafe(statusText: String): Boolean {
+        return try {
+            val notif = buildNotification(statusText)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                startForeground(NOTIFICATION_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+            } else {
+                startForeground(NOTIFICATION_ID, notif)
             }
-            else -> {
-                startForeground(NOTIFICATION_ID, buildNotification("Native Syncthing is running"))
-                startSyncthingProcess()
-                return START_STICKY
-            }
+            true
+        } catch (_: Exception) {
+            false
         }
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent == null || intent.action == ACTION_STOP) {
+            stopSyncthingProcess()
+            try { stopForeground(STOP_FOREGROUND_REMOVE) } catch (_: Exception) {}
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        if (!startForegroundSafe("Native Syncthing is running")) {
+            stopSyncthingProcess()
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        startSyncthingProcess()
+        return START_NOT_STICKY
+    }
+
+    override fun onTimeout(startId: Int) {
+        stopSyncthingProcess()
+        try { stopForeground(STOP_FOREGROUND_REMOVE) } catch (_: Exception) {}
+        stopSelf()
+    }
+
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        stopSyncthingProcess()
+        try { stopForeground(STOP_FOREGROUND_REMOVE) } catch (_: Exception) {}
+        stopSelf()
     }
 
     private fun startSyncthingProcess() {
@@ -73,6 +100,7 @@ class SyncthingService : Service() {
         pb.environment()["STNORESTART"] = "1"
         pb.environment()["HOME"] = homeDir.absolutePath
         pb.redirectErrorStream(true)
+        pb.redirectOutput(File(homeDir, "syncthing-service.log"))
 
         try {
             syncthingProcess = pb.start()

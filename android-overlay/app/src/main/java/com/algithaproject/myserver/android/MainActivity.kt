@@ -53,6 +53,27 @@ class MainActivity : TauriActivity() {
         handleIncomingShareIntent(intent)
     }
 
+    override fun onResume() {
+        super.onResume()
+        if (!ClipboardSyncService.isRunning &&
+            ClipboardSyncClient.isAnySyncEnabled(this) &&
+            ClipboardSyncClient.getBackendUrl(this).isNotEmpty() &&
+            ClipboardSyncClient.getAuthToken(this).isNotEmpty()
+        ) {
+            val svcIntent = Intent(this, ClipboardSyncService::class.java).apply {
+                action = ClipboardSyncService.ACTION_START
+            }
+            try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    startForegroundService(svcIntent)
+                } else {
+                    startService(svcIntent)
+                }
+            } catch (_: Exception) {
+            }
+        }
+    }
+
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
         if (!hasFocus) return

@@ -11,6 +11,7 @@ import android.content.ContentUris
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ServiceInfo
 import android.database.ContentObserver
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -84,16 +85,35 @@ class ClipboardSyncService : Service() {
         ensureChannels()
     }
 
+    private fun startForegroundSafe(): Boolean {
+        return try {
+            val notif = buildNotification()
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                startForeground(NOTIFICATION_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+            } else {
+                startForeground(NOTIFICATION_ID, notif)
+            }
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent?.action == ACTION_STOP) {
+        if (intent == null || intent.action == ACTION_STOP) {
             stopEverything()
-            stopForeground(STOP_FOREGROUND_REMOVE)
+            try { stopForeground(STOP_FOREGROUND_REMOVE) } catch (_: Exception) {}
+            stopSelf()
+            return START_NOT_STICKY
+        }
+
+        if (!startForegroundSafe()) {
+            stopEverything()
             stopSelf()
             return START_NOT_STICKY
         }
 
         isRunning = true
-        startForeground(NOTIFICATION_ID, buildNotification())
         registerScreenshotObserver()
         startSyncLoops()
         if (!scanExecutor.isShutdown) {
@@ -102,7 +122,19 @@ class ClipboardSyncService : Service() {
                 ClipboardSyncClient.pruneExpiredOwnedImages(this)
             }
         }
-        return START_STICKY
+        return START_NOT_STICKY
+    }
+
+    override fun onTimeout(startId: Int) {
+        stopEverything()
+        try { stopForeground(STOP_FOREGROUND_REMOVE) } catch (_: Exception) {}
+        stopSelf()
+    }
+
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        stopEverything()
+        try { stopForeground(STOP_FOREGROUND_REMOVE) } catch (_: Exception) {}
+        stopSelf()
     }
 
     override fun onDestroy() {
@@ -305,8 +337,15 @@ class ClipboardSyncService : Service() {
         }
 
         pollThread = Thread {
+            var failStreak = 0
             while (running.get()) {
-                val sleepMs = if (sseConnected.get()) 25000L else 6000L
+                val sleepMs = if (sseConnected.get()) {
+                    25000L
+                } else if (failStreak > 0) {
+                    (6000L * (1 shl failStreak.coerceAtMost(3))).coerceAtMost(60000L)
+                } else {
+                    6000L
+                }
                 try { Thread.sleep(sleepMs) } catch (_: InterruptedException) { break }
                 if (!running.get()) break
 
@@ -331,6 +370,7 @@ class ClipboardSyncService : Service() {
                         setRequestProperty("Authorization", "Bearer $token")
                     }
                     if (conn.responseCode in 200..299) {
+                        failStreak = 0
                         val body = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
                         val obj = JSONObject(body)
                         val dataObj = obj.optJSONObject("data")
@@ -338,8 +378,11 @@ class ClipboardSyncService : Service() {
                         if (item != null) {
                             handleIncomingItem(baseUrl, token, item)
                         }
+                    } else {
+                        failStreak = (failStreak + 1).coerceAtMost(6)
                     }
                 } catch (_: Exception) {
+                    failStreak = (failStreak + 1).coerceAtMost(6)
                 } finally {
                     conn?.disconnect()
                 }
