@@ -14,9 +14,10 @@ import android.view.accessibility.AccessibilityNodeInfo
 /**
  * Lightweight AccessibilityService for automatic background clipboard sync.
  * Detects copy actions via:
- * 1. Android 13-15 SystemUI clipboard toast/announcement events.
+ * 1. Android 13-15 SystemUI clipboard overlay (TYPE_WINDOW_STATE_CHANGED) and toasts.
  * 2. 2x TYPE_VIEW_TEXT_SELECTION_CHANGED pattern (selection highlight -> collapse on Copy).
  * 3. TYPE_VIEW_CLICKED on Copy/Cut buttons (including container-wrapped child TextViews).
+ * 4. Sefirah-style synchronous ClipboardQuickSendActivity launch + runForNextEventAlso 2nd pass.
  */
 class ClipboardAccessibilityService : AccessibilityService() {
 
@@ -69,12 +70,13 @@ class ClipboardAccessibilityService : AccessibilityService() {
         }
     }
 
-    private var lastCheckMs: Long = 0L
-    private var lastQuickLaunchMs: Long = 0L
+    private var lastDetectionMs: Long = 0L
     private var lastSelectionActiveMs: Long = 0L
     private var lastSelectionPkg: String = ""
     private var selectionChangedCount: Int = 0
     private var runForNextEventAlso: Boolean = false
+    private var lastEventType: Int = 0
+    private var lastEventHadCopyWord: Boolean = false
     private val mainHandler = Handler(Looper.getMainLooper())
 
     override fun onServiceConnected() {
@@ -83,6 +85,7 @@ class ClipboardAccessibilityService : AccessibilityService() {
         ClipboardSyncClient.setProtectedAppActive(false)
         ClipboardSyncClient.setSyncPaused(this, false)
         ClipboardSyncClient.cancelAccessPausedNotification(this)
+        ClipboardSyncClient.logDebug("A11Y", "service_connected")
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
             ClipboardAccessTileService.requestTileRefresh(this)
         }
@@ -114,22 +117,48 @@ class ClipboardAccessibilityService : AccessibilityService() {
         return defaultIme.isNotEmpty() && defaultIme.startsWith("$pkg/")
     }
 
+    private fun hasCopyKeywordInEventTexts(event: AccessibilityEvent): Boolean {
+        val texts = mutableListOf<String>()
+        event.text?.forEach { cs -> cs?.toString()?.trim()?.takeIf { it.isNotEmpty() }?.let { texts.add(it.lowercase()) } }
+        event.contentDescription?.toString()?.trim()?.takeIf { it.isNotEmpty() }?.let { texts.add(it.lowercase()) }
+        return texts.any { t ->
+            t.contains("copied") || t.contains("disalin") ||
+                t.contains("clipboard") || t.contains("papan klip") ||
+                t == "copy" || t == "salin" || t == "cut" || t == "potong" ||
+                t.contains("gambar disalin") || t.contains("image copied")
+        }
+    }
+
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (event == null) return
 
         val pkg = event.packageName?.toString() ?: ""
+        val evType = event.eventType
 
-        if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+        if (evType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
             if (!isImeOrSystemOverlayPackage(pkg)) {
                 if (ClipboardSyncClient.isProtectedPackage(this, pkg)) {
                     ClipboardSyncClient.setProtectedAppActive(true)
                     if (ClipboardSyncClient.isAutoDisableA11yOnProtected(this)) {
                         requestDisableSelf(this)
                     }
+                    lastEventType = evType
+                    lastEventHadCopyWord = false
                     return
                 } else if (pkg != packageName) {
                     ClipboardSyncClient.setProtectedAppActive(false)
                 }
+            }
+            val hadCopy = hasCopyKeywordInEventTexts(event)
+            lastEventType = evType
+            lastEventHadCopyWord = hadCopy
+            if (hadCopy &&
+                pkg != packageName &&
+                !ClipboardSyncClient.isSyncPaused(this) &&
+                !ClipboardSyncClient.isProtectedAppActive() &&
+                (System.currentTimeMillis() - ClipboardSyncClient.getLastRemoteWriteMs(this) >= 4000L)
+            ) {
+                triggerCopyCapture("win_state_copy:$pkg")
             }
             return
         }
@@ -147,47 +176,84 @@ class ClipboardAccessibilityService : AccessibilityService() {
         val now = System.currentTimeMillis()
         if (now - ClipboardSyncClient.getLastRemoteWriteMs(this) < 4000L) return
 
-        if (event.eventType == AccessibilityEvent.TYPE_VIEW_TEXT_SELECTION_CHANGED) {
+        // Sefirah Copy captured - 1.1: TYPE_WINDOW_CONTENT_CHANGED right after a Copy window state.
+        if (evType == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED) {
+            if (lastEventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED && lastEventHadCopyWord) {
+                lastEventHadCopyWord = false
+                triggerCopyCapture("win_content_after_copy:$pkg")
+            } else if (runForNextEventAlso && (now - lastDetectionMs) >= 180L && !ClipboardQuickSendActivity.isRunning) {
+                runForNextEventAlso = false
+                launchQuickClipboardRead("pass2_content:$pkg")
+            }
+            lastEventType = evType
+            return
+        }
+
+        if (evType == AccessibilityEvent.TYPE_VIEW_TEXT_SELECTION_CHANGED) {
+            lastEventType = evType
+            lastEventHadCopyWord = false
             if (pkg == "com.android.systemui") return
             if (handleTextSelectionChanged(event, pkg, now)) {
-                runForNextEventAlso = true
-                if (!tryDirectClipboardPush()) {
-                    scheduleQuickClipboardRead(180L)
-                }
+                triggerCopyCapture("selection_2x:$pkg")
             }
             return
         }
 
-        // Allow com.android.systemui for Android 13-15 "Copied to clipboard" toast/announcement.
         val isSystemUi = pkg == "com.android.systemui"
         if (isSystemUi &&
-            event.eventType != AccessibilityEvent.TYPE_NOTIFICATION_STATE_CHANGED &&
-            event.eventType != AccessibilityEvent.TYPE_ANNOUNCEMENT
+            evType != AccessibilityEvent.TYPE_NOTIFICATION_STATE_CHANGED &&
+            evType != AccessibilityEvent.TYPE_ANNOUNCEMENT
         ) {
+            lastEventType = evType
             return
         }
 
         val copyTrigger = isCopyEvent(event)
+        lastEventType = evType
+        lastEventHadCopyWord = copyTrigger
+
         if (copyTrigger) {
-            lastCheckMs = now
-            runForNextEventAlso = true
-            if (!tryDirectClipboardPush()) {
-                scheduleQuickClipboardRead(150L)
-            }
+            triggerCopyCapture("copy_ev:$evType:$pkg")
             return
         }
 
-        if (runForNextEventAlso) {
+        if (runForNextEventAlso && (now - lastDetectionMs) >= 180L && !ClipboardQuickSendActivity.isRunning) {
             runForNextEventAlso = false
-            if (!tryDirectClipboardPush()) {
-                scheduleQuickClipboardRead(120L)
-            }
+            launchQuickClipboardRead("pass2_next:$evType:$pkg")
+        }
+    }
+
+    private fun triggerCopyCapture(reason: String) {
+        val now = System.currentTimeMillis()
+        if (now - lastDetectionMs < 150L) return
+        lastDetectionMs = now
+        runForNextEventAlso = true
+        if (!tryDirectClipboardPush()) {
+            launchQuickClipboardRead(reason)
+        }
+    }
+
+    private fun launchQuickClipboardRead(reason: String) {
+        if (ClipboardQuickSendActivity.isRunning ||
+            ClipboardSyncClient.isSyncPaused(this) ||
+            ClipboardSyncClient.isProtectedAppActive()
+        ) {
             return
         }
-
-        if (isSystemUi || now - lastCheckMs < 400L) return
-        lastCheckMs = now
-        tryDirectClipboardPush()
+        ClipboardSyncClient.logDebug("A11Y", "launch:$reason")
+        try {
+            val intent = Intent(applicationContext, ClipboardQuickSendActivity::class.java).apply {
+                putExtra("silent", true)
+                addFlags(
+                    Intent.FLAG_ACTIVITY_NEW_TASK or
+                        Intent.FLAG_ACTIVITY_NO_ANIMATION or
+                        Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS
+                )
+            }
+            startActivity(intent)
+        } catch (e: Exception) {
+            ClipboardSyncClient.logDebug("A11Y", "launch_err:${e.javaClass.simpleName}:${e.message}")
+        }
     }
 
     private fun handleTextSelectionChanged(event: AccessibilityEvent, pkg: String, now: Long): Boolean {
@@ -211,7 +277,6 @@ class ClipboardAccessibilityService : AccessibilityService() {
             return false
         }
 
-        // Fallback for WebViews/browsers that omit selection indices: 2 consecutive events within 2.5s.
         if (pkg != lastSelectionPkg || (now - lastSelectionActiveMs) > 2500L) {
             selectionChangedCount = 0
         }
@@ -223,32 +288,6 @@ class ClipboardAccessibilityService : AccessibilityService() {
             return true
         }
         return false
-    }
-
-    private fun scheduleQuickClipboardRead(delayMs: Long) {
-        val now = System.currentTimeMillis()
-        if (ClipboardQuickSendActivity.isRunning || now - lastQuickLaunchMs < 150L) return
-        lastQuickLaunchMs = now
-        mainHandler.postDelayed({
-            if (ClipboardQuickSendActivity.isRunning ||
-                ClipboardSyncClient.isSyncPaused(this) ||
-                ClipboardSyncClient.isProtectedAppActive()
-            ) {
-                return@postDelayed
-            }
-            try {
-                val intent = Intent(this, ClipboardQuickSendActivity::class.java).apply {
-                    putExtra("silent", true)
-                    addFlags(
-                        Intent.FLAG_ACTIVITY_NEW_TASK or
-                            Intent.FLAG_ACTIVITY_NO_ANIMATION or
-                            Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS
-                    )
-                }
-                startActivity(intent)
-            } catch (_: Exception) {
-            }
-        }, delayMs)
     }
 
     override fun onInterrupt() {}

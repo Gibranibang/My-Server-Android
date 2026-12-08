@@ -30,7 +30,10 @@ class ClipboardQuickSendActivity : Activity() {
     private var dispatched = false
     private var silent = false
     private val mainHandler = Handler(Looper.getMainLooper())
-    private val safetyTimeoutRunnable = Runnable { finishSilently() }
+    private val safetyTimeoutRunnable = Runnable {
+        ClipboardSyncClient.logDebug("QS", "timeout_no_focus")
+        finishSilently()
+    }
 
     private fun showAppToast(msg: String) {
         val appCtx = applicationContext
@@ -43,9 +46,14 @@ class ClipboardQuickSendActivity : Activity() {
     }
 
     private fun finishSilently() {
+        isRunning = false
         mainHandler.removeCallbacks(safetyTimeoutRunnable)
         try {
-            finishAndRemoveTask()
+            if (silent) {
+                finish()
+            } else {
+                finishAndRemoveTask()
+            }
         } catch (_: Exception) {
             finish()
         }
@@ -77,6 +85,7 @@ class ClipboardQuickSendActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         isRunning = true
+        ClipboardSyncClient.logDebug("QS", "onCreate silent=${intent?.getBooleanExtra("silent", false) ?: false}")
         configureNonIntrusiveWindow()
         @Suppress("DEPRECATION")
         overridePendingTransition(0, 0)
@@ -140,6 +149,7 @@ class ClipboardQuickSendActivity : Activity() {
         super.onWindowFocusChanged(hasFocus)
         if (!hasFocus || dispatched) return
         dispatched = true
+        ClipboardSyncClient.logDebug("QS", "focus_ok silent=$silent")
         mainHandler.removeCallbacks(safetyTimeoutRunnable)
         val settleDelay = if (silent) 80L else 0L
         if (settleDelay > 0L) {
@@ -158,6 +168,9 @@ class ClipboardQuickSendActivity : Activity() {
         try {
             val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
             val clip = cm?.primaryClip
+            if (clip == null) {
+                ClipboardSyncClient.logDebug("QS", "primaryClip=null")
+            }
             if (ClipboardSyncClient.isSensitiveClip(clip)) {
                 if (!silent) showAppToast("Skipped sensitive clipboard item")
                 return

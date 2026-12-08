@@ -20,6 +20,9 @@ import java.io.DataOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import java.security.MessageDigest
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.Executors
 
@@ -55,6 +58,8 @@ object ClipboardSyncClient {
 
     private val ownedLedgerLock = Any()
     private val protectedLock = Any()
+    private val debugLock = Any()
+    private val debugEvents = ArrayDeque<String>(24)
 
     @Volatile
     private var protectedAppActiveFlag: Boolean = false
@@ -63,6 +68,33 @@ object ClipboardSyncClient {
     private var inFlightTextHash: String = ""
 
     private val executor = Executors.newSingleThreadExecutor()
+
+    fun logDebug(tag: String, msg: String) {
+        synchronized(debugLock) {
+            try {
+                val ts = SimpleDateFormat("HH:mm:ss.SSS", Locale.US).format(Date())
+                if (debugEvents.size >= 24) debugEvents.removeFirst()
+                debugEvents.addLast("$ts [$tag] $msg")
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    fun getDebugLogText(): String {
+        synchronized(debugLock) {
+            return if (debugEvents.isEmpty()) {
+                "No clipboard events recorded yet."
+            } else {
+                debugEvents.joinToString("\n")
+            }
+        }
+    }
+
+    fun clearDebugLog() {
+        synchronized(debugLock) {
+            debugEvents.clear()
+        }
+    }
 
     fun getDeviceId(context: Context): String {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -476,10 +508,12 @@ object ClipboardSyncClient {
     fun pushTextAsync(context: Context, rawText: String, force: Boolean = false, onDone: ((Boolean) -> Unit)? = null) {
         val text = rawText.trim()
         if (text.isEmpty() || text.startsWith("content://")) {
+            logDebug("PUSH", "skip:empty_or_uri")
             onDone?.invoke(false)
             return
         }
         if (!force && (!isSendTextEnabled(context) || isSyncPaused(context) || isProtectedAppActive())) {
+            logDebug("PUSH", "skip:gate send=${isSendTextEnabled(context)} paused=${isSyncPaused(context)} prot=${isProtectedAppActive()}")
             onDone?.invoke(false)
             return
         }
@@ -488,6 +522,7 @@ object ClipboardSyncClient {
             val lastSent = prefs.getString(KEY_LAST_SENT_TEXT, "") ?: ""
             val lastRecv = prefs.getString(KEY_LAST_RECEIVED_TEXT, "") ?: ""
             if (text == lastSent || text == lastRecv) {
+                logDebug("PUSH", "skip:dedupe len=${text.length}")
                 onDone?.invoke(false)
                 return
             }
@@ -495,6 +530,7 @@ object ClipboardSyncClient {
         val baseUrl = getBackendUrl(context)
         val token = getAuthToken(context)
         if (baseUrl.isEmpty() || token.isEmpty()) {
+            logDebug("PUSH", "skip:no_auth url=${baseUrl.isNotEmpty()} tok=${token.isNotEmpty()}")
             onDone?.invoke(false)
             return
         }
@@ -502,6 +538,7 @@ object ClipboardSyncClient {
         val bounded = text.take(100000)
         val textHash = sha256Text(bounded)
         if (!force && textHash.isNotEmpty() && textHash == inFlightTextHash) {
+            logDebug("PUSH", "skip:in_flight")
             onDone?.invoke(false)
             return
         }
@@ -528,14 +565,17 @@ object ClipboardSyncClient {
                     put("device_name", devName)
                 }.toString().toByteArray(Charsets.UTF_8)
                 conn.outputStream.use { it.write(body) }
-                ok = conn.responseCode in 200..299
+                val code = conn.responseCode
+                ok = code in 200..299
+                logDebug("PUSH", "POST text len=${bounded.length} -> HTTP $code")
                 if (ok) {
                     prefs.edit()
                         .putString(KEY_LAST_SENT_TEXT, text)
                         .putString(KEY_LAST_SENT_TEXT_HASH, textHash)
                         .apply()
                 }
-            } catch (_: Exception) {
+            } catch (e: Exception) {
+                logDebug("PUSH", "err:${e.javaClass.simpleName}:${e.message}")
             } finally {
                 if (inFlightTextHash == textHash) inFlightTextHash = ""
                 conn?.disconnect()

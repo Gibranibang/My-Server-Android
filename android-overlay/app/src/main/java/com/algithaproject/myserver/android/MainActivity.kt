@@ -543,5 +543,15 @@ class MainActivity : TauriActivity() {
         fun setProcessTextMenuEnabled(enabled: Boolean) {
             ClipboardSyncClient.setProcessTextEnabled(activity, enabled)
         }
+
+        @JavascriptInterface
+        fun getClipboardDebugLog(): String {
+            return ClipboardSyncClient.getDebugLogText()
+        }
+
+        @JavascriptInterface
+        fun clearClipboardDebugLog() {
+            ClipboardSyncClient.clearDebugLog()
+        }
     }
 }

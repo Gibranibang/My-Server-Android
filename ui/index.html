@@ -6623,6 +6623,15 @@
                   <button type="button" class="btn btn-sec btn-sm" id="btnSettingsMediaPerm" onclick="window.MyServerNativeAndroid?.requestMediaPermission?.()">Photos permission</button>
                   <button type="button" class="btn btn-sec btn-sm" id="btnSettingsOverlayPerm" onclick="window.MyServerNativeAndroid?.openOverlayPermissionSettings?.()">Display over apps</button>
                   <button type="button" class="btn btn-sec btn-sm" id="btnSettingsA11yPerm" onclick="window.MyServerNativeAndroid?.openAccessibilitySettings?.()">Accessibility settings</button>
+                  <button type="button" class="btn btn-sec btn-sm" id="btnSettingsClipDebug" onclick="toggleClipboardDebugLog()">Debug log</button>
+                </div>
+                <div id="clipDebugLogWrap" style="display:none;flex-direction:column;gap:8px;margin-top:4px;min-width:0;">
+                  <pre id="clipDebugLogOutput" class="mono" style="margin:0;padding:10px;border:1px solid var(--line);border-radius:10px;background:var(--bg-base);color:var(--ink-muted);font-size:11px;line-height:1.45;max-height:180px;overflow:auto;white-space:pre-wrap;word-break:break-word;">No clipboard events recorded yet.</pre>
+                  <div class="settings-actions-row">
+                    <button type="button" class="btn btn-sec btn-sm" onclick="refreshClipboardDebugLog()">Refresh log</button>
+                    <button type="button" class="btn btn-sec btn-sm" onclick="copyClipboardDebugLog()">Copy log</button>
+                    <button type="button" class="btn btn-sec btn-sm" onclick="clearClipboardDebugLog()">Clear</button>
+                  </div>
                 </div>
               </div>
             </section>
@@ -6631,9 +6640,9 @@
               <div class="panel-card-header">
                 <div>
                   <h2 class="t-heading" id="lblSettingsUpdateTitle">App Updates</h2>
-                  <p class="t-meta" id="androidAppUpdateDetail">Installed: v0.1.2</p>
+                  <p class="t-meta" id="androidAppUpdateDetail">Installed: v0.1.3</p>
                 </div>
-                <span class="chip mono" id="androidAppVersionChip">v0.1.2</span>
+                <span class="chip mono" id="androidAppVersionChip">v0.1.3</span>
               </div>
               <div class="settings-actions-row">
                 <button type="button" class="btn btn-sec btn-sm" onclick="checkAndroidAppUpdate()">Check for updates</button>
@@ -20934,12 +20943,12 @@
         const rel = await res.json();
         const latestTag = String(rel.tag_name || '').trim();
         const apkAsset = (rel.assets || []).find((a) => String(a.name || '').endsWith('.apk'));
-        if (latestTag && latestTag !== 'v0.1.2') {
+        if (latestTag && latestTag !== 'v0.1.3') {
           latestAndroidApkUrl = (apkAsset && apkAsset.browser_download_url) || rel.html_url;
-          if (detail) detail.textContent = `New Android version available: ${latestTag} (installed: v0.1.2)`;
+          if (detail) detail.textContent = `New Android version available: ${latestTag} (installed: v0.1.3)`;
           if (dlBtn) dlBtn.style.display = 'inline-flex';
         } else {
-          if (detail) detail.textContent = 'You are running the latest MyServer Android version (v0.1.2).';
+          if (detail) detail.textContent = 'You are running the latest MyServer Android version (v0.1.3).';
           if (dlBtn) dlBtn.style.display = 'none';
         }
       } catch (e) {
@@ -21072,6 +21081,38 @@
 
     let _installedAppsCache = [];
     let _protectedAppsDraft = new Set();
+
+    function toggleClipboardDebugLog() {
+      const wrap = document.getElementById('clipDebugLogWrap');
+      if (!wrap) return;
+      const open = wrap.style.display !== 'flex';
+      wrap.style.display = open ? 'flex' : 'none';
+      if (open) refreshClipboardDebugLog();
+    }
+
+    function refreshClipboardDebugLog() {
+      const out = document.getElementById('clipDebugLogOutput');
+      if (!out) return;
+      const bridge = window.MyServerNativeAndroid;
+      if (bridge && typeof bridge.getClipboardDebugLog === 'function') {
+        out.textContent = bridge.getClipboardDebugLog() || 'No clipboard events recorded yet.';
+      } else {
+        out.textContent = 'Debug log is only available in the Android app.';
+      }
+    }
+
+    function copyClipboardDebugLog() {
+      const out = document.getElementById('clipDebugLogOutput');
+      if (out && out.textContent) copyClipText(out.textContent);
+    }
+
+    function clearClipboardDebugLog() {
+      const bridge = window.MyServerNativeAndroid;
+      if (bridge && typeof bridge.clearClipboardDebugLog === 'function') {
+        bridge.clearClipboardDebugLog();
+      }
+      refreshClipboardDebugLog();
+    }
 
     function openProtectedAppsModal() {
       const modal = document.getElementById('protectedAppsModal');
