@@ -615,7 +615,8 @@ button:active:not(:disabled),
 #addSyncFolderModal .modal-dialog,
 #addSyncDeviceModal .modal-dialog,
 #syncQrModal .modal-dialog,
-#clipboardSyncModal .modal-dialog {
+#clipboardSyncModal .modal-dialog,
+#protectedAppsModal .modal-dialog {
   transition: transform 260ms cubic-bezier(0.2, 0.8, 0.2, 1), opacity 200ms ease;
 }
 
@@ -624,7 +625,8 @@ button:active:not(:disabled),
   #addSyncFolderModal:not(.active) .modal-dialog,
   #addSyncDeviceModal:not(.active) .modal-dialog,
   #syncQrModal:not(.active) .modal-dialog,
-  #clipboardSyncModal:not(.active) .modal-dialog {
+  #clipboardSyncModal:not(.active) .modal-dialog,
+  #protectedAppsModal:not(.active) .modal-dialog {
     transform: translate3d(0, 14px, 0) scale(0.97);
     opacity: 0;
   }
@@ -635,7 +637,8 @@ button:active:not(:disabled),
   #addSyncFolderModal .modal-dialog,
   #addSyncDeviceModal .modal-dialog,
   #syncQrModal .modal-dialog,
-  #clipboardSyncModal .modal-dialog {
+  #clipboardSyncModal .modal-dialog,
+  #protectedAppsModal .modal-dialog {
     transform: translate3d(0, 100%, 0);
   }
 
@@ -643,7 +646,8 @@ button:active:not(:disabled),
   #addSyncFolderModal.active .modal-dialog,
   #addSyncDeviceModal.active .modal-dialog,
   #syncQrModal.active .modal-dialog,
-  #clipboardSyncModal.active .modal-dialog {
+  #clipboardSyncModal.active .modal-dialog,
+  #protectedAppsModal.active .modal-dialog {
     transform: translate3d(0, 0, 0);
   }
 }

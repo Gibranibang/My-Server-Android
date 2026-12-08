@@ -68,6 +68,30 @@ for perm_name, max_sdk in required_perms:
             el.set(attr("maxSdkVersion"), max_sdk)
         root.insert(0, el)
 
+# Allow listing user-launchable apps for Protected Apps picker on Android 11+
+queries_el = root.find("queries")
+if queries_el is None:
+    queries_el = ET.Element("queries")
+    root.insert(0, queries_el)
+has_launcher_query = False
+for q_intent in queries_el.findall("intent"):
+    act_el = q_intent.find("action")
+    cat_el = q_intent.find("category")
+    if (
+        act_el is not None
+        and cat_el is not None
+        and act_el.get(attr("name")) == "android.intent.action.MAIN"
+        and cat_el.get(attr("name")) == "android.intent.category.LAUNCHER"
+    ):
+        has_launcher_query = True
+        break
+if not has_launcher_query:
+    q_int = ET.SubElement(queries_el, "intent")
+    q_act = ET.SubElement(q_int, "action")
+    q_act.set(attr("name"), "android.intent.action.MAIN")
+    q_cat = ET.SubElement(q_int, "category")
+    q_cat.set(attr("name"), "android.intent.category.LAUNCHER")
+
 app_el = root.find("application")
 if app_el is not None:
     app_el.set(attr("usesCleartextTraffic"), "true")
@@ -116,6 +140,17 @@ if app_el is not None:
         a = ET.SubElement(inf, "action")
         a.set(attr("name"), "android.service.quicksettings.action.QS_TILE")
 
+    if ".ClipboardAccessTileService" not in existing_services:
+        svc = ET.SubElement(app_el, "service")
+        svc.set(attr("name"), ".ClipboardAccessTileService")
+        svc.set(attr("label"), "Clipboard Access")
+        svc.set(attr("icon"), "@android:drawable/ic_lock_idle_lock")
+        svc.set(attr("permission"), "android.permission.BIND_QUICK_SETTINGS_TILE")
+        svc.set(attr("exported"), "true")
+        inf = ET.SubElement(svc, "intent-filter")
+        a = ET.SubElement(inf, "action")
+        a.set(attr("name"), "android.service.quicksettings.action.QS_TILE")
+
     existing_acts = {el.get(attr("name")) for el in app_el.findall("activity")}
     if ".ClipboardQuickSendActivity" not in existing_acts:
         act = ET.SubElement(app_el, "activity")
@@ -135,6 +170,26 @@ if app_el is not None:
             c.set(attr("name"), "android.intent.category.DEFAULT")
             d = ET.SubElement(inf, "data")
             d.set(attr("mimeType"), mime)
+
+    if ".ClipboardProcessTextActivity" not in existing_acts:
+        act = ET.SubElement(app_el, "activity")
+        act.set(attr("name"), ".ClipboardProcessTextActivity")
+        act.set(attr("label"), "Send to MyServer")
+        act.set(attr("exported"), "true")
+        act.set(attr("enabled"), "true")
+        act.set(attr("taskAffinity"), "")
+        act.set(attr("launchMode"), "singleInstance")
+        act.set(attr("noHistory"), "true")
+        act.set(attr("excludeFromRecents"), "true")
+        act.set(attr("theme"), "@android:style/Theme.Translucent.NoTitleBar")
+        inf = ET.SubElement(act, "intent-filter")
+        inf.set(attr("label"), "Send to MyServer")
+        a = ET.SubElement(inf, "action")
+        a.set(attr("name"), "android.intent.action.PROCESS_TEXT")
+        c = ET.SubElement(inf, "category")
+        c.set(attr("name"), "android.intent.category.DEFAULT")
+        d = ET.SubElement(inf, "data")
+        d.set(attr("mimeType"), "text/plain")
 
 tree.write(manifest_path, encoding="utf-8", xml_declaration=True)
 print(f"Merged MyServer Android manifest attributes into {manifest_path}")

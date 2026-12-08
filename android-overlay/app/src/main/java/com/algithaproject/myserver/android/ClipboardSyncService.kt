@@ -15,6 +15,8 @@ import android.content.pm.ServiceInfo
 import android.database.ContentObserver
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.net.ConnectivityManager
+import android.net.Network
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
@@ -22,27 +24,30 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.provider.MediaStore
+import android.provider.Settings
 import androidx.core.app.NotificationCompat
 import org.json.JSONObject
 import java.io.BufferedReader
-import java.io.ByteArrayOutputStream
-import java.io.InputStream
 import java.io.InputStreamReader
 import java.net.HttpURLConnection
 import java.net.URL
+import java.security.MessageDigest
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * Foreground Service for 2-way Clipboard & Screenshot Sync between Android and Desktop.
- * Uses debounced MediaStore scanning, bounded stream reads, SSE with exponential backoff,
- * adaptive fallback polling, and downsampled RGB_565 notification thumbnails.
+ * Foreground Service for multi-device Clipboard and Screenshot Sync.
+ * Uses streaming MediaStore I/O, ConnectivityManager NetworkCallback,
+ * SSE-aware fallback polling, and downsampled RGB_565 notification thumbnails.
  */
 class ClipboardSyncService : Service() {
 
     companion object {
         const val ACTION_START = "com.algithaproject.myserver.android.CLIP_SYNC_START"
         const val ACTION_STOP = "com.algithaproject.myserver.android.CLIP_SYNC_STOP"
+        const val ACTION_PAUSE_ACCESS = "com.algithaproject.myserver.android.CLIP_PAUSE_ACCESS"
+        const val ACTION_RESUME_SYNC = "com.algithaproject.myserver.android.CLIP_RESUME_SYNC"
+        const val ACTION_REFRESH_NOTIFICATION = "com.algithaproject.myserver.android.CLIP_REFRESH_NOTIF"
         private const val CHANNEL_ID = "myserver_clipboard_sync_channel"
         private const val ALERT_CHANNEL_ID = "myserver_clipboard_alerts"
         private const val NOTIFICATION_ID = 4109
@@ -51,9 +56,16 @@ class ClipboardSyncService : Service() {
 
         @Volatile
         var isRunning: Boolean = false
+
+        @Volatile
+        var isSseConnected: Boolean = false
+
+        @Volatile
+        var isNetworkAvailable: Boolean = true
     }
 
     private var screenshotObserver: ContentObserver? = null
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
     private val uploadedMediaIds = LinkedHashSet<Long>()
     private val scanHandler = Handler(Looper.getMainLooper())
     private val scanExecutor = Executors.newSingleThreadExecutor()
@@ -62,9 +74,12 @@ class ClipboardSyncService : Service() {
     private var sseThread: Thread? = null
     private var pollThread: Thread? = null
     @Volatile
+    private var currentSseConn: HttpURLConnection? = null
+    @Volatile
     private var lastClipId: String = ""
     @Volatile
     private var lastPruneMs: Long = 0L
+    private var serviceStartSec: Long = 0L
 
     private val scanTask700 = Runnable {
         if (!scanExecutor.isShutdown) {
@@ -81,8 +96,54 @@ class ClipboardSyncService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        serviceStartSec = System.currentTimeMillis() / 1000L
         lastClipId = ClipboardSyncClient.getLastClipId(this)
         ensureChannels()
+        registerNetworkCallback()
+    }
+
+    private fun registerNetworkCallback() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N || networkCallback != null) return
+        try {
+            val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
+            val cb = object : ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: Network) {
+                    isNetworkAvailable = true
+                    if (running.get() && !sseConnected.get()) {
+                        sseThread?.interrupt()
+                    }
+                }
+
+                override fun onLost(network: Network) {
+                    isNetworkAvailable = false
+                    sseConnected.set(false)
+                    isSseConnected = false
+                    try { currentSseConn?.disconnect() } catch (_: Exception) {}
+                }
+            }
+            cm.registerDefaultNetworkCallback(cb)
+            networkCallback = cb
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun unregisterNetworkCallback() {
+        val cb = networkCallback ?: return
+        networkCallback = null
+        try {
+            val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            cm?.unregisterNetworkCallback(cb)
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun refreshForegroundNotification() {
+        if (!isRunning) return
+        try {
+            val nm = getSystemService(NotificationManager::class.java)
+            nm?.notify(NOTIFICATION_ID, buildNotification())
+        } catch (_: Exception) {
+        }
     }
 
     private fun startForegroundSafe(): Boolean {
@@ -100,10 +161,33 @@ class ClipboardSyncService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent == null || intent.action == ACTION_STOP) {
+        val action = intent?.action
+        if (intent == null || action == ACTION_STOP) {
             stopEverything()
             try { stopForeground(STOP_FOREGROUND_REMOVE) } catch (_: Exception) {}
             stopSelf()
+            return START_NOT_STICKY
+        }
+
+        if (action == ACTION_PAUSE_ACCESS) {
+            ClipboardAccessibilityService.requestDisableSelf(this)
+            refreshForegroundNotification()
+            return START_NOT_STICKY
+        }
+
+        if (action == ACTION_RESUME_SYNC) {
+            ClipboardSyncClient.setSyncPaused(this, false)
+            ClipboardSyncClient.setProtectedAppActive(false)
+            ClipboardSyncClient.cancelAccessPausedNotification(this)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                ClipboardAccessTileService.requestTileRefresh(this)
+            }
+            refreshForegroundNotification()
+            return START_NOT_STICKY
+        }
+
+        if (action == ACTION_REFRESH_NOTIFICATION) {
+            refreshForegroundNotification()
             return START_NOT_STICKY
         }
 
@@ -114,6 +198,7 @@ class ClipboardSyncService : Service() {
         }
 
         isRunning = true
+        registerNetworkCallback()
         registerScreenshotObserver()
         startSyncLoops()
         if (!scanExecutor.isShutdown) {
@@ -147,7 +232,11 @@ class ClipboardSyncService : Service() {
         isRunning = false
         running.set(false)
         sseConnected.set(false)
+        isSseConnected = false
         scanHandler.removeCallbacksAndMessages(null)
+        unregisterNetworkCallback()
+        try { currentSseConn?.disconnect() } catch (_: Exception) {}
+        currentSseConn = null
         sseThread?.interrupt()
         sseThread = null
         pollThread?.interrupt()
@@ -161,26 +250,17 @@ class ClipboardSyncService : Service() {
         screenshotObserver = null
     }
 
-    private fun readStreamBounded(inp: InputStream, maxBytes: Int): ByteArray? {
-        val baos = ByteArrayOutputStream()
-        val buf = ByteArray(16384)
-        var total = 0
-        while (true) {
-            val n = inp.read(buf)
-            if (n <= 0) break
-            total += n
-            if (total > maxBytes) return null
-            baos.write(buf, 0, n)
-        }
-        return baos.toByteArray()
-    }
-
     private fun registerScreenshotObserver() {
         if (screenshotObserver != null) return
         val observer = object : ContentObserver(scanHandler) {
             override fun onChange(selfChange: Boolean, uri: Uri?) {
                 super.onChange(selfChange, uri)
-                if (!ClipboardSyncClient.isSendImageEnabled(this@ClipboardSyncService)) return
+                if (!ClipboardSyncClient.isSendImageEnabled(this@ClipboardSyncService) ||
+                    ClipboardSyncClient.isSyncPaused(this@ClipboardSyncService) ||
+                    ClipboardSyncClient.isProtectedAppActive()
+                ) {
+                    return
+                }
                 scanHandler.removeCallbacks(scanTask700)
                 scanHandler.removeCallbacks(scanTask1800)
                 scanHandler.postDelayed(scanTask700, 700L)
@@ -196,7 +276,12 @@ class ClipboardSyncService : Service() {
     }
 
     private fun scanRecentScreenshots() {
-        if (!ClipboardSyncClient.isSendImageEnabled(this)) return
+        if (!ClipboardSyncClient.isSendImageEnabled(this) ||
+            ClipboardSyncClient.isSyncPaused(this) ||
+            ClipboardSyncClient.isProtectedAppActive()
+        ) {
+            return
+        }
         try {
             val nowSec = System.currentTimeMillis() / 1000L
             val proj = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -246,23 +331,21 @@ class ClipboardSyncService : Service() {
                     val alreadySent = synchronized(uploadedMediaIds) { uploadedMediaIds.contains(id) }
                     if (alreadySent) continue
 
-                    val itemUri = ContentUris.withAppendedId(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, id)
-                    val bytes = contentResolver.openInputStream(itemUri)?.use { readStreamBounded(it, MAX_IMAGE_BYTES) }
-                    if (bytes != null && bytes.isNotEmpty()) {
-                        synchronized(uploadedMediaIds) {
-                            uploadedMediaIds.add(id)
-                            while (uploadedMediaIds.size > 64) {
-                                val first = uploadedMediaIds.firstOrNull() ?: break
-                                uploadedMediaIds.remove(first)
-                            }
+                    synchronized(uploadedMediaIds) {
+                        uploadedMediaIds.add(id)
+                        while (uploadedMediaIds.size > 64) {
+                            val first = uploadedMediaIds.firstOrNull() ?: break
+                            uploadedMediaIds.remove(first)
                         }
-                        ClipboardSyncClient.pushImageBytesAsync(
-                            this,
-                            bytes,
-                            name.ifEmpty { "screenshot_${System.currentTimeMillis()}.png" },
-                            mime
-                        )
                     }
+                    val itemUri = ContentUris.withAppendedId(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, id)
+                    ClipboardSyncClient.pushImageUriStreamAsync(
+                        this,
+                        itemUri,
+                        filename = name.ifEmpty { "screenshot_${System.currentTimeMillis()}.png" },
+                        mimeType = mime,
+                        force = false
+                    )
                 }
             }
         } catch (_: Exception) {
@@ -278,9 +361,14 @@ class ClipboardSyncService : Service() {
                     ClipboardSyncClient.isReceiveImageEnabled(this)
                 val baseUrl = ClipboardSyncClient.getBackendUrl(this)
                 val token = ClipboardSyncClient.getAuthToken(this)
-                if (!wantReceive || baseUrl.isEmpty() || token.isEmpty()) {
+                if (!wantReceive || baseUrl.isEmpty() || token.isEmpty() || !isNetworkAvailable) {
                     sseConnected.set(false)
-                    try { Thread.sleep(10000L) } catch (_: InterruptedException) { break }
+                    isSseConnected = false
+                    try {
+                        Thread.sleep(if (!isNetworkAvailable) 5000L else 10000L)
+                    } catch (_: InterruptedException) {
+                        if (!running.get()) break
+                    }
                     continue
                 }
                 var conn: HttpURLConnection? = null
@@ -292,8 +380,10 @@ class ClipboardSyncService : Service() {
                         setRequestProperty("Authorization", "Bearer $token")
                         setRequestProperty("Accept", "text/event-stream")
                     }
+                    currentSseConn = conn
                     BufferedReader(InputStreamReader(conn.inputStream, Charsets.UTF_8)).use { reader ->
                         sseConnected.set(true)
+                        isSseConnected = true
                         backoffMs = 4000L
                         var eventType = ""
                         while (running.get()) {
@@ -323,10 +413,20 @@ class ClipboardSyncService : Service() {
                     }
                 } catch (_: Exception) {
                     sseConnected.set(false)
-                    try { Thread.sleep(backoffMs) } catch (_: InterruptedException) { break }
+                    isSseConnected = false
+                    if (!running.get()) break
+                    try {
+                        Thread.sleep(backoffMs)
+                    } catch (_: InterruptedException) {
+                        if (!running.get()) break
+                        backoffMs = 4000L
+                        continue
+                    }
                     backoffMs = (backoffMs * 2L).coerceAtMost(30000L)
                 } finally {
                     sseConnected.set(false)
+                    isSseConnected = false
+                    if (currentSseConn === conn) currentSseConn = null
                     conn?.disconnect()
                 }
             }
@@ -339,8 +439,8 @@ class ClipboardSyncService : Service() {
         pollThread = Thread {
             var failStreak = 0
             while (running.get()) {
-                val sleepMs = if (sseConnected.get()) {
-                    25000L
+                val sleepMs = if (sseConnected.get() || !isNetworkAvailable) {
+                    30000L
                 } else if (failStreak > 0) {
                     (6000L * (1 shl failStreak.coerceAtMost(3))).coerceAtMost(60000L)
                 } else {
@@ -353,6 +453,15 @@ class ClipboardSyncService : Service() {
                 if (ClipboardSyncClient.getAutoDeleteMinutes(this) > 0 && nowMs - lastPruneMs >= 60_000L) {
                     lastPruneMs = nowMs
                     ClipboardSyncClient.pruneExpiredOwnedImages(this)
+                }
+
+                // Pause HTTP fallback polling when SSE is healthy, offline, or sync is paused.
+                if (sseConnected.get() ||
+                    !isNetworkAvailable ||
+                    ClipboardSyncClient.isSyncPaused(this) ||
+                    ClipboardSyncClient.isProtectedAppActive()
+                ) {
+                    continue
                 }
 
                 val wantReceive = ClipboardSyncClient.isReceiveTextEnabled(this) ||
@@ -396,15 +505,36 @@ class ClipboardSyncService : Service() {
 
     @Synchronized
     private fun handleIncomingItem(baseUrl: String, token: String, item: JSONObject) {
+        if (ClipboardSyncClient.isSyncPaused(this) || ClipboardSyncClient.isProtectedAppActive()) return
         val id = item.optString("id", "")
         val dev = item.optString("device_name", "")
+        val remoteDeviceId = item.optString("device_id", "")
+        val remoteHash = item.optString("content_hash", "")
         val kind = item.optString("kind", "")
-        if (id.isEmpty() || id == lastClipId || dev.equals("Android", ignoreCase = true)) return
+        if (id.isEmpty() || id == lastClipId) return
+
+        val selfDeviceId = ClipboardSyncClient.getDeviceId(this)
+        if (remoteDeviceId.isNotEmpty()) {
+            if (remoteDeviceId == selfDeviceId) return
+        } else if (dev.equals("Android", ignoreCase = true)) {
+            return
+        }
+
+        if (lastClipId.isEmpty()) {
+            val createdAt = item.optLong("created_at", 0L)
+            if (createdAt > 0L && createdAt < serviceStartSec - 5L) {
+                lastClipId = id
+                ClipboardSyncClient.setLastClipId(this, id)
+                return
+            }
+        }
+
         lastClipId = id
         ClipboardSyncClient.setLastClipId(this, id)
 
         if (kind == "text") {
             if (!ClipboardSyncClient.isReceiveTextEnabled(this)) return
+            if (remoteHash.isNotEmpty() && remoteHash == ClipboardSyncClient.getLastSentTextHash(this)) return
             val text = item.optString("text", "")
             if (text.isNotEmpty() && !text.startsWith("content://")) {
                 ClipboardSyncClient.setLastReceivedText(this, text)
@@ -412,15 +542,16 @@ class ClipboardSyncService : Service() {
                 Handler(Looper.getMainLooper()).post {
                     try {
                         val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                        cm?.setPrimaryClip(ClipData.newPlainText("MyServer Desktop", text))
+                        cm?.setPrimaryClip(ClipData.newPlainText("MyServer", text))
                     } catch (_: Exception) {
                     }
                 }
             }
         } else if (kind == "image") {
             if (!ClipboardSyncClient.isReceiveImageEnabled(this)) return
+            if (remoteHash.isNotEmpty() && remoteHash == ClipboardSyncClient.getLastSentImageHash(this)) return
             val imageUrl = item.optString("image_url", "")
-            val filename = item.optString("filename", "desktop_screenshot_${System.currentTimeMillis()}.png")
+            val filename = item.optString("filename", "received_${System.currentTimeMillis()}.png")
             val mime = item.optString("mime_type", "image/png")
             if (imageUrl.isNotEmpty()) {
                 downloadAndSaveRemoteImage(baseUrl, token, imageUrl, filename, mime)
@@ -436,17 +567,17 @@ class ClipboardSyncService : Service() {
         mime: String
     ) {
         var conn: HttpURLConnection? = null
+        var savedUri: Uri? = null
+        var committed = false
         try {
             val fullUrl = "${baseUrl.trimEnd('/')}$imageUrl"
             conn = (URL(fullUrl).openConnection() as HttpURLConnection).apply {
                 requestMethod = "GET"
                 connectTimeout = 10000
-                readTimeout = 20000
+                readTimeout = 25000
                 setRequestProperty("Authorization", "Bearer $token")
             }
             if (conn.responseCode !in 200..299) return
-            val bytes = conn.inputStream.use { readStreamBounded(it, MAX_IMAGE_BYTES) } ?: return
-            if (bytes.isEmpty()) return
 
             val values = ContentValues().apply {
                 put(MediaStore.Images.Media.DISPLAY_NAME, filename)
@@ -456,27 +587,60 @@ class ClipboardSyncService : Service() {
                     put(MediaStore.Images.Media.IS_PENDING, 1)
                 }
             }
-            val savedUri = contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values) ?: return
-            contentResolver.openOutputStream(savedUri)?.use { it.write(bytes) }
+            savedUri = contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values) ?: return
+
+            val md = MessageDigest.getInstance("SHA-256")
+            val buf = ByteArray(65536)
+            var totalBytes = 0L
+            var exceeded = false
+            conn.inputStream.use { inp ->
+                contentResolver.openOutputStream(savedUri)?.use { out ->
+                    while (true) {
+                        val n = inp.read(buf)
+                        if (n <= 0) break
+                        totalBytes += n
+                        if (totalBytes > MAX_IMAGE_BYTES.toLong()) {
+                            exceeded = true
+                            break
+                        }
+                        md.update(buf, 0, n)
+                        out.write(buf, 0, n)
+                    }
+                    out.flush()
+                } ?: return
+            }
+
+            if (exceeded || totalBytes <= 0L) {
+                return
+            }
+
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 val done = ContentValues().apply { put(MediaStore.Images.Media.IS_PENDING, 0) }
                 contentResolver.update(savedUri, done, null, null)
             }
+            committed = true
 
+            val digest = md.digest().joinToString("") { "%02x".format(it) }
+            ClipboardSyncClient.setLastReceivedImageHash(this, digest)
             ClipboardSyncClient.recordOwnedReceivedImage(this, savedUri.toString(), filename)
             ClipboardSyncClient.pruneExpiredOwnedImages(this)
             ClipboardSyncClient.markRemoteWriteNow(this)
-            showReceivedImageNotification(savedUri, bytes)
+            showReceivedImageNotification(savedUri)
         } catch (_: Exception) {
         } finally {
             conn?.disconnect()
+            if (!committed && savedUri != null) {
+                try { contentResolver.delete(savedUri, null, null) } catch (_: Exception) {}
+            }
         }
     }
 
-    private fun decodeSafeNotificationThumbnail(bytes: ByteArray, maxDim: Int = 512): Bitmap? {
+    private fun decodeSafeNotificationThumbnail(savedUri: Uri, maxDim: Int = 512): Bitmap? {
         return try {
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+            contentResolver.openInputStream(savedUri)?.use { inp ->
+                BitmapFactory.decodeStream(inp, null, bounds)
+            }
             val w = bounds.outWidth
             val h = bounds.outHeight
             if (w <= 0 || h <= 0) return null
@@ -489,7 +653,9 @@ class ClipboardSyncService : Service() {
                 inSampleSize = sample
                 inPreferredConfig = Bitmap.Config.RGB_565
             }
-            val decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts) ?: return null
+            val decoded = contentResolver.openInputStream(savedUri)?.use { inp ->
+                BitmapFactory.decodeStream(inp, null, opts)
+            } ?: return null
             if (decoded.width <= maxDim && decoded.height <= maxDim) {
                 decoded
             } else {
@@ -505,7 +671,7 @@ class ClipboardSyncService : Service() {
         }
     }
 
-    private fun showReceivedImageNotification(savedUri: Uri, bytes: ByteArray) {
+    private fun showReceivedImageNotification(savedUri: Uri) {
         var thumb: Bitmap? = null
         try {
             val viewIntent = Intent(Intent.ACTION_VIEW).apply {
@@ -518,9 +684,9 @@ class ClipboardSyncService : Service() {
                 viewIntent,
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )
-            thumb = decodeSafeNotificationThumbnail(bytes, 512)
+            thumb = decodeSafeNotificationThumbnail(savedUri, 512)
             val builder = NotificationCompat.Builder(this, ALERT_CHANNEL_ID)
-                .setContentTitle("Screenshot received")
+                .setContentTitle("Image received")
                 .setContentText("Saved to Pictures/MyServer")
                 .setSmallIcon(android.R.drawable.stat_notify_sync)
                 .setAutoCancel(true)
@@ -554,10 +720,10 @@ class ClipboardSyncService : Service() {
 
             val alertCh = NotificationChannel(
                 ALERT_CHANNEL_ID,
-                "Received Screenshots",
+                "Clipboard Alerts",
                 NotificationManager.IMPORTANCE_DEFAULT
             ).apply {
-                description = "Notifications for screenshots received from desktop"
+                description = "Notifications for received screenshots and paused clipboard access"
             }
             nm.createNotificationChannel(alertCh)
         }
@@ -570,6 +736,38 @@ class ClipboardSyncService : Service() {
             Intent(this, MainActivity::class.java),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
+        val stopPending = PendingIntent.getService(
+            this,
+            2,
+            Intent(this, ClipboardSyncService::class.java).apply { action = ACTION_STOP },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        if (ClipboardSyncClient.isSyncPaused(this)) {
+            val resumePending = PendingIntent.getService(
+                this,
+                4,
+                Intent(this, ClipboardSyncService::class.java).apply { action = ACTION_RESUME_SYNC },
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            val a11yPending = PendingIntent.getActivity(
+                this,
+                5,
+                Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) },
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            return NotificationCompat.Builder(this, CHANNEL_ID)
+                .setContentTitle("Clipboard Sync paused")
+                .setContentText("Sync and background copy are paused")
+                .setSmallIcon(android.R.drawable.ic_lock_idle_lock)
+                .setOngoing(true)
+                .setContentIntent(openPending)
+                .addAction(0, "Resume", resumePending)
+                .addAction(0, "Enable access", a11yPending)
+                .addAction(0, "Stop", stopPending)
+                .build()
+        }
+
         val sendPending = PendingIntent.getActivity(
             this,
             1,
@@ -578,19 +776,20 @@ class ClipboardSyncService : Service() {
             },
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
-        val stopPending = PendingIntent.getService(
+        val pausePending = PendingIntent.getService(
             this,
-            2,
-            Intent(this, ClipboardSyncService::class.java).apply { action = ACTION_STOP },
+            6,
+            Intent(this, ClipboardSyncService::class.java).apply { action = ACTION_PAUSE_ACCESS },
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setContentTitle("Clipboard Sync")
-            .setContentText("Syncing with desktop")
+            .setContentText("Syncing across devices")
             .setSmallIcon(android.R.drawable.stat_notify_sync)
             .setOngoing(true)
             .setContentIntent(openPending)
-            .addAction(0, "Send clipboard", sendPending)
+            .addAction(0, "Send", sendPending)
+            .addAction(0, "Pause access", pausePending)
             .addAction(0, "Stop", stopPending)
             .build()
     }

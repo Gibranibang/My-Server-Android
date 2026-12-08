@@ -1,12 +1,21 @@
 package com.algithaproject.myserver.android
 
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.ClipData
+import android.content.ClipDescription
+import android.content.ComponentName
 import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.provider.MediaStore
+import android.provider.Settings
+import androidx.core.app.NotificationCompat
 import org.json.JSONArray
 import org.json.JSONObject
-import java.io.ByteArrayOutputStream
 import java.io.DataOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
@@ -15,28 +24,75 @@ import java.util.UUID
 import java.util.concurrent.Executors
 
 /**
- * Direct background HTTP client & SharedPreferences store for Universal Clipboard
- * and Auto-Screenshot Sync. Works even when the WebView / MainActivity is closed.
+ * Direct background HTTP client and SharedPreferences store for multi-device
+ * Universal Clipboard, streaming image sync, protected apps, and pause state.
  */
 object ClipboardSyncClient {
     private const val PREFS_NAME = "myserver_clip_sync"
     private const val KEY_BACKEND_URL = "backend_url"
     private const val KEY_AUTH_TOKEN = "auth_token"
+    private const val KEY_DEVICE_ID = "device_id"
     private const val KEY_SEND_TEXT = "send_text"
     private const val KEY_RECEIVE_TEXT = "receive_text"
     private const val KEY_SEND_IMAGE = "send_image"
     private const val KEY_RECEIVE_IMAGE = "receive_image"
     private const val KEY_LAST_SENT_TEXT = "last_sent_text"
+    private const val KEY_LAST_SENT_TEXT_HASH = "last_sent_text_hash"
     private const val KEY_LAST_RECEIVED_TEXT = "last_received_text"
     private const val KEY_LAST_SENT_IMAGE_HASH = "last_sent_image_hash"
+    private const val KEY_LAST_RECEIVED_IMAGE_HASH = "last_received_image_hash"
     private const val KEY_LAST_CLIP_ID = "last_clip_id"
     private const val KEY_LAST_REMOTE_WRITE_MS = "last_remote_write_ms"
     private const val KEY_AUTO_DELETE_MINUTES = "auto_delete_minutes"
     private const val KEY_OWNED_IMAGES_JSON = "owned_received_images_json"
+    private const val KEY_PROTECTED_APPS_JSON = "protected_apps_json"
+    private const val KEY_AUTO_DISABLE_A11Y = "auto_disable_a11y_on_protected"
+    private const val KEY_SYNC_PAUSED = "sync_paused"
+
+    const val NOTIFICATION_ID_PAUSED = 4111
+    private const val PAUSED_CHANNEL_ID = "myserver_clipboard_alerts"
+    private const val MAX_IMAGE_BYTES = 15 * 1024 * 1024
 
     private val ownedLedgerLock = Any()
+    private val protectedLock = Any()
+
+    @Volatile
+    private var protectedAppActiveFlag: Boolean = false
 
     private val executor = Executors.newSingleThreadExecutor()
+
+    fun getDeviceId(context: Context): String {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val existing = prefs.getString(KEY_DEVICE_ID, "") ?: ""
+        if (existing.isNotBlank()) return existing
+        val generated = UUID.randomUUID().toString().replace("-", "")
+        prefs.edit().putString(KEY_DEVICE_ID, generated).apply()
+        return generated
+    }
+
+    fun getDeviceName(): String {
+        val manufacturer = (Build.MANUFACTURER ?: "").trim()
+        val model = (Build.MODEL ?: "").trim()
+        val combined = when {
+            model.isEmpty() && manufacturer.isEmpty() -> "Android"
+            manufacturer.isEmpty() -> model
+            model.startsWith(manufacturer, ignoreCase = true) -> model
+            else -> "${manufacturer.replaceFirstChar { it.uppercase() }} $model"
+        }
+        return combined.take(64).ifBlank { "Android" }
+    }
+
+    fun isSensitiveClip(clip: ClipData?): Boolean {
+        val extras = clip?.description?.extras ?: return false
+        return try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                if (extras.getBoolean(ClipDescription.EXTRA_IS_SENSITIVE, false)) return true
+            }
+            extras.getBoolean("android.content.extra.IS_SENSITIVE", false)
+        } catch (_: Exception) {
+            false
+        }
+    }
 
     fun saveConfig(
         context: Context,
@@ -141,6 +197,162 @@ object ClipboardSyncClient {
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .getLong(KEY_LAST_REMOTE_WRITE_MS, 0L)
 
+    fun getLastSentTextHash(context: Context): String =
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getString(KEY_LAST_SENT_TEXT_HASH, "") ?: ""
+
+    fun getLastSentImageHash(context: Context): String =
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getString(KEY_LAST_SENT_IMAGE_HASH, "") ?: ""
+
+    fun setLastReceivedImageHash(context: Context, hash: String) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
+            .putString(KEY_LAST_RECEIVED_IMAGE_HASH, hash)
+            .apply()
+    }
+
+    fun getLastReceivedImageHash(context: Context): String =
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getString(KEY_LAST_RECEIVED_IMAGE_HASH, "") ?: ""
+
+    fun isSyncPaused(context: Context): Boolean =
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getBoolean(KEY_SYNC_PAUSED, false)
+
+    fun setSyncPaused(context: Context, paused: Boolean) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
+            .putBoolean(KEY_SYNC_PAUSED, paused)
+            .apply()
+    }
+
+    fun isProtectedAppActive(): Boolean = protectedAppActiveFlag
+
+    fun setProtectedAppActive(active: Boolean) {
+        protectedAppActiveFlag = active
+    }
+
+    fun isAutoDisableA11yOnProtected(context: Context): Boolean =
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getBoolean(KEY_AUTO_DISABLE_A11Y, false)
+
+    fun setAutoDisableA11yOnProtected(context: Context, enabled: Boolean) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
+            .putBoolean(KEY_AUTO_DISABLE_A11Y, enabled)
+            .apply()
+    }
+
+    fun getProtectedPackages(context: Context): Set<String> {
+        synchronized(protectedLock) {
+            val raw = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .getString(KEY_PROTECTED_APPS_JSON, "[]") ?: "[]"
+            val out = LinkedHashSet<String>()
+            try {
+                val arr = JSONArray(raw)
+                for (i in 0 until arr.length()) {
+                    val pkg = arr.optString(i, "").trim()
+                    if (pkg.isNotEmpty()) out.add(pkg)
+                }
+            } catch (_: Exception) {
+            }
+            return out
+        }
+    }
+
+    fun setProtectedPackages(context: Context, pkgs: Set<String>) {
+        synchronized(protectedLock) {
+            val arr = JSONArray()
+            pkgs.map { it.trim() }.filter { it.isNotEmpty() }.sorted().forEach { arr.put(it) }
+            context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
+                .putString(KEY_PROTECTED_APPS_JSON, arr.toString())
+                .apply()
+        }
+    }
+
+    fun isProtectedPackage(context: Context, pkg: String): Boolean {
+        if (pkg.isBlank()) return false
+        return getProtectedPackages(context).contains(pkg)
+    }
+
+    fun isProcessTextEnabled(context: Context): Boolean {
+        return try {
+            val comp = ComponentName(context, ClipboardProcessTextActivity::class.java)
+            val state = context.packageManager.getComponentEnabledSetting(comp)
+            state != PackageManager.COMPONENT_ENABLED_STATE_DISABLED
+        } catch (_: Exception) {
+            true
+        }
+    }
+
+    fun setProcessTextEnabled(context: Context, enabled: Boolean) {
+        try {
+            val comp = ComponentName(context, ClipboardProcessTextActivity::class.java)
+            val newState = if (enabled) {
+                PackageManager.COMPONENT_ENABLED_STATE_ENABLED
+            } else {
+                PackageManager.COMPONENT_ENABLED_STATE_DISABLED
+            }
+            context.packageManager.setComponentEnabledSetting(
+                comp,
+                newState,
+                PackageManager.DONT_KILL_APP
+            )
+        } catch (_: Exception) {
+        }
+    }
+
+    fun showAccessPausedNotification(context: Context) {
+        try {
+            val nm = context.getSystemService(NotificationManager::class.java) ?: return
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val ch = NotificationChannel(
+                    PAUSED_CHANNEL_ID,
+                    "Clipboard Alerts",
+                    NotificationManager.IMPORTANCE_DEFAULT
+                ).apply {
+                    description = "Notifications for received screenshots and paused clipboard access"
+                }
+                nm.createNotificationChannel(ch)
+            }
+            val a11yIntent = Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            val a11yPending = PendingIntent.getActivity(
+                context,
+                41,
+                a11yIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            val resumeIntent = Intent(context, ClipboardSyncService::class.java).apply {
+                action = ClipboardSyncService.ACTION_RESUME_SYNC
+            }
+            val resumePending = PendingIntent.getService(
+                context,
+                42,
+                resumeIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            val notif = NotificationCompat.Builder(context, PAUSED_CHANNEL_ID)
+                .setContentTitle("Clipboard access paused")
+                .setContentText("Tap to re-enable background copy access in Android Settings.")
+                .setSmallIcon(android.R.drawable.ic_lock_idle_lock)
+                .setAutoCancel(true)
+                .setContentIntent(a11yPending)
+                .addAction(0, "Re-enable", a11yPending)
+                .addAction(0, "Resume sync", resumePending)
+                .build()
+            nm.notify(NOTIFICATION_ID_PAUSED, notif)
+        } catch (_: Exception) {
+        }
+    }
+
+    fun cancelAccessPausedNotification(context: Context) {
+        try {
+            val nm = context.getSystemService(NotificationManager::class.java)
+            nm?.cancel(NOTIFICATION_ID_PAUSED)
+        } catch (_: Exception) {
+        }
+    }
+
     fun setAutoDeleteMinutes(context: Context, minutes: Int) {
         val clamped = minutes.coerceIn(0, 43200)
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
@@ -210,7 +422,6 @@ object ClipboardSyncClient {
                         kept.put(obj)
                         continue
                     }
-                    // Expired: double-verify exact URI + DISPLAY_NAME + Pictures/MyServer before deleting.
                     changed = true
                     try {
                         val uri = Uri.parse(uriStr)
@@ -246,13 +457,26 @@ object ClipboardSyncClient {
             .apply()
     }
 
+    private fun sha256Hex(bytes: ByteArray): String {
+        val md = MessageDigest.getInstance("SHA-256")
+        return md.digest(bytes).joinToString("") { "%02x".format(it) }
+    }
+
+    fun sha256Text(text: String): String {
+        return try {
+            sha256Hex(text.toByteArray(Charsets.UTF_8))
+        } catch (_: Exception) {
+            ""
+        }
+    }
+
     fun pushTextAsync(context: Context, rawText: String, force: Boolean = false, onDone: ((Boolean) -> Unit)? = null) {
         val text = rawText.trim()
         if (text.isEmpty() || text.startsWith("content://")) {
             onDone?.invoke(false)
             return
         }
-        if (!force && !isSendTextEnabled(context)) {
+        if (!force && (!isSendTextEnabled(context) || isSyncPaused(context) || isProtectedAppActive())) {
             onDone?.invoke(false)
             return
         }
@@ -272,11 +496,20 @@ object ClipboardSyncClient {
             return
         }
 
-        prefs.edit().putString(KEY_LAST_SENT_TEXT, text).apply()
+        val bounded = text.take(100000)
+        val textHash = sha256Text(bounded)
+        prefs.edit()
+            .putString(KEY_LAST_SENT_TEXT, text)
+            .putString(KEY_LAST_SENT_TEXT_HASH, textHash)
+            .apply()
+        val devId = getDeviceId(context)
+        val devName = getDeviceName()
+
         executor.execute {
             var ok = false
+            var conn: HttpURLConnection? = null
             try {
-                val conn = (URL("$baseUrl/api/v1/clipboard/push").openConnection() as HttpURLConnection).apply {
+                conn = (URL("$baseUrl/api/v1/clipboard/push").openConnection() as HttpURLConnection).apply {
                     requestMethod = "POST"
                     connectTimeout = 8000
                     readTimeout = 8000
@@ -286,21 +519,18 @@ object ClipboardSyncClient {
                 }
                 val body = JSONObject().apply {
                     put("kind", "text")
-                    put("text", text.take(100000))
-                    put("device_name", "Android")
+                    put("text", bounded)
+                    put("device_id", devId)
+                    put("device_name", devName)
                 }.toString().toByteArray(Charsets.UTF_8)
                 conn.outputStream.use { it.write(body) }
                 ok = conn.responseCode in 200..299
-                conn.disconnect()
             } catch (_: Exception) {
+            } finally {
+                conn?.disconnect()
             }
             onDone?.invoke(ok)
         }
-    }
-
-    private fun sha256Hex(bytes: ByteArray): String {
-        val md = MessageDigest.getInstance("SHA-256")
-        return md.digest(bytes).joinToString("") { "%02x".format(it) }
     }
 
     fun pushClipboardImageUriAsync(
@@ -309,58 +539,154 @@ object ClipboardSyncClient {
         force: Boolean = false,
         onDone: ((Boolean) -> Unit)? = null
     ) {
-        if (!force && !isSendImageEnabled(context)) {
+        pushImageUriStreamAsync(context, uri, filename = null, mimeType = null, force = force, onDone = onDone)
+    }
+
+    fun pushImageUriStreamAsync(
+        context: Context,
+        uri: Uri,
+        filename: String? = null,
+        mimeType: String? = null,
+        force: Boolean = false,
+        onDone: ((Boolean) -> Unit)? = null
+    ) {
+        if (!force && (!isSendImageEnabled(context) || isSyncPaused(context) || isProtectedAppActive())) {
             onDone?.invoke(false)
             return
         }
+        val baseUrl = getBackendUrl(context)
+        val token = getAuthToken(context)
+        if (baseUrl.isEmpty() || token.isEmpty()) {
+            onDone?.invoke(false)
+            return
+        }
+        val appCtx = context.applicationContext
+        val devId = getDeviceId(appCtx)
+        val devName = getDeviceName()
+
         executor.execute {
+            var ok = false
+            var conn: HttpURLConnection? = null
             try {
-                val mime = context.contentResolver.getType(uri) ?: "image/png"
-                if (!mime.startsWith("image/", ignoreCase = true)) {
+                val resolvedMime = try {
+                    appCtx.contentResolver.getType(uri)
+                } catch (_: Exception) {
+                    null
+                } ?: mimeType ?: "image/png"
+                if (!resolvedMime.startsWith("image/", ignoreCase = true)) {
                     onDone?.invoke(false)
                     return@execute
                 }
-                val baos = ByteArrayOutputStream()
-                val buf = ByteArray(16384)
-                var total = 0
-                val maxBytes = 15 * 1024 * 1024
-                context.contentResolver.openInputStream(uri)?.use { inp ->
+
+                // Pass 1: streaming SHA-256 + byte count without holding image in RAM.
+                val md = MessageDigest.getInstance("SHA-256")
+                val buf = ByteArray(32768)
+                var totalBytes = 0L
+                val opened1 = try {
+                    appCtx.contentResolver.openInputStream(uri)
+                } catch (_: SecurityException) {
+                    null
+                }
+                if (opened1 == null) {
+                    onDone?.invoke(false)
+                    return@execute
+                }
+                opened1.use { inp ->
                     while (true) {
                         val n = inp.read(buf)
                         if (n <= 0) break
-                        total += n
-                        if (total > maxBytes) {
+                        totalBytes += n
+                        if (totalBytes > MAX_IMAGE_BYTES.toLong()) {
                             onDone?.invoke(false)
                             return@execute
                         }
-                        baos.write(buf, 0, n)
+                        md.update(buf, 0, n)
                     }
-                } ?: run {
+                }
+                if (totalBytes <= 0L) {
                     onDone?.invoke(false)
                     return@execute
                 }
-                val bytes = baos.toByteArray()
-                if (bytes.isEmpty()) {
-                    onDone?.invoke(false)
-                    return@execute
+
+                val digest = md.digest().joinToString("") { "%02x".format(it) }
+                val prefs = appCtx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                if (!force) {
+                    val lastSent = prefs.getString(KEY_LAST_SENT_IMAGE_HASH, "") ?: ""
+                    val lastRecv = prefs.getString(KEY_LAST_RECEIVED_IMAGE_HASH, "") ?: ""
+                    if (digest == lastSent || digest == lastRecv) {
+                        onDone?.invoke(false)
+                        return@execute
+                    }
                 }
+                prefs.edit().putString(KEY_LAST_SENT_IMAGE_HASH, digest).apply()
+
                 val ext = when {
-                    mime.contains("jpeg", true) || mime.contains("jpg", true) -> "jpg"
-                    mime.contains("webp", true) -> "webp"
-                    mime.contains("gif", true) -> "gif"
+                    resolvedMime.contains("jpeg", true) || resolvedMime.contains("jpg", true) -> "jpg"
+                    resolvedMime.contains("webp", true) -> "webp"
+                    resolvedMime.contains("gif", true) -> "gif"
                     else -> "png"
                 }
-                pushImageBytesAsync(
-                    context,
-                    bytes,
-                    "clipboard_image_${System.currentTimeMillis()}.$ext",
-                    mime,
-                    force = force,
-                    onDone = onDone
-                )
+                val safeFilename = (filename?.takeIf { it.isNotBlank() }
+                    ?: "clipboard_image_${System.currentTimeMillis()}.$ext")
+                    .replace("\"", "_")
+
+                val boundary = "----MyServerBoundary${UUID.randomUUID().toString().replace("-", "")}"
+                val prefix = buildString {
+                    append("--").append(boundary).append("\r\n")
+                    append("Content-Disposition: form-data; name=\"device_id\"\r\n\r\n")
+                    append(devId).append("\r\n")
+                    append("--").append(boundary).append("\r\n")
+                    append("Content-Disposition: form-data; name=\"device_name\"\r\n\r\n")
+                    append(devName).append("\r\n")
+                    append("--").append(boundary).append("\r\n")
+                    append("Content-Disposition: form-data; name=\"file\"; filename=\"").append(safeFilename).append("\"\r\n")
+                    append("Content-Type: ").append(resolvedMime).append("\r\n\r\n")
+                }.toByteArray(Charsets.UTF_8)
+                val suffix = "\r\n--$boundary--\r\n".toByteArray(Charsets.UTF_8)
+                val contentLength = prefix.size.toLong() + totalBytes + suffix.size.toLong()
+
+                val opened2 = try {
+                    appCtx.contentResolver.openInputStream(uri)
+                } catch (_: SecurityException) {
+                    null
+                }
+                if (opened2 == null) {
+                    onDone?.invoke(false)
+                    return@execute
+                }
+
+                conn = (URL("$baseUrl/api/v1/clipboard/push").openConnection() as HttpURLConnection).apply {
+                    requestMethod = "POST"
+                    connectTimeout = 10000
+                    readTimeout = 25000
+                    doOutput = true
+                    setFixedLengthStreamingMode(contentLength)
+                    setRequestProperty("Authorization", "Bearer $token")
+                    setRequestProperty("Content-Type", "multipart/form-data; boundary=$boundary")
+                }
+
+                val streamBuf = ByteArray(65536)
+                opened2.use { inp ->
+                    conn.outputStream.use { out ->
+                        out.write(prefix)
+                        var remaining = totalBytes
+                        while (remaining > 0L) {
+                            val toRead = minOf(streamBuf.size.toLong(), remaining).toInt()
+                            val n = inp.read(streamBuf, 0, toRead)
+                            if (n <= 0) break
+                            out.write(streamBuf, 0, n)
+                            remaining -= n
+                        }
+                        out.write(suffix)
+                        out.flush()
+                    }
+                }
+                ok = conn.responseCode in 200..299
             } catch (_: Exception) {
-                onDone?.invoke(false)
+            } finally {
+                conn?.disconnect()
             }
+            onDone?.invoke(ok)
         }
     }
 
@@ -372,11 +698,11 @@ object ClipboardSyncClient {
         force: Boolean = false,
         onDone: ((Boolean) -> Unit)? = null
     ) {
-        if (!force && !isSendImageEnabled(context)) {
+        if (!force && (!isSendImageEnabled(context) || isSyncPaused(context) || isProtectedAppActive())) {
             onDone?.invoke(false)
             return
         }
-        if (bytes.isEmpty() || bytes.size > 15 * 1024 * 1024) {
+        if (bytes.isEmpty() || bytes.size > MAX_IMAGE_BYTES) {
             onDone?.invoke(false)
             return
         }
@@ -384,7 +710,8 @@ object ClipboardSyncClient {
         val digest = try { sha256Hex(bytes) } catch (_: Exception) { "" }
         if (!force && digest.isNotEmpty()) {
             val lastHash = prefs.getString(KEY_LAST_SENT_IMAGE_HASH, "") ?: ""
-            if (digest == lastHash) {
+            val lastRecv = prefs.getString(KEY_LAST_RECEIVED_IMAGE_HASH, "") ?: ""
+            if (digest == lastHash || digest == lastRecv) {
                 onDone?.invoke(false)
                 return
             }
@@ -398,12 +725,15 @@ object ClipboardSyncClient {
         if (digest.isNotEmpty()) {
             prefs.edit().putString(KEY_LAST_SENT_IMAGE_HASH, digest).apply()
         }
+        val devId = getDeviceId(context)
+        val devName = getDeviceName()
 
         executor.execute {
             var ok = false
+            var conn: HttpURLConnection? = null
             try {
                 val boundary = "----MyServerBoundary${UUID.randomUUID().toString().replace("-", "")}"
-                val conn = (URL("$baseUrl/api/v1/clipboard/push").openConnection() as HttpURLConnection).apply {
+                conn = (URL("$baseUrl/api/v1/clipboard/push").openConnection() as HttpURLConnection).apply {
                     requestMethod = "POST"
                     connectTimeout = 10000
                     readTimeout = 20000
@@ -413,8 +743,12 @@ object ClipboardSyncClient {
                 }
                 DataOutputStream(conn.outputStream).use { out ->
                     out.writeBytes("--$boundary\r\n")
+                    out.writeBytes("Content-Disposition: form-data; name=\"device_id\"\r\n\r\n")
+                    out.writeBytes("$devId\r\n")
+                    out.writeBytes("--$boundary\r\n")
                     out.writeBytes("Content-Disposition: form-data; name=\"device_name\"\r\n\r\n")
-                    out.writeBytes("Android\r\n")
+                    out.write(devName.toByteArray(Charsets.UTF_8))
+                    out.writeBytes("\r\n")
                     out.writeBytes("--$boundary\r\n")
                     out.writeBytes("Content-Disposition: form-data; name=\"file\"; filename=\"$filename\"\r\n")
                     out.writeBytes("Content-Type: $mimeType\r\n\r\n")
@@ -423,8 +757,9 @@ object ClipboardSyncClient {
                     out.flush()
                 }
                 ok = conn.responseCode in 200..299
-                conn.disconnect()
             } catch (_: Exception) {
+            } finally {
+                conn?.disconnect()
             }
             onDone?.invoke(ok)
         }

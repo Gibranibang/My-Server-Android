@@ -14,9 +14,9 @@ import android.widget.Toast
 /**
  * Isolated translucent helper Activity (taskAffinity="", launchMode="singleInstance").
  * Never pulls MainActivity to the foreground. Handles:
- * 1. Android Share Sheet (ACTION_SEND with text or image content) -> uploads & shows Toast only.
+ * 1. Android Share Sheet (ACTION_SEND with text or image content) -> uploads and shows Toast only.
  * 2. Quick Settings Tile / Notification / Accessibility copy trigger -> reads primaryClip
- *    (image URI or text), uploads, shows Toast only, and removes its own invisible task.
+ *    (image URI or text), uploads via streaming I/O, shows Toast only, and exits silently.
  */
 class ClipboardQuickSendActivity : Activity() {
 
@@ -65,7 +65,7 @@ class ClipboardQuickSendActivity : Activity() {
                 val text = inIntent.getStringExtra(Intent.EXTRA_TEXT)?.trim() ?: ""
                 if (text.isNotEmpty()) {
                     ClipboardSyncClient.pushTextAsync(appCtx, text, force = true) { ok ->
-                        showAppToast(if (ok) "Text sent to Desktop" else "Failed to send text")
+                        showAppToast(if (ok) "Text sent to devices" else "Could not send text")
                     }
                 } else {
                     showAppToast("Shared text is empty")
@@ -79,14 +79,14 @@ class ClipboardQuickSendActivity : Activity() {
                 }
                 if (uri != null) {
                     ClipboardSyncClient.pushClipboardImageUriAsync(appCtx, uri, force = true) { ok ->
-                        showAppToast(if (ok) "Image sent to Desktop" else "Failed to send image")
+                        showAppToast(if (ok) "Image sent to devices" else "Could not send image")
                     }
                 } else {
                     showAppToast("No image found")
                 }
             }
         } catch (_: Exception) {
-            showAppToast("Failed to share to Desktop")
+            showAppToast("Could not share to devices")
         }
     }
 
@@ -98,15 +98,19 @@ class ClipboardQuickSendActivity : Activity() {
         try {
             val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
             val clip = cm?.primaryClip
+            if (ClipboardSyncClient.isSensitiveClip(clip)) {
+                if (!silent) showAppToast("Skipped sensitive clipboard item")
+                return
+            }
             val item = if (clip != null && clip.itemCount > 0) clip.getItemAt(0) else null
             val uri = item?.uri
             val uriMime = if (uri != null) (contentResolver.getType(uri) ?: "") else ""
             if (uri != null && (uriMime.startsWith("image/", true) || clip?.description?.hasMimeType("image/*") == true)) {
                 ClipboardSyncClient.pushClipboardImageUriAsync(appCtx, uri, force = !silent) { ok ->
                     if (ok) {
-                        showAppToast("Image sent to Desktop")
+                        showAppToast("Image sent to devices")
                     } else if (!silent) {
-                        showAppToast("Failed to send image")
+                        showAppToast("Could not send image")
                     }
                 }
             } else {
@@ -114,9 +118,9 @@ class ClipboardQuickSendActivity : Activity() {
                 if (text.isNotEmpty() && !text.startsWith("content://")) {
                     ClipboardSyncClient.pushTextAsync(appCtx, text, force = !silent) { ok ->
                         if (ok) {
-                            showAppToast("Copied to Desktop")
+                            showAppToast("Copied to devices")
                         } else if (!silent) {
-                            showAppToast("Failed to send clipboard")
+                            showAppToast("Could not send clipboard")
                         }
                     }
                 } else if (!silent) {

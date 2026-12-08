@@ -4962,6 +4962,121 @@
       gap: 10px;
       min-width: 0;
     }
+    .clip-status-strip {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px;
+      min-width: 0;
+      flex-shrink: 0;
+    }
+    .clip-status-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 4px 10px;
+      border-radius: 999px;
+      border: 1px solid var(--line);
+      background: var(--bg-surface);
+      color: var(--ink-muted);
+      font-size: 12px;
+      font-weight: 600;
+      line-height: 1.3;
+      max-width: 100%;
+      flex-shrink: 0;
+    }
+    .clip-status-chip.is-ok {
+      background: var(--ok-bg);
+      border-color: var(--ok-border);
+      color: var(--ok-ink);
+    }
+    .clip-status-chip.is-warn {
+      background: var(--warn-bg);
+      border-color: var(--warn-border);
+      color: var(--warn-ink);
+    }
+    .clip-status-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 999px;
+      background: currentColor;
+      flex-shrink: 0;
+    }
+    .clip-subhead {
+      font-size: 13px;
+      font-weight: 700;
+      color: var(--ink);
+      margin-top: 6px;
+      padding-top: 8px;
+      border-top: 1px solid var(--line);
+    }
+    .settings-action-card {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 12px 14px;
+      border: 1px solid var(--line);
+      border-radius: 12px;
+      background: var(--bg-surface);
+      min-width: 0;
+      flex-shrink: 0;
+    }
+    .settings-action-card .settings-toggle-copy {
+      overflow-wrap: anywhere;
+    }
+    .settings-action-card-btns {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+      flex-shrink: 0;
+    }
+    #protectedAppsModal {
+      z-index: 3450;
+    }
+    .protected-app-list {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      max-height: 48dvh;
+      overflow-y: auto;
+      -webkit-overflow-scrolling: touch;
+      min-width: 0;
+    }
+    .protected-app-row {
+      min-height: 52px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 10px 12px;
+      border: 1px solid var(--line);
+      border-radius: 10px;
+      background: var(--bg-surface);
+      cursor: pointer;
+      min-width: 0;
+      flex-shrink: 0;
+    }
+    .protected-app-row.is-selected {
+      border-color: var(--accent-border);
+      background: var(--accent-soft);
+    }
+    .protected-app-meta {
+      min-width: 0;
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+    .protected-app-pkg {
+      font-family: var(--font-mono);
+      font-size: 11px;
+      color: var(--ink-subtle);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
     @media (max-width: 640px) {
       #settingsView .panel-card {
         padding: 16px;
@@ -4969,11 +5084,13 @@
       }
       #settingsView .btn,
       #serverManagerModal .btn,
-      #clipboardSyncModal .btn {
+      #clipboardSyncModal .btn,
+      #protectedAppsModal .btn {
         min-height: 44px;
       }
       #serverManagerModal .modal-dialog,
-      #clipboardSyncModal .modal-dialog {
+      #clipboardSyncModal .modal-dialog,
+      #protectedAppsModal .modal-dialog {
         width: 100%;
         max-height: 88dvh;
       }
@@ -4983,6 +5100,17 @@
       .modal-header,
       .modal-footer {
         padding: 12px 16px;
+        flex-wrap: wrap;
+        gap: 8px;
+      }
+    }
+    @media (max-width: 440px) {
+      .settings-action-card {
+        flex-direction: column;
+        align-items: stretch;
+      }
+      .settings-action-card-btns {
+        justify-content: flex-end;
       }
     }
     @media (max-width: 520px) {
@@ -6399,41 +6527,80 @@
 
             <section class="panel-card" id="settingsClipboardCard">
               <div class="panel-card-header">
-                <div>
+                <div style="min-width:0;flex:1;">
                   <h2 class="t-heading" id="lblSettingsClipTitle">Clipboard Sync</h2>
-                  <p class="t-meta" id="lblSettingsClipSub">Sync copied text and screenshots between this phone and your desktop.</p>
+                  <p class="t-meta" id="lblSettingsClipSub">Sync copied text and screenshots across your connected devices.</p>
                 </div>
-                <button type="button" class="btn btn-sec btn-sm" onclick="openClipboardSyncModal()">History</button>
+                <button type="button" class="btn btn-sec btn-sm" style="flex-shrink:0;" onclick="openClipboardSyncModal()">History</button>
+              </div>
+              <div class="clip-status-strip" id="settingsClipStatusStrip" aria-live="polite">
+                <span class="clip-status-chip"><span class="clip-status-dot" aria-hidden="true"></span>Checking status...</span>
               </div>
               <div class="settings-toggle-list">
                 <label class="settings-toggle-row">
                   <div class="settings-toggle-copy">
                     <div class="t-body-strong" id="lblClipSendText">Send copied text</div>
-                    <div class="t-meta" id="lblClipSendTextSub">Push text you copy on this phone to your desktop clipboard.</div>
+                    <div class="t-meta" id="lblClipSendTextSub">Push text you copy on this device to your other devices.</div>
                   </div>
                   <input type="checkbox" class="settings-switch" id="chkSettingsClipSendText" checked onchange="setClipboardPref('send_text', this.checked)">
                 </label>
                 <label class="settings-toggle-row">
                   <div class="settings-toggle-copy">
                     <div class="t-body-strong" id="lblClipReceiveText">Receive copied text</div>
-                    <div class="t-meta" id="lblClipReceiveTextSub">Copy text from your desktop into this phone's clipboard.</div>
+                    <div class="t-meta" id="lblClipReceiveTextSub">Copy text from other devices into this device's clipboard.</div>
                   </div>
                   <input type="checkbox" class="settings-switch" id="chkSettingsClipReceiveText" checked onchange="setClipboardPref('receive_text', this.checked)">
                 </label>
                 <label class="settings-toggle-row">
                   <div class="settings-toggle-copy">
                     <div class="t-body-strong" id="lblClipSendImage">Send screenshots</div>
-                    <div class="t-meta" id="lblClipSendImageSub">Send new screenshots from this phone to your desktop clipboard.</div>
+                    <div class="t-meta" id="lblClipSendImageSub">Send new screenshots and copied images to your other devices.</div>
                   </div>
                   <input type="checkbox" class="settings-switch" id="chkSettingsClipSendImage" checked onchange="setClipboardPref('send_image', this.checked)">
                 </label>
                 <label class="settings-toggle-row">
                   <div class="settings-toggle-copy">
                     <div class="t-body-strong" id="lblClipReceiveImage">Receive screenshots</div>
-                    <div class="t-meta" id="lblClipReceiveImageSub">Save desktop screenshots to Pictures/MyServer with a notification.</div>
+                    <div class="t-meta" id="lblClipReceiveImageSub">Save received images to Pictures/MyServer with a notification.</div>
                   </div>
                   <input type="checkbox" class="settings-switch" id="chkSettingsClipReceiveImage" checked onchange="setClipboardPref('receive_image', this.checked)">
                 </label>
+                <label class="settings-toggle-row">
+                  <div class="settings-toggle-copy">
+                    <div class="t-body-strong">Text selection menu</div>
+                    <div class="t-meta">Show "Send to MyServer" beside Copy and Cut when selecting text.</div>
+                  </div>
+                  <input type="checkbox" class="settings-switch" id="chkSettingsProcessText" checked onchange="setProcessTextMenuPref(this.checked)">
+                </label>
+
+                <div class="clip-subhead">Privacy &amp; access</div>
+                <div class="settings-action-card" id="settingsA11yAccessCard">
+                  <div class="settings-toggle-copy">
+                    <div class="t-body-strong" id="settingsA11yTitle">Background copy access</div>
+                    <div class="t-meta" id="settingsA11yDesc">Enable MyServer Auto Clipboard in Android Accessibility to send copied text from other apps.</div>
+                  </div>
+                  <div class="settings-action-card-btns" id="settingsA11yBtns">
+                    <button type="button" class="btn btn-sec btn-sm" onclick="window.MyServerNativeAndroid?.openAccessibilitySettings?.()">Open settings</button>
+                  </div>
+                </div>
+                <div class="settings-action-card">
+                  <div class="settings-toggle-copy">
+                    <div class="t-body-strong">Protected apps</div>
+                    <div class="t-meta" id="settingsProtectedAppsDesc">Pause clipboard and screenshot sync while selected apps are open.</div>
+                  </div>
+                  <div class="settings-action-card-btns">
+                    <button type="button" class="btn btn-sec btn-sm" onclick="openProtectedAppsModal()">Manage</button>
+                  </div>
+                </div>
+                <label class="settings-toggle-row">
+                  <div class="settings-toggle-copy">
+                    <div class="t-body-strong">Disable Accessibility on launch</div>
+                    <div class="t-meta">Turns off MyServer Accessibility at the Android system level when a protected app opens. Re-enable manually afterward.</div>
+                  </div>
+                  <input type="checkbox" class="settings-switch" id="chkSettingsAutoDisableA11y" onchange="setAutoDisableA11yPref(this.checked)">
+                </label>
+
+                <div class="clip-subhead">Storage cleanup</div>
                 <div class="settings-autodel-card">
                   <div class="settings-toggle-copy">
                     <div class="t-body-strong" id="lblClipAutoDelete">Auto-delete received screenshots</div>
@@ -6454,7 +6621,7 @@
                 </div>
                 <div class="settings-actions-row" style="margin-top: 4px;">
                   <button type="button" class="btn btn-sec btn-sm" id="btnSettingsMediaPerm" onclick="window.MyServerNativeAndroid?.requestMediaPermission?.()">Photos permission</button>
-                  <button type="button" class="btn btn-sec btn-sm" id="btnSettingsA11yPerm" onclick="window.MyServerNativeAndroid?.openAccessibilitySettings?.()">Accessibility</button>
+                  <button type="button" class="btn btn-sec btn-sm" id="btnSettingsA11yPerm" onclick="window.MyServerNativeAndroid?.openAccessibilitySettings?.()">Accessibility settings</button>
                 </div>
               </div>
             </section>
@@ -6463,9 +6630,9 @@
               <div class="panel-card-header">
                 <div>
                   <h2 class="t-heading" id="lblSettingsUpdateTitle">App Updates</h2>
-                  <p class="t-meta" id="androidAppUpdateDetail">Installed: v0.0.15</p>
+                  <p class="t-meta" id="androidAppUpdateDetail">Installed: v0.1.0</p>
                 </div>
-                <span class="chip mono" id="androidAppVersionChip">v0.0.15</span>
+                <span class="chip mono" id="androidAppVersionChip">v0.1.0</span>
               </div>
               <div class="settings-actions-row">
                 <button type="button" class="btn btn-sec btn-sm" onclick="checkAndroidAppUpdate()">Check for updates</button>
@@ -20391,6 +20558,7 @@
         </div>
 
         <div class="clip-modal-panel" id="clipTabPanelOptions" role="tabpanel">
+          <div class="clip-status-strip" id="modalClipStatusStrip" aria-live="polite"></div>
           <div class="clip-modal-toggles">
             <label class="settings-toggle-row" style="min-height:48px;padding:10px 12px;">
               <span class="t-meta" style="color:var(--ink);font-weight:600;">Send copied text</span>
@@ -20409,6 +20577,38 @@
               <input type="checkbox" class="settings-switch" id="chkModalClipReceiveImage" checked onchange="setClipboardPref('receive_image', this.checked)">
             </label>
           </div>
+          <label class="settings-toggle-row">
+            <div class="settings-toggle-copy">
+              <div class="t-body-strong">Text selection menu</div>
+              <div class="t-meta">Show "Send to MyServer" beside Copy and Cut.</div>
+            </div>
+            <input type="checkbox" class="settings-switch" id="chkModalProcessText" checked onchange="setProcessTextMenuPref(this.checked)">
+          </label>
+          <div class="settings-action-card">
+            <div class="settings-toggle-copy">
+              <div class="t-body-strong" id="modalA11yTitle">Background copy access</div>
+              <div class="t-meta" id="clipA11yStatus">Enable MyServer Auto Clipboard in Android Accessibility to send copied text from other apps.</div>
+            </div>
+            <div class="settings-action-card-btns" id="modalA11yBtns">
+              <button type="button" class="btn btn-sec btn-sm" onclick="window.MyServerNativeAndroid?.openAccessibilitySettings?.()">Open settings</button>
+            </div>
+          </div>
+          <div class="settings-action-card">
+            <div class="settings-toggle-copy">
+              <div class="t-body-strong">Protected apps</div>
+              <div class="t-meta" id="modalProtectedAppsDesc">Pause clipboard and screenshot sync while selected apps are open.</div>
+            </div>
+            <div class="settings-action-card-btns">
+              <button type="button" class="btn btn-sec btn-sm" onclick="openProtectedAppsModal()">Manage</button>
+            </div>
+          </div>
+          <label class="settings-toggle-row">
+            <div class="settings-toggle-copy">
+              <div class="t-body-strong">Disable Accessibility on launch</div>
+              <div class="t-meta">Turns off MyServer Accessibility when a protected app opens.</div>
+            </div>
+            <input type="checkbox" class="settings-switch" id="chkModalAutoDisableA11y" onchange="setAutoDisableA11yPref(this.checked)">
+          </label>
           <div class="settings-autodel-card">
             <div class="settings-toggle-copy">
               <div class="t-body-strong">Auto-delete received screenshots</div>
@@ -20427,18 +20627,34 @@
               <button type="button" class="btn btn-primary btn-sm" onclick="saveCustomAutoDeleteMinutes('inpModalAutoDeleteCustom')">Save</button>
             </div>
           </div>
-          <div class="settings-toggle-row" style="background:var(--bg-surface);cursor:default;">
-            <div class="settings-toggle-copy">
-              <div class="t-body-strong">Background copy access</div>
-              <div class="t-meta" id="clipA11yStatus">Enable MyServer Auto Clipboard in Android Accessibility to send copied text from other apps.</div>
-            </div>
-            <button type="button" class="btn btn-sec btn-sm" onclick="window.MyServerNativeAndroid?.openAccessibilitySettings?.()">Open</button>
-          </div>
         </div>
       </div>
       <div class="modal-footer">
+        <button type="button" class="btn btn-sec" onclick="clearClipboardHistory()">Clear history</button>
         <button type="button" class="btn btn-sec" onclick="loadClipboardHistory()">Refresh</button>
         <button type="button" class="btn btn-primary" onclick="closeClipboardSyncModal()">Close</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Protected Apps Picker Modal -->
+  <div class="modal-backdrop" id="protectedAppsModal" role="dialog" aria-modal="true" aria-labelledby="lblProtectedAppsTitle" onclick="closeProtectedAppsModal()">
+    <div class="modal-dialog" onclick="stopSheetProp(event)">
+      <div class="modal-header">
+        <span class="t-heading" id="lblProtectedAppsTitle">Protected apps</span>
+        <button type="button" class="icon-btn" aria-label="Close" onclick="closeProtectedAppsModal()">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>
+        </button>
+      </div>
+      <div class="modal-body" style="display:flex;flex-direction:column;gap:12px;">
+        <p class="t-meta" style="margin:0;">Select banking, wallet, or password apps where clipboard and screenshot sync should pause automatically.</p>
+        <input type="search" class="form-input" id="inpProtectedAppsSearch" placeholder="Search installed apps..." oninput="renderProtectedAppsList()">
+        <div class="t-meta" id="lblProtectedAppsCount">0 apps selected</div>
+        <div class="protected-app-list" id="protectedAppsList"></div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-sec" onclick="clearProtectedAppsSelection()">Clear all</button>
+        <button type="button" class="btn btn-primary" onclick="saveProtectedAppsSelection()">Save</button>
       </div>
     </div>
   </div>
@@ -20667,6 +20883,7 @@
             window.MyServerNativeAndroid.configureClipboardSync(realUrl, tok, prefs.send_image, prefs.send_text);
           }
         }
+        if (typeof refreshClipboardDiagnosticsUi === 'function') refreshClipboardDiagnosticsUi();
       } catch (_) {}
     }
     setTimeout(syncBackgroundClipboardConfig, 1500);
@@ -20716,12 +20933,12 @@
         const rel = await res.json();
         const latestTag = String(rel.tag_name || '').trim();
         const apkAsset = (rel.assets || []).find((a) => String(a.name || '').endsWith('.apk'));
-        if (latestTag && latestTag !== 'v0.0.15') {
+        if (latestTag && latestTag !== 'v0.1.0') {
           latestAndroidApkUrl = (apkAsset && apkAsset.browser_download_url) || rel.html_url;
-          if (detail) detail.textContent = `New Android version available: ${latestTag} (installed: v0.0.15)`;
+          if (detail) detail.textContent = `New Android version available: ${latestTag} (installed: v0.1.0)`;
           if (dlBtn) dlBtn.style.display = 'inline-flex';
         } else {
-          if (detail) detail.textContent = 'You are running the latest MyServer Android version (v0.0.15).';
+          if (detail) detail.textContent = 'You are running the latest MyServer Android version (v0.1.0).';
           if (dlBtn) dlBtn.style.display = 'none';
         }
       } catch (e) {
@@ -20735,12 +20952,233 @@
         inp.value = await navigator.clipboard.readText();
       } catch (_) {}
     }
+    function getAndroidClipIdentity() {
+      const bridge = window.MyServerNativeAndroid;
+      const deviceId = (bridge && typeof bridge.getDeviceId === 'function' && bridge.getDeviceId()) || '';
+      const deviceName = (bridge && typeof bridge.getDeviceName === 'function' && bridge.getDeviceName()) || 'Android';
+      return { device_id: deviceId, device_name: deviceName };
+    }
+
+    function refreshClipboardDiagnosticsUi() {
+      const bridge = window.MyServerNativeAndroid;
+      let diag = null;
+      try {
+        if (bridge && typeof bridge.getSyncDiagnosticsJson === 'function') {
+          diag = JSON.parse(bridge.getSyncDiagnosticsJson() || '{}');
+        }
+      } catch (_) {}
+
+      const stripHtml = diag
+        ? [
+            `<span class="clip-status-chip ${diag.sse_connected ? 'is-ok' : (diag.network_available ? '' : 'is-warn')}"><span class="clip-status-dot" aria-hidden="true"></span>${diag.sse_connected ? 'Live' : (diag.network_available ? 'Polling' : 'Offline')}</span>`,
+            `<span class="clip-status-chip ${diag.accessibility_enabled && !diag.sync_paused ? 'is-ok' : 'is-warn'}"><span class="clip-status-dot" aria-hidden="true"></span>Access: ${diag.sync_paused ? 'Paused' : (diag.accessibility_enabled ? 'Active' : 'Off')}</span>`,
+            `<span class="clip-status-chip ${diag.media_permission ? 'is-ok' : 'is-warn'}"><span class="clip-status-dot" aria-hidden="true"></span>Photos: ${diag.media_permission ? 'Allowed' : 'Needed'}</span>`,
+            diag.device_name ? `<span class="clip-status-chip">${escapeHtml(diag.device_name)}</span>` : '',
+          ].filter(Boolean).join('')
+        : '<span class="clip-status-chip">Web preview</span>';
+
+      ['settingsClipStatusStrip', 'modalClipStatusStrip'].forEach((id) => {
+        const el = document.getElementById(id);
+        if (el) el.innerHTML = stripHtml;
+      });
+
+      const a11yEnabled = Boolean(diag && diag.accessibility_enabled);
+      const isPaused = Boolean(diag && diag.sync_paused);
+      const a11yTitle = isPaused ? 'Background copy access paused' : 'Background copy access';
+      const a11yDesc = isPaused
+        ? 'Clipboard sync and Accessibility are paused. Re-enable in Android Settings when ready.'
+        : a11yEnabled
+          ? 'Accessibility is active. Pause before opening banking or payment apps.'
+          : 'Enable MyServer Auto Clipboard in Android Accessibility to send copied text from other apps.';
+      const a11yBtns = isPaused
+        ? '<button type="button" class="btn btn-primary btn-sm" onclick="window.MyServerNativeAndroid?.openAccessibilitySettings?.()">Re-enable</button><button type="button" class="btn btn-sec btn-sm" onclick="resumeClipboardSyncNow()">Resume sync</button>'
+        : a11yEnabled
+          ? '<button type="button" class="btn btn-sec btn-sm" onclick="pauseClipboardAccessNow()">Pause access</button>'
+          : '<button type="button" class="btn btn-sec btn-sm" onclick="window.MyServerNativeAndroid?.openAccessibilitySettings?.()">Open settings</button>';
+
+      ['settingsA11yTitle', 'modalA11yTitle'].forEach((id) => { const el = document.getElementById(id); if (el) el.textContent = a11yTitle; });
+      ['settingsA11yDesc', 'clipA11yStatus'].forEach((id) => { const el = document.getElementById(id); if (el) el.textContent = a11yDesc; });
+      ['settingsA11yBtns', 'modalA11yBtns'].forEach((id) => { const el = document.getElementById(id); if (el) el.innerHTML = a11yBtns; });
+
+      const count = diag ? Number(diag.protected_apps_count || 0) : 0;
+      const protDesc = count > 0
+        ? `${count} ${count === 1 ? 'app' : 'apps'} selected. Sync pauses automatically while open.`
+        : 'Pause clipboard and screenshot sync while selected apps are open.';
+      ['settingsProtectedAppsDesc', 'modalProtectedAppsDesc'].forEach((id) => {
+        const el = document.getElementById(id);
+        if (el) el.textContent = protDesc;
+      });
+
+      const procEnabled = diag ? Boolean(diag.process_text_enabled) : true;
+      ['chkSettingsProcessText', 'chkModalProcessText'].forEach((id) => {
+        const el = document.getElementById(id);
+        if (el) el.checked = procEnabled;
+      });
+
+      const autoDisable = diag ? Boolean(diag.auto_disable_a11y) : false;
+      ['chkSettingsAutoDisableA11y', 'chkModalAutoDisableA11y'].forEach((id) => {
+        const el = document.getElementById(id);
+        if (el) el.checked = autoDisable;
+      });
+    }
+
+    function pauseClipboardAccessNow() {
+      const bridge = window.MyServerNativeAndroid;
+      if (bridge && typeof bridge.pauseAccessibilityNow === 'function') {
+        bridge.pauseAccessibilityNow();
+        if (typeof showToast === 'function') showToast('Clipboard access paused', 'info');
+        setTimeout(refreshClipboardDiagnosticsUi, 250);
+      }
+    }
+
+    function resumeClipboardSyncNow() {
+      const bridge = window.MyServerNativeAndroid;
+      if (bridge && typeof bridge.resumeSyncAfterPause === 'function') {
+        bridge.resumeSyncAfterPause();
+        if (typeof showToast === 'function') showToast('Clipboard sync resumed', 'ok');
+        setTimeout(refreshClipboardDiagnosticsUi, 250);
+      }
+    }
+
+    function setProcessTextMenuPref(enabled) {
+      const bridge = window.MyServerNativeAndroid;
+      if (bridge && typeof bridge.setProcessTextMenuEnabled === 'function') {
+        bridge.setProcessTextMenuEnabled(Boolean(enabled));
+      }
+      ['chkSettingsProcessText', 'chkModalProcessText'].forEach((id) => {
+        const el = document.getElementById(id);
+        if (el) el.checked = Boolean(enabled);
+      });
+      if (typeof showToast === 'function') {
+        showToast(enabled ? 'Text selection menu enabled' : 'Text selection menu hidden', 'info');
+      }
+    }
+
+    function setAutoDisableA11yPref(enabled) {
+      const bridge = window.MyServerNativeAndroid;
+      if (bridge && typeof bridge.setAutoDisableA11yOnProtectedEnabled === 'function') {
+        bridge.setAutoDisableA11yOnProtectedEnabled(Boolean(enabled));
+      }
+      ['chkSettingsAutoDisableA11y', 'chkModalAutoDisableA11y'].forEach((id) => {
+        const el = document.getElementById(id);
+        if (el) el.checked = Boolean(enabled);
+      });
+      if (typeof showToast === 'function') {
+        showToast(enabled ? 'Accessibility will disable when protected apps open' : 'Auto-disable Accessibility turned off', 'info');
+      }
+    }
+
+    let _installedAppsCache = [];
+    let _protectedAppsDraft = new Set();
+
+    function openProtectedAppsModal() {
+      const modal = document.getElementById('protectedAppsModal');
+      const listEl = document.getElementById('protectedAppsList');
+      const searchEl = document.getElementById('inpProtectedAppsSearch');
+      if (searchEl) searchEl.value = '';
+      if (modal) modal.classList.add('active');
+      if (listEl) listEl.innerHTML = '<div class="t-meta" style="padding:12px;">Loading installed apps...</div>';
+
+      setTimeout(() => {
+        const bridge = window.MyServerNativeAndroid;
+        if (!bridge || typeof bridge.getInstalledLaunchableAppsJson !== 'function') {
+          _installedAppsCache = [];
+          _protectedAppsDraft = new Set();
+          if (listEl) listEl.innerHTML = '<div class="t-meta" style="padding:12px;border:1px dashed var(--line-strong);border-radius:8px;">Installed app list is only available in the Android app.</div>';
+          return;
+        }
+        try {
+          _installedAppsCache = JSON.parse(bridge.getInstalledLaunchableAppsJson() || '[]');
+          _protectedAppsDraft = new Set(_installedAppsCache.filter((a) => a.selected).map((a) => a.pkg));
+          renderProtectedAppsList();
+        } catch (_) {
+          if (listEl) listEl.innerHTML = '<div class="t-meta" style="padding:12px;border:1px dashed var(--line-strong);border-radius:8px;">Could not load installed apps.</div>';
+        }
+      }, 30);
+    }
+
+    function closeProtectedAppsModal() {
+      document.getElementById('protectedAppsModal')?.classList.remove('active');
+    }
+
+    function toggleProtectedAppDraft(pkg, checked) {
+      if (checked) _protectedAppsDraft.add(pkg);
+      else _protectedAppsDraft.delete(pkg);
+      const cntEl = document.getElementById('lblProtectedAppsCount');
+      if (cntEl) cntEl.textContent = `${_protectedAppsDraft.size} ${_protectedAppsDraft.size === 1 ? 'app' : 'apps'} selected`;
+    }
+
+    function renderProtectedAppsList() {
+      const listEl = document.getElementById('protectedAppsList');
+      const cntEl = document.getElementById('lblProtectedAppsCount');
+      const q = (document.getElementById('inpProtectedAppsSearch')?.value || '').trim().toLowerCase();
+      if (cntEl) cntEl.textContent = `${_protectedAppsDraft.size} ${_protectedAppsDraft.size === 1 ? 'app' : 'apps'} selected`;
+      if (!listEl) return;
+
+      const filtered = _installedAppsCache.filter((a) => {
+        if (!q) return true;
+        return (a.label || '').toLowerCase().includes(q) || (a.pkg || '').toLowerCase().includes(q);
+      });
+      if (!filtered.length) {
+        listEl.innerHTML = '<div class="t-meta" style="padding:12px;border:1px dashed var(--line-strong);border-radius:8px;">No matching apps found.</div>';
+        return;
+      }
+      listEl.innerHTML = filtered.map((a) => {
+        const checked = _protectedAppsDraft.has(a.pkg);
+        const encPkg = encodeURIComponent(a.pkg);
+        return `<label class="protected-app-row ${checked ? 'is-selected' : ''}">
+          <div class="protected-app-meta">
+            <div class="t-body-strong truncate">${escapeHtml(a.label || a.pkg)}</div>
+            <div class="protected-app-pkg">${escapeHtml(a.pkg)}</div>
+          </div>
+          <input type="checkbox" class="settings-switch" ${checked ? 'checked' : ''} onchange="toggleProtectedAppDraft(decodeURIComponent('${encPkg}'), this.checked); this.closest('.protected-app-row')?.classList.toggle('is-selected', this.checked)">
+        </label>`;
+      }).join('');
+    }
+
+    function clearProtectedAppsSelection() {
+      _protectedAppsDraft.clear();
+      renderProtectedAppsList();
+    }
+
+    function saveProtectedAppsSelection() {
+      const bridge = window.MyServerNativeAndroid;
+      if (bridge && typeof bridge.setProtectedAppsJson === 'function') {
+        bridge.setProtectedAppsJson(JSON.stringify(Array.from(_protectedAppsDraft)));
+      }
+      closeProtectedAppsModal();
+      refreshClipboardDiagnosticsUi();
+      if (typeof showToast === 'function') showToast('Protected apps saved', 'ok');
+    }
+
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden) refreshClipboardDiagnosticsUi();
+    });
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') {
+        if (document.getElementById('protectedAppsModal')?.classList.contains('active')) {
+          closeProtectedAppsModal();
+        }
+      }
+    });
+
+    async function clearClipboardHistory() {
+      try {
+        const res = await authFetch(`${backendOrigin}/api/v1/clipboard/history`, { method: 'DELETE' });
+        if (res.ok) {
+          if (typeof showToast === 'function') showToast('Clipboard history cleared', 'ok');
+          loadClipboardHistory();
+        }
+      } catch (_) {}
+    }
+
     async function pushClipboardText() {
       const inp = document.getElementById('clipTextInput'), text = (inp ? inp.value : '').trim(); if (!text) return;
       try {
+        const ident = getAndroidClipIdentity();
         const res = await authFetch(`${backendOrigin}/api/v1/clipboard/push`, {
           method: 'POST', headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ kind: 'text', text, device_name: 'Android' }),
+          body: JSON.stringify({ kind: 'text', text, device_id: ident.device_id, device_name: ident.device_name }),
         });
         if (res.ok) { if (inp) inp.value = ''; if (typeof showToast === 'function') showToast('Clipboard text synced', 'ok'); loadClipboardHistory(); }
       } catch (_) {}
@@ -20748,9 +21186,10 @@
     async function pushClipboardImage(inputEl) {
       const file = inputEl && inputEl.files && inputEl.files[0]; if (!file) return;
       try {
-        const fd = new FormData(); fd.append('file', file); fd.append('device_name', 'Android');
+        const ident = getAndroidClipIdentity();
+        const fd = new FormData(); fd.append('file', file); fd.append('device_id', ident.device_id); fd.append('device_name', ident.device_name);
         const res = await authFetch(`${backendOrigin}/api/v1/clipboard/push`, { method: 'POST', body: fd });
-        if (res.ok) { if (typeof showToast === 'function') showToast('Screenshot synced', 'ok'); loadClipboardHistory(); }
+        if (res.ok) { if (typeof showToast === 'function') showToast('Image synced', 'ok'); loadClipboardHistory(); }
       } catch (_) {}
       inputEl.value = '';
     }
@@ -20763,19 +21202,26 @@
     }
     async function loadClipboardHistory() {
       const wrap = document.getElementById('clipHistoryList'); if (!wrap) return;
+      wrap.innerHTML = '<div class="t-meta" style="padding:12px;">Loading clipboard history...</div>';
       try {
-        const res = await authFetch(`${backendOrigin}/api/v1/clipboard/history`); if (!res.ok) return;
+        const res = await authFetch(`${backendOrigin}/api/v1/clipboard/history`);
+        if (!res.ok) {
+          wrap.innerHTML = '<div class="t-meta" style="padding:12px;border:1px dashed var(--line-strong);border-radius:8px;">Could not load clipboard history. Tap Refresh to try again.</div>';
+          return;
+        }
         const items = (await res.json()).items || [];
-        if (!items.length) { wrap.innerHTML = '<div class="t-meta" style="padding:12px;border:1px dashed var(--line-strong);border-radius:8px;">No synced clipboard items yet.</div>'; return; }
+        if (!items.length) { wrap.innerHTML = '<div class="t-meta" style="padding:12px;border:1px dashed var(--line-strong);border-radius:8px;">No synced clipboard items yet. Copy text or send an image above.</div>'; return; }
         wrap.innerHTML = items.map((it) => {
           if (it.kind === 'image') {
             const imgSrc = withAuthToken(`${backendOrigin}${it.image_url}`);
-            return `<div style="display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px;border:1px solid var(--line);border-radius:8px;background:var(--bg-surface);"><div style="display:flex;align-items:center;gap:10px;min-width:0;"><img src="${imgSrc}" alt="Screenshot" width="44" height="44" style="width:44px;height:44px;object-fit:cover;border-radius:6px;flex-shrink:0;"><div style="min-width:0;"><div class="t-body-strong truncate">${escapeHtml(it.filename || 'Screenshot')}</div><div class="t-meta">${escapeHtml(it.device_name || 'Device')}</div></div></div><a class="btn btn-sec btn-sm" href="${imgSrc}" download="${escapeHtml(it.filename || 'screenshot.png')}">Save</a></div>`;
+            return `<div style="display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px;border:1px solid var(--line);border-radius:8px;background:var(--bg-surface);min-width:0;"><div style="display:flex;align-items:center;gap:10px;min-width:0;flex:1;"><img src="${imgSrc}" alt="Synced image" width="44" height="44" style="width:44px;height:44px;object-fit:cover;border-radius:6px;flex-shrink:0;"><div style="min-width:0;flex:1;"><div class="t-body-strong truncate">${escapeHtml(it.filename || 'Image')}</div><div class="t-meta truncate">${escapeHtml(it.device_name || 'Device')}</div></div></div><a class="btn btn-sec btn-sm" style="flex-shrink:0;" href="${imgSrc}" download="${escapeHtml(it.filename || 'image.png')}">Save</a></div>`;
           }
           const encTxt = encodeURIComponent(it.text || '');
-          return `<div style="display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px;border:1px solid var(--line);border-radius:8px;background:var(--bg-surface);"><div style="min-width:0;flex:1;"><div class="t-body truncate">${escapeHtml(it.text || '')}</div><div class="t-meta">${escapeHtml(it.device_name || 'Device')}</div></div><button type="button" class="btn btn-sec btn-sm" onclick="copyClipText(decodeURIComponent('${encTxt}'))">Copy</button></div>`;
+          return `<div style="display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px;border:1px solid var(--line);border-radius:8px;background:var(--bg-surface);min-width:0;"><div style="min-width:0;flex:1;"><div class="t-body truncate">${escapeHtml(it.text || '')}</div><div class="t-meta truncate">${escapeHtml(it.device_name || 'Device')}</div></div><button type="button" class="btn btn-sec btn-sm" style="flex-shrink:0;" onclick="copyClipText(decodeURIComponent('${encTxt}'))">Copy</button></div>`;
         }).join('');
-      } catch (_) {}
+      } catch (_) {
+        wrap.innerHTML = '<div class="t-meta" style="padding:12px;border:1px dashed var(--line-strong);border-radius:8px;">Could not load clipboard history. Check your connection and tap Refresh.</div>';
+      }
     }
   </script>
   <script src="/android-bridge.js"></script>

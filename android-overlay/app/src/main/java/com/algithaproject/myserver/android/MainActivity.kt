@@ -14,13 +14,13 @@ import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
 import android.system.Os
-import android.util.Base64
 import android.webkit.JavascriptInterface
 import android.webkit.WebView
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import org.json.JSONArray
 import org.json.JSONObject
 
 class MainActivity : TauriActivity() {
@@ -30,7 +30,6 @@ class MainActivity : TauriActivity() {
     }
 
     private var activeWebView: WebView? = null
-    private var pendingSharePayload: String? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         try {
@@ -77,9 +76,11 @@ class MainActivity : TauriActivity() {
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
         if (!hasFocus) return
+        if (ClipboardSyncClient.isSyncPaused(this) || ClipboardSyncClient.isProtectedAppActive()) return
         try {
             val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
             val clip = cm.primaryClip ?: return
+            if (ClipboardSyncClient.isSensitiveClip(clip)) return
             if (clip.itemCount <= 0) return
             val item = clip.getItemAt(0)
             val uri = item.uri
@@ -103,13 +104,8 @@ class MainActivity : TauriActivity() {
     override fun onWebViewCreate(webView: WebView) {
         super.onWebViewCreate(webView)
         activeWebView = webView
-        // Keep consistent typography scaling matching mobile browser so Bento widgets never collide.
         webView.settings.textZoom = 100
         webView.addJavascriptInterface(NativeAndroidBridge(this), "MyServerNativeAndroid")
-        pendingSharePayload?.let { payload ->
-            dispatchShareToWebView(payload)
-            pendingSharePayload = null
-        }
     }
 
     fun hasMediaPermission(): Boolean {
@@ -119,6 +115,14 @@ class MainActivity : TauriActivity() {
             Manifest.permission.READ_EXTERNAL_STORAGE
         }
         return ContextCompat.checkSelfPermission(this, perm) == PackageManager.PERMISSION_GRANTED
+    }
+
+    fun hasNotificationPermission(): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return true
+        return ContextCompat.checkSelfPermission(
+            this,
+            Manifest.permission.POST_NOTIFICATIONS
+        ) == PackageManager.PERMISSION_GRANTED
     }
 
     fun requestMissingSyncPermissions() {
@@ -149,60 +153,25 @@ class MainActivity : TauriActivity() {
         }
     }
 
-    private fun handleIncomingShareIntent(intent: Intent?) {
-        if (intent == null || intent.action != Intent.ACTION_SEND) return
-        val type = intent.type ?: return
+    private fun handleIncomingShareIntent(inIntent: Intent?) {
+        if (inIntent == null || inIntent.action != Intent.ACTION_SEND) return
+        val type = inIntent.type ?: return
         try {
             if (type.startsWith("text/")) {
-                val text = intent.getStringExtra(Intent.EXTRA_TEXT) ?: return
-                val json = JSONObject().apply {
-                    put("kind", "text")
-                    put("text", text)
-                }.toString()
-                dispatchShareToWebView(json)
+                val text = inIntent.getStringExtra(Intent.EXTRA_TEXT) ?: return
+                ClipboardSyncClient.pushTextAsync(applicationContext, text, force = true)
             } else if (type.startsWith("image/")) {
                 @Suppress("DEPRECATION")
                 val uri: Uri? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                    intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
+                    inIntent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
                 } else {
-                    intent.getParcelableExtra(Intent.EXTRA_STREAM)
+                    inIntent.getParcelableExtra(Intent.EXTRA_STREAM)
                 }
                 if (uri != null) {
-                    readUriAndDispatchImage(uri, type)
+                    ClipboardSyncClient.pushClipboardImageUriAsync(applicationContext, uri, force = true)
                 }
             }
         } catch (_: Exception) {
-        }
-    }
-
-    private fun readUriAndDispatchImage(uri: Uri, mimeType: String) {
-        try {
-            val bytes = contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: return
-            if (bytes.isEmpty() || bytes.size > 15 * 1024 * 1024) return
-            val b64 = Base64.encodeToString(bytes, Base64.NO_WRAP)
-            val json = JSONObject().apply {
-                put("kind", "image")
-                put("mime_type", mimeType)
-                put("filename", "screenshot_${System.currentTimeMillis()}.png")
-                put("data_base64", b64)
-            }.toString()
-            dispatchShareToWebView(json)
-        } catch (_: Exception) {
-        }
-    }
-
-    private fun dispatchShareToWebView(jsonPayload: String) {
-        val wv = activeWebView
-        if (wv == null) {
-            pendingSharePayload = jsonPayload
-            return
-        }
-        val escaped = JSONObject.quote(jsonPayload)
-        runOnUiThread {
-            wv.evaluateJavascript(
-                "if(typeof window.__onAndroidShareIntent==='function'){window.__onAndroidShareIntent(JSON.parse($escaped));}",
-                null
-            )
         }
     }
 
@@ -240,6 +209,7 @@ class MainActivity : TauriActivity() {
         return try {
             val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
             val clip = cm?.primaryClip
+            if (ClipboardSyncClient.isSensitiveClip(clip)) return ""
             if (clip != null && clip.itemCount > 0) {
                 clip.getItemAt(0).coerceToText(this)?.toString() ?: ""
             } else {
@@ -272,6 +242,16 @@ class MainActivity : TauriActivity() {
         }
 
         @JavascriptInterface
+        fun getDeviceId(): String {
+            return ClipboardSyncClient.getDeviceId(activity)
+        }
+
+        @JavascriptInterface
+        fun getDeviceName(): String {
+            return ClipboardSyncClient.getDeviceName()
+        }
+
+        @JavascriptInterface
         fun getClipboardText(): String {
             return activity.readClipboardText()
         }
@@ -283,7 +263,6 @@ class MainActivity : TauriActivity() {
 
         @JavascriptInterface
         fun setAutoScreenshotSync(enabled: Boolean) {
-            // Handled cleanly by ClipboardSyncService in both foreground and background.
             if (enabled) {
                 activity.runOnUiThread { activity.requestMissingSyncPermissions() }
             }
@@ -396,15 +375,137 @@ class MainActivity : TauriActivity() {
 
         @JavascriptInterface
         fun isAccessibilitySyncEnabled(): Boolean {
+            return ClipboardAccessibilityService.isAccessibilityEnabled(activity)
+        }
+
+        @JavascriptInterface
+        fun getSyncDiagnosticsJson(): String {
             return try {
-                val enabled = android.provider.Settings.Secure.getString(
-                    activity.contentResolver,
-                    android.provider.Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
-                ) ?: ""
-                enabled.contains("ClipboardAccessibilityService", ignoreCase = true)
+                JSONObject().apply {
+                    put("service_running", ClipboardSyncService.isRunning)
+                    put("sse_connected", ClipboardSyncService.isSseConnected)
+                    put("network_available", ClipboardSyncService.isNetworkAvailable)
+                    put("accessibility_enabled", ClipboardAccessibilityService.isAccessibilityEnabled(activity))
+                    put("sync_paused", ClipboardSyncClient.isSyncPaused(activity))
+                    put("protected_app_active", ClipboardSyncClient.isProtectedAppActive())
+                    put("media_permission", activity.hasMediaPermission())
+                    put("notification_permission", activity.hasNotificationPermission())
+                    put("device_name", ClipboardSyncClient.getDeviceName())
+                    put("protected_apps_count", ClipboardSyncClient.getProtectedPackages(activity).size)
+                    put("process_text_enabled", ClipboardSyncClient.isProcessTextEnabled(activity))
+                    put("auto_disable_a11y", ClipboardSyncClient.isAutoDisableA11yOnProtected(activity))
+                }.toString()
             } catch (_: Exception) {
-                false
+                "{}"
             }
+        }
+
+        @JavascriptInterface
+        fun getInstalledLaunchableAppsJson(): String {
+            return try {
+                val pm = activity.packageManager
+                val mainIntent = Intent(Intent.ACTION_MAIN, null).apply {
+                    addCategory(Intent.CATEGORY_LAUNCHER)
+                }
+                val resolved = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    pm.queryIntentActivities(mainIntent, PackageManager.ResolveInfoFlags.of(0))
+                } else {
+                    @Suppress("DEPRECATION")
+                    pm.queryIntentActivities(mainIntent, 0)
+                }
+                val selectedSet = ClipboardSyncClient.getProtectedPackages(activity)
+                val seen = LinkedHashMap<String, String>()
+                for (ri in resolved) {
+                    val pkg = ri.activityInfo?.packageName ?: continue
+                    if (pkg == activity.packageName || seen.containsKey(pkg)) continue
+                    val label = try {
+                        ri.loadLabel(pm)?.toString()?.trim().orEmpty()
+                    } catch (_: Exception) {
+                        ""
+                    }
+                    seen[pkg] = label.ifEmpty { pkg }
+                }
+                val sorted = seen.entries.sortedBy { it.value.lowercase() }
+                val arr = JSONArray()
+                for ((pkg, label) in sorted) {
+                    arr.put(
+                        JSONObject().apply {
+                            put("pkg", pkg)
+                            put("label", label)
+                            put("selected", selectedSet.contains(pkg))
+                        }
+                    )
+                }
+                arr.toString()
+            } catch (_: Exception) {
+                "[]"
+            }
+        }
+
+        @JavascriptInterface
+        fun getProtectedAppsJson(): String {
+            val arr = JSONArray()
+            ClipboardSyncClient.getProtectedPackages(activity).forEach { arr.put(it) }
+            return arr.toString()
+        }
+
+        @JavascriptInterface
+        fun setProtectedAppsJson(json: String) {
+            try {
+                val arr = JSONArray(json)
+                val pkgs = LinkedHashSet<String>()
+                for (i in 0 until arr.length()) {
+                    val p = arr.optString(i, "").trim()
+                    if (p.isNotEmpty() && p != activity.packageName) pkgs.add(p)
+                }
+                ClipboardSyncClient.setProtectedPackages(activity, pkgs)
+            } catch (_: Exception) {
+            }
+        }
+
+        @JavascriptInterface
+        fun isAutoDisableA11yOnProtectedEnabled(): Boolean {
+            return ClipboardSyncClient.isAutoDisableA11yOnProtected(activity)
+        }
+
+        @JavascriptInterface
+        fun setAutoDisableA11yOnProtectedEnabled(enabled: Boolean) {
+            ClipboardSyncClient.setAutoDisableA11yOnProtected(activity, enabled)
+        }
+
+        @JavascriptInterface
+        fun pauseAccessibilityNow(): Boolean {
+            return ClipboardAccessibilityService.requestDisableSelf(activity)
+        }
+
+        @JavascriptInterface
+        fun resumeSyncAfterPause() {
+            ClipboardSyncClient.setSyncPaused(activity, false)
+            ClipboardSyncClient.setProtectedAppActive(false)
+            ClipboardSyncClient.cancelAccessPausedNotification(activity)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                ClipboardAccessTileService.requestTileRefresh(activity)
+            }
+            if (ClipboardSyncService.isRunning) {
+                try {
+                    activity.startService(
+                        Intent(activity, ClipboardSyncService::class.java).apply {
+                            action = ClipboardSyncService.ACTION_REFRESH_NOTIFICATION
+                        }
+                    )
+                } catch (_: Exception) {
+                }
+            }
+        }
+
+        @JavascriptInterface
+        fun isProcessTextMenuEnabled(): Boolean {
+            return ClipboardSyncClient.isProcessTextEnabled(activity)
+        }
+
+        @JavascriptInterface
+        fun setProcessTextMenuEnabled(enabled: Boolean) {
+            ClipboardSyncClient.setProcessTextEnabled(activity, enabled)
         }
     }
 }
