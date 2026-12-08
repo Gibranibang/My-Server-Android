@@ -131,6 +131,68 @@ object PrivilegedBridge {
         }
     }
 
+    fun runShellCommandOutput(mode: String, cmd: String): String? {
+        return when (mode) {
+            MODE_ROOT -> {
+                var proc: Process? = null
+                try {
+                    proc = Runtime.getRuntime().exec(arrayOf("su", "-c", cmd))
+                    val finished = proc.waitFor(3000L, TimeUnit.MILLISECONDS)
+                    if (!finished) {
+                        proc.destroyForcibly()
+                        null
+                    } else {
+                        BufferedReader(InputStreamReader(proc.inputStream)).use { it.readText() }
+                    }
+                } catch (_: Throwable) {
+                    null
+                } finally {
+                    try { proc?.destroy() } catch (_: Throwable) {}
+                }
+            }
+            MODE_SHIZUKU -> {
+                if (!isShizukuAuthorized()) return null
+                var proc: ShizukuRemoteProcess? = null
+                try {
+                    val method = Shizuku::class.java.getDeclaredMethod(
+                        "newProcess",
+                        Array<String>::class.java,
+                        Array<String>::class.java,
+                        String::class.java
+                    )
+                    method.isAccessible = true
+                    proc = method.invoke(null, arrayOf("sh", "-c", cmd), null, null) as? ShizukuRemoteProcess
+                        ?: return null
+                    val out = BufferedReader(InputStreamReader(proc.inputStream)).use { it.readText() }
+                    proc.waitFor()
+                    out
+                } catch (_: Throwable) {
+                    null
+                } finally {
+                    try { proc?.destroy() } catch (_: Throwable) {}
+                }
+            }
+            else -> null
+        }
+    }
+
+    fun getForegroundPackage(context: Context): String? {
+        val prefMode = getPrivilegedMode(context)
+        val execMode = when {
+            prefMode == MODE_ROOT -> MODE_ROOT
+            prefMode == MODE_SHIZUKU && isShizukuAuthorized() -> MODE_SHIZUKU
+            isShizukuAuthorized() -> MODE_SHIZUKU
+            isRootAvailable() -> MODE_ROOT
+            else -> return null
+        }
+        val regex = Regex("([a-zA-Z0-9_]+(?:\\.[a-zA-Z0-9_]+)+)/")
+        val out1 = runShellCommandOutput(execMode, "dumpsys window | grep -E 'mCurrentFocus|mFocusedApp'")
+        val match1 = out1?.let { regex.find(it)?.groupValues?.getOrNull(1) }
+        if (!match1.isNullOrBlank()) return match1
+        val out2 = runShellCommandOutput(execMode, "dumpsys activity activities | grep -E 'topResumedActivity|mResumedActivity'")
+        return out2?.let { regex.find(it)?.groupValues?.getOrNull(1) }
+    }
+
     private fun runRootCommand(cmd: String): Boolean {
         var proc: Process? = null
         return try {
@@ -226,6 +288,8 @@ object PrivilegedBridge {
             ClipboardSyncClient.setProtectedAppActive(false)
             ClipboardSyncClient.setSyncPaused(appCtx, !enabled)
             if (enabled) {
+                ClipboardSyncClient.setAutoReenablePending(appCtx, false)
+                ClipboardSyncClient.setSawProtectedAfterPause(appCtx, false)
                 ClipboardSyncClient.cancelAccessPausedNotification(appCtx)
             } else {
                 ClipboardSyncClient.showAccessPausedNotification(appCtx)

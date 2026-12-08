@@ -37,10 +37,19 @@ class ClipboardAccessibilityService : AccessibilityService() {
             }
         }
 
-        fun requestDisableSelf(context: Context): Boolean {
+        fun requestDisableSelf(context: Context, triggeredByProtectedApp: Boolean = false): Boolean {
             val appCtx = context.applicationContext
             ClipboardSyncClient.setProtectedAppActive(false)
             ClipboardSyncClient.setSyncPaused(appCtx, true)
+            if (PrivilegedBridge.hasWriteSecureSettings(appCtx)) {
+                if (triggeredByProtectedApp) {
+                    ClipboardSyncClient.setAutoReenablePending(appCtx, true)
+                    ClipboardSyncClient.setSawProtectedAfterPause(appCtx, true)
+                } else if (ClipboardSyncClient.getProtectedPackages(appCtx).isNotEmpty()) {
+                    ClipboardSyncClient.setAutoReenablePending(appCtx, true)
+                    ClipboardSyncClient.setSawProtectedAfterPause(appCtx, false)
+                }
+            }
             val inst = activeInstance
             val disabled = if (inst != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
                 try {
@@ -84,6 +93,8 @@ class ClipboardAccessibilityService : AccessibilityService() {
         activeInstance = this
         ClipboardSyncClient.setProtectedAppActive(false)
         ClipboardSyncClient.setSyncPaused(this, false)
+        ClipboardSyncClient.setAutoReenablePending(this, false)
+        ClipboardSyncClient.setSawProtectedAfterPause(this, false)
         ClipboardSyncClient.cancelAccessPausedNotification(this)
         ClipboardSyncClient.logDebug("A11Y", "service_connected")
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
@@ -140,7 +151,7 @@ class ClipboardAccessibilityService : AccessibilityService() {
                 if (ClipboardSyncClient.isProtectedPackage(this, pkg)) {
                     ClipboardSyncClient.setProtectedAppActive(true)
                     if (ClipboardSyncClient.isAutoDisableA11yOnProtected(this)) {
-                        requestDisableSelf(this)
+                        requestDisableSelf(this, triggeredByProtectedApp = true)
                     }
                     lastEventType = evType
                     lastEventHadCopyWord = false

@@ -51,6 +51,8 @@ object ClipboardSyncClient {
     private const val KEY_PROTECTED_APPS_JSON = "protected_apps_json"
     private const val KEY_AUTO_DISABLE_A11Y = "auto_disable_a11y_on_protected"
     private const val KEY_SYNC_PAUSED = "sync_paused"
+    private const val KEY_AUTO_REENABLE_PENDING = "auto_reenable_pending"
+    private const val KEY_SAW_PROTECTED_AFTER_PAUSE = "saw_protected_after_pause"
 
     const val NOTIFICATION_ID_PAUSED = 4111
     private const val PAUSED_CHANNEL_ID = "myserver_clipboard_alerts"
@@ -257,6 +259,26 @@ object ClipboardSyncClient {
     fun setSyncPaused(context: Context, paused: Boolean) {
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
             .putBoolean(KEY_SYNC_PAUSED, paused)
+            .apply()
+    }
+
+    fun isAutoReenablePending(context: Context): Boolean =
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getBoolean(KEY_AUTO_REENABLE_PENDING, false)
+
+    fun setAutoReenablePending(context: Context, pending: Boolean) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
+            .putBoolean(KEY_AUTO_REENABLE_PENDING, pending)
+            .apply()
+    }
+
+    fun hasSawProtectedAfterPause(context: Context): Boolean =
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getBoolean(KEY_SAW_PROTECTED_AFTER_PAUSE, false)
+
+    fun setSawProtectedAfterPause(context: Context, saw: Boolean) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
+            .putBoolean(KEY_SAW_PROTECTED_AFTER_PAUSE, saw)
             .apply()
     }
 

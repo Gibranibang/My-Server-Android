@@ -77,6 +77,7 @@ class ClipboardSyncService : Service() {
     private var sseThread: Thread? = null
     private var pollThread: Thread? = null
     private var shizukuClipThread: Thread? = null
+    private var autoReenableThread: Thread? = null
     @Volatile
     private var currentSseConn: HttpURLConnection? = null
     @Volatile
@@ -182,6 +183,8 @@ class ClipboardSyncService : Service() {
         if (action == ACTION_RESUME_SYNC) {
             ClipboardSyncClient.setSyncPaused(this, false)
             ClipboardSyncClient.setProtectedAppActive(false)
+            ClipboardSyncClient.setAutoReenablePending(this, false)
+            ClipboardSyncClient.setSawProtectedAfterPause(this, false)
             ClipboardSyncClient.cancelAccessPausedNotification(this)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
                 ClipboardAccessTileService.requestTileRefresh(this)
@@ -270,6 +273,8 @@ class ClipboardSyncService : Service() {
         pollThread = null
         shizukuClipThread?.interrupt()
         shizukuClipThread = null
+        autoReenableThread?.interrupt()
+        autoReenableThread = null
         screenshotObserver?.let {
             try {
                 contentResolver.unregisterContentObserver(it)
@@ -560,6 +565,47 @@ class ClipboardSyncService : Service() {
         }.apply {
             isDaemon = true
             name = "myserver-android-shizuku-clip"
+            start()
+        }
+
+        autoReenableThread = Thread {
+            while (running.get()) {
+                try { Thread.sleep(2500L) } catch (_: InterruptedException) { break }
+                if (!running.get()) break
+                if (!ClipboardSyncClient.isAutoReenablePending(this)) continue
+                if (!PrivilegedBridge.hasWriteSecureSettings(this)) continue
+                val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
+                if (pm != null && !pm.isInteractive) continue
+                try {
+                    val fgPkg = PrivilegedBridge.getForegroundPackage(this) ?: continue
+                    val lower = fgPkg.lowercase()
+                    if (fgPkg == "com.android.systemui" ||
+                        lower.contains("inputmethod") ||
+                        lower.contains("keyboard") ||
+                        lower.contains("gboard") ||
+                        lower.contains("swiftkey")
+                    ) {
+                        continue
+                    }
+                    if (ClipboardSyncClient.isProtectedPackage(this, fgPkg)) {
+                        ClipboardSyncClient.setSawProtectedAfterPause(this, true)
+                    } else if (ClipboardSyncClient.hasSawProtectedAfterPause(this)) {
+                        if (PrivilegedBridge.setAccessibilityEnabledDirect(this, true)) {
+                            ClipboardSyncClient.logDebug("PRIV", "auto_reenabled_after_exit fg=$fgPkg")
+                            Handler(Looper.getMainLooper()).post {
+                                try {
+                                    Toast.makeText(applicationContext, "Clipboard access re-enabled", Toast.LENGTH_SHORT).show()
+                                } catch (_: Exception) {
+                                }
+                            }
+                        }
+                    }
+                } catch (_: Exception) {
+                }
+            }
+        }.apply {
+            isDaemon = true
+            name = "myserver-android-auto-reenable"
             start()
         }
     }

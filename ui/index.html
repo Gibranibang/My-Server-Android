@@ -6595,7 +6595,7 @@
                 <label class="settings-toggle-row">
                   <div class="settings-toggle-copy">
                     <div class="t-body-strong">Disable Accessibility on launch</div>
-                    <div class="t-meta">Turns off MyServer Accessibility at the Android system level when a protected app opens. Re-enable manually afterward.</div>
+                    <div class="t-meta">Turns off MyServer Accessibility when a protected app opens. Auto re-enables on exit when Root or Shizuku 1-tap access is granted.</div>
                   </div>
                   <input type="checkbox" class="settings-switch" id="chkSettingsAutoDisableA11y" onchange="setAutoDisableA11yPref(this.checked)">
                 </label>
@@ -6657,9 +6657,9 @@
               <div class="panel-card-header">
                 <div>
                   <h2 class="t-heading" id="lblSettingsUpdateTitle">App Updates</h2>
-                  <p class="t-meta" id="androidAppUpdateDetail">Installed: v0.1.4</p>
+                  <p class="t-meta" id="androidAppUpdateDetail">Installed: v0.1.5</p>
                 </div>
-                <span class="chip mono" id="androidAppVersionChip">v0.1.4</span>
+                <span class="chip mono" id="androidAppVersionChip">v0.1.5</span>
               </div>
               <div class="settings-actions-row">
                 <button type="button" class="btn btn-sec btn-sm" onclick="checkAndroidAppUpdate()">Check for updates</button>
@@ -20960,12 +20960,12 @@
         const rel = await res.json();
         const latestTag = String(rel.tag_name || '').trim();
         const apkAsset = (rel.assets || []).find((a) => String(a.name || '').endsWith('.apk'));
-        if (latestTag && latestTag !== 'v0.1.4') {
+        if (latestTag && latestTag !== 'v0.1.5') {
           latestAndroidApkUrl = (apkAsset && apkAsset.browser_download_url) || rel.html_url;
-          if (detail) detail.textContent = `New Android version available: ${latestTag} (installed: v0.1.4)`;
+          if (detail) detail.textContent = `New Android version available: ${latestTag} (installed: v0.1.5)`;
           if (dlBtn) dlBtn.style.display = 'inline-flex';
         } else {
-          if (detail) detail.textContent = 'You are running the latest MyServer Android version (v0.1.4).';
+          if (detail) detail.textContent = 'You are running the latest MyServer Android version (v0.1.5).';
           if (dlBtn) dlBtn.style.display = 'none';
         }
       } catch (e) {
