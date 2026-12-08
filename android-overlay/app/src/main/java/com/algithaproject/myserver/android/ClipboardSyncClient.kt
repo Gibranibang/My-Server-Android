@@ -59,6 +59,9 @@ object ClipboardSyncClient {
     @Volatile
     private var protectedAppActiveFlag: Boolean = false
 
+    @Volatile
+    private var inFlightTextHash: String = ""
+
     private val executor = Executors.newSingleThreadExecutor()
 
     fun getDeviceId(context: Context): String {
@@ -498,10 +501,11 @@ object ClipboardSyncClient {
 
         val bounded = text.take(100000)
         val textHash = sha256Text(bounded)
-        prefs.edit()
-            .putString(KEY_LAST_SENT_TEXT, text)
-            .putString(KEY_LAST_SENT_TEXT_HASH, textHash)
-            .apply()
+        if (!force && textHash.isNotEmpty() && textHash == inFlightTextHash) {
+            onDone?.invoke(false)
+            return
+        }
+        inFlightTextHash = textHash
         val devId = getDeviceId(context)
         val devName = getDeviceName()
 
@@ -525,8 +529,15 @@ object ClipboardSyncClient {
                 }.toString().toByteArray(Charsets.UTF_8)
                 conn.outputStream.use { it.write(body) }
                 ok = conn.responseCode in 200..299
+                if (ok) {
+                    prefs.edit()
+                        .putString(KEY_LAST_SENT_TEXT, text)
+                        .putString(KEY_LAST_SENT_TEXT_HASH, textHash)
+                        .apply()
+                }
             } catch (_: Exception) {
             } finally {
+                if (inFlightTextHash == textHash) inFlightTextHash = ""
                 conn?.disconnect()
             }
             onDone?.invoke(ok)
@@ -618,7 +629,6 @@ object ClipboardSyncClient {
                         return@execute
                     }
                 }
-                prefs.edit().putString(KEY_LAST_SENT_IMAGE_HASH, digest).apply()
 
                 val ext = when {
                     resolvedMime.contains("jpeg", true) || resolvedMime.contains("jpg", true) -> "jpg"
@@ -682,6 +692,9 @@ object ClipboardSyncClient {
                     }
                 }
                 ok = conn.responseCode in 200..299
+                if (ok) {
+                    prefs.edit().putString(KEY_LAST_SENT_IMAGE_HASH, digest).apply()
+                }
             } catch (_: Exception) {
             } finally {
                 conn?.disconnect()

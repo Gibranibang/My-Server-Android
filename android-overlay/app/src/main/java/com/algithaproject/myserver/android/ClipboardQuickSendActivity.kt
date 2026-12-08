@@ -9,23 +9,25 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.view.Gravity
+import android.view.WindowManager
 import android.widget.Toast
 
 /**
- * Isolated translucent helper Activity (taskAffinity="", launchMode="singleInstance").
- * Never pulls MainActivity to the foreground. Handles:
- * 1. Android Share Sheet (ACTION_SEND with text or image content) -> uploads and shows Toast only.
- * 2. Quick Settings Tile / Notification / Accessibility copy trigger -> reads primaryClip
- *    (image URI or text), uploads via streaming I/O, shows Toast only, and exits silently.
+ * Isolated 1x1 translucent helper Activity (taskAffinity="", launchMode="singleInstance").
+ * Uses FLAG_NOT_TOUCH_MODAL and dimAmount = 0f so it never blocks touch input or dims
+ * the screen while briefly acquiring focus to read Android 10+ primaryClip.
  */
 class ClipboardQuickSendActivity : Activity() {
 
     private var dispatched = false
     private var silent = false
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val safetyTimeoutRunnable = Runnable { finishSilently() }
 
     private fun showAppToast(msg: String) {
         val appCtx = applicationContext
-        Handler(Looper.getMainLooper()).post {
+        mainHandler.post {
             try {
                 Toast.makeText(appCtx, msg, Toast.LENGTH_SHORT).show()
             } catch (_: Exception) {
@@ -34,6 +36,7 @@ class ClipboardQuickSendActivity : Activity() {
     }
 
     private fun finishSilently() {
+        mainHandler.removeCallbacks(safetyTimeoutRunnable)
         try {
             finishAndRemoveTask()
         } catch (_: Exception) {
@@ -43,18 +46,48 @@ class ClipboardQuickSendActivity : Activity() {
         overridePendingTransition(0, 0)
     }
 
+    private fun configureNonIntrusiveWindow() {
+        try {
+            window?.apply {
+                setLayout(1, 1)
+                setGravity(Gravity.TOP or Gravity.START)
+                setDimAmount(0f)
+                addFlags(
+                    WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+                        WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH or
+                        WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
+                )
+            }
+        } catch (_: Exception) {
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        silent = intent?.getBooleanExtra("silent", false) ?: false
+        configureNonIntrusiveWindow()
         @Suppress("DEPRECATION")
         overridePendingTransition(0, 0)
 
-        val inIntent = intent
+        processIncomingIntent(intent)
+    }
+
+    override fun onNewIntent(newIntent: Intent?) {
+        super.onNewIntent(newIntent)
+        setIntent(newIntent)
+        dispatched = false
+        processIncomingIntent(newIntent)
+    }
+
+    private fun processIncomingIntent(inIntent: Intent?) {
+        silent = inIntent?.getBooleanExtra("silent", false) ?: false
         if (inIntent != null && inIntent.action == Intent.ACTION_SEND) {
             dispatched = true
             handleShareSendIntent(inIntent)
             finishSilently()
+            return
         }
+        mainHandler.removeCallbacks(safetyTimeoutRunnable)
+        mainHandler.postDelayed(safetyTimeoutRunnable, 1200L)
     }
 
     private fun handleShareSendIntent(inIntent: Intent) {
@@ -94,6 +127,20 @@ class ClipboardQuickSendActivity : Activity() {
         super.onWindowFocusChanged(hasFocus)
         if (!hasFocus || dispatched) return
         dispatched = true
+        mainHandler.removeCallbacks(safetyTimeoutRunnable)
+        val settleDelay = if (silent) 80L else 0L
+        if (settleDelay > 0L) {
+            mainHandler.postDelayed({
+                readAndPushClipboard()
+                finishSilently()
+            }, settleDelay)
+        } else {
+            readAndPushClipboard()
+            finishSilently()
+        }
+    }
+
+    private fun readAndPushClipboard() {
         val appCtx = applicationContext
         try {
             val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
@@ -128,8 +175,11 @@ class ClipboardQuickSendActivity : Activity() {
                 }
             }
         } catch (_: Exception) {
-        } finally {
-            finishSilently()
         }
+    }
+
+    override fun onDestroy() {
+        mainHandler.removeCallbacksAndMessages(null)
+        super.onDestroy()
     }
 }
