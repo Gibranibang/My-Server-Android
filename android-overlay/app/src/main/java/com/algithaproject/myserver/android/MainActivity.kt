@@ -358,6 +358,41 @@ class MainActivity : TauriActivity() {
         }
 
         @JavascriptInterface
+        fun hasOverlayPermission(): Boolean {
+            return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                android.provider.Settings.canDrawOverlays(activity)
+            } else {
+                true
+            }
+        }
+
+        @JavascriptInterface
+        fun openOverlayPermissionSettings() {
+            activity.runOnUiThread {
+                try {
+                    val intent = Intent(
+                        android.provider.Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                        Uri.parse("package:${activity.packageName}")
+                    ).apply {
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                    activity.startActivity(intent)
+                } catch (_: Exception) {
+                    try {
+                        val fallback = Intent(
+                            android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                            Uri.parse("package:${activity.packageName}")
+                        ).apply {
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                        activity.startActivity(fallback)
+                    } catch (_: Exception) {
+                    }
+                }
+            }
+        }
+
+        @JavascriptInterface
         fun openExternalUrl(url: String) {
             activity.runOnUiThread {
                 try {
@@ -390,6 +425,7 @@ class MainActivity : TauriActivity() {
                     put("protected_app_active", ClipboardSyncClient.isProtectedAppActive())
                     put("media_permission", activity.hasMediaPermission())
                     put("notification_permission", activity.hasNotificationPermission())
+                    put("overlay_permission", hasOverlayPermission())
                     put("device_name", ClipboardSyncClient.getDeviceName())
                     put("protected_apps_count", ClipboardSyncClient.getProtectedPackages(activity).size)
                     put("process_text_enabled", ClipboardSyncClient.isProcessTextEnabled(activity))

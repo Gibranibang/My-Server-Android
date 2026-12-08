@@ -50,6 +50,7 @@ required_perms = [
     ("android.permission.FOREGROUND_SERVICE", None),
     ("android.permission.FOREGROUND_SERVICE_DATA_SYNC", None),
     ("android.permission.POST_NOTIFICATIONS", None),
+    ("android.permission.SYSTEM_ALERT_WINDOW", None),
     ("android.permission.WAKE_LOCK", None),
     ("android.permission.VIBRATE", None),
     ("android.permission.READ_MEDIA_IMAGES", None),

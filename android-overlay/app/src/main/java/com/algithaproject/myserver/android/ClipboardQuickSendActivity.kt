@@ -9,16 +9,23 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
-import android.view.Gravity
+import android.view.View
+import android.view.ViewGroup
 import android.view.WindowManager
 import android.widget.Toast
 
 /**
- * Isolated 1x1 translucent helper Activity (taskAffinity="", launchMode="singleInstance").
- * Uses FLAG_NOT_TOUCH_MODAL and dimAmount = 0f so it never blocks touch input or dims
- * the screen while briefly acquiring focus to read Android 10+ primaryClip.
+ * Isolated transparent helper Activity (taskAffinity="", launchMode="singleInstance").
+ * Matches Sefirah's ClipboardChangeActivity pattern: full MATCH_PARENT alpha=0f View
+ * with dimAmount=0f, FLAG_NOT_TOUCH_MODAL, and FLAG_LAYOUT_NO_LIMITS so Android 10-15
+ * reliably grants window focus to read primaryClip without dimming or blocking touches.
  */
 class ClipboardQuickSendActivity : Activity() {
+
+    companion object {
+        @Volatile
+        var isRunning: Boolean = false
+    }
 
     private var dispatched = false
     private var silent = false
@@ -48,15 +55,20 @@ class ClipboardQuickSendActivity : Activity() {
 
     private fun configureNonIntrusiveWindow() {
         try {
-            window?.apply {
-                setLayout(1, 1)
-                setGravity(Gravity.TOP or Gravity.START)
-                setDimAmount(0f)
-                addFlags(
-                    WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
-                        WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH or
-                        WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
-                )
+            setContentView(
+                View(this).apply {
+                    layoutParams = ViewGroup.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.MATCH_PARENT
+                    )
+                    alpha = 0f
+                }
+            )
+            window?.attributes = window?.attributes?.apply {
+                dimAmount = 0f
+                flags = flags or
+                    WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
+                    WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
             }
         } catch (_: Exception) {
         }
@@ -64,6 +76,7 @@ class ClipboardQuickSendActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        isRunning = true
         configureNonIntrusiveWindow()
         @Suppress("DEPRECATION")
         overridePendingTransition(0, 0)
@@ -179,6 +192,7 @@ class ClipboardQuickSendActivity : Activity() {
     }
 
     override fun onDestroy() {
+        isRunning = false
         mainHandler.removeCallbacksAndMessages(null)
         super.onDestroy()
     }

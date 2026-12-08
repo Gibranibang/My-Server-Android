@@ -74,6 +74,7 @@ class ClipboardAccessibilityService : AccessibilityService() {
     private var lastSelectionActiveMs: Long = 0L
     private var lastSelectionPkg: String = ""
     private var selectionChangedCount: Int = 0
+    private var runForNextEventAlso: Boolean = false
     private val mainHandler = Handler(Looper.getMainLooper())
 
     override fun onServiceConnected() {
@@ -149,8 +150,9 @@ class ClipboardAccessibilityService : AccessibilityService() {
         if (event.eventType == AccessibilityEvent.TYPE_VIEW_TEXT_SELECTION_CHANGED) {
             if (pkg == "com.android.systemui") return
             if (handleTextSelectionChanged(event, pkg, now)) {
+                runForNextEventAlso = true
                 if (!tryDirectClipboardPush()) {
-                    scheduleQuickClipboardRead(220L)
+                    scheduleQuickClipboardRead(180L)
                 }
             }
             return
@@ -166,17 +168,26 @@ class ClipboardAccessibilityService : AccessibilityService() {
         }
 
         val copyTrigger = isCopyEvent(event)
-        if (!copyTrigger) {
-            if (isSystemUi || now - lastCheckMs < 400L) return
+        if (copyTrigger) {
             lastCheckMs = now
-            tryDirectClipboardPush()
+            runForNextEventAlso = true
+            if (!tryDirectClipboardPush()) {
+                scheduleQuickClipboardRead(150L)
+            }
             return
         }
 
-        lastCheckMs = now
-        if (!tryDirectClipboardPush()) {
-            scheduleQuickClipboardRead(200L)
+        if (runForNextEventAlso) {
+            runForNextEventAlso = false
+            if (!tryDirectClipboardPush()) {
+                scheduleQuickClipboardRead(120L)
+            }
+            return
         }
+
+        if (isSystemUi || now - lastCheckMs < 400L) return
+        lastCheckMs = now
+        tryDirectClipboardPush()
     }
 
     private fun handleTextSelectionChanged(event: AccessibilityEvent, pkg: String, now: Long): Boolean {
@@ -216,10 +227,13 @@ class ClipboardAccessibilityService : AccessibilityService() {
 
     private fun scheduleQuickClipboardRead(delayMs: Long) {
         val now = System.currentTimeMillis()
-        if (now - lastQuickLaunchMs < 1200L) return
+        if (ClipboardQuickSendActivity.isRunning || now - lastQuickLaunchMs < 150L) return
         lastQuickLaunchMs = now
         mainHandler.postDelayed({
-            if (ClipboardSyncClient.isSyncPaused(this) || ClipboardSyncClient.isProtectedAppActive()) {
+            if (ClipboardQuickSendActivity.isRunning ||
+                ClipboardSyncClient.isSyncPaused(this) ||
+                ClipboardSyncClient.isProtectedAppActive()
+            ) {
                 return@postDelayed
             }
             try {
