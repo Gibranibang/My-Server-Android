@@ -1,0 +1,283 @@
+package com.algithaproject.myserver.android
+
+import android.Manifest
+import android.content.ClipData
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
+import android.os.IBinder
+import android.provider.Settings
+import androidx.core.content.ContextCompat
+import rikka.shizuku.Shizuku
+import rikka.shizuku.ShizukuBinderWrapper
+import rikka.shizuku.ShizukuRemoteProcess
+import rikka.shizuku.SystemServiceHelper
+import java.io.BufferedReader
+import java.io.InputStreamReader
+import java.util.concurrent.TimeUnit
+
+/**
+ * Privileged bridge supporting Root (su) and Shizuku (13.1.5) for:
+ * 1. Granting WRITE_SECURE_SETTINGS, SYSTEM_ALERT_WINDOW, and READ_CLIPBOARD in 1 tap.
+ * 2. Toggling ClipboardAccessibilityService ON/OFF directly without opening Android Settings.
+ * 3. Reading system clipboard directly via ShizukuBinderWrapper without Accessibility Service.
+ */
+object PrivilegedBridge {
+    private const val PREFS_NAME = "myserver_clip_sync"
+    private const val KEY_PRIV_MODE = "privileged_mode"
+    private const val REQ_SHIZUKU = 4142
+
+    const val MODE_STANDARD = "standard"
+    const val MODE_SHIZUKU = "shizuku"
+    const val MODE_ROOT = "root"
+
+    fun getPrivilegedMode(context: Context): String {
+        val raw = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getString(KEY_PRIV_MODE, MODE_STANDARD) ?: MODE_STANDARD
+        return when (raw) {
+            MODE_SHIZUKU, MODE_ROOT -> raw
+            else -> MODE_STANDARD
+        }
+    }
+
+    fun setPrivilegedMode(context: Context, mode: String) {
+        val clean = when (mode.trim().lowercase()) {
+            MODE_SHIZUKU -> MODE_SHIZUKU
+            MODE_ROOT -> MODE_ROOT
+            else -> MODE_STANDARD
+        }
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
+            .putString(KEY_PRIV_MODE, clean)
+            .apply()
+    }
+
+    fun hasWriteSecureSettings(context: Context): Boolean {
+        return try {
+            ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.WRITE_SECURE_SETTINGS
+            ) == PackageManager.PERMISSION_GRANTED
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    fun isShizukuRunning(): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) return false
+        return try {
+            Shizuku.pingBinder()
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    fun isShizukuAuthorized(): Boolean {
+        return try {
+            isShizukuRunning() && Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    fun requestShizukuPermission(onResult: (Boolean) -> Unit) {
+        if (!isShizukuRunning()) {
+            onResult(false)
+            return
+        }
+        try {
+            if (Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED) {
+                onResult(true)
+                return
+            }
+            val listener = object : Shizuku.OnRequestPermissionResultListener {
+                override fun onRequestPermissionResult(requestCode: Int, grantResult: Int) {
+                    if (requestCode != REQ_SHIZUKU) return
+                    try { Shizuku.removeRequestPermissionResultListener(this) } catch (_: Throwable) {}
+                    onResult(grantResult == PackageManager.PERMISSION_GRANTED)
+                }
+            }
+            Shizuku.addRequestPermissionResultListener(listener)
+            Shizuku.requestPermission(REQ_SHIZUKU)
+        } catch (_: Throwable) {
+            onResult(false)
+        }
+    }
+
+    fun isRootAvailable(): Boolean {
+        var proc: Process? = null
+        return try {
+            proc = Runtime.getRuntime().exec(arrayOf("su", "-c", "id"))
+            val finished = proc.waitFor(2500L, TimeUnit.MILLISECONDS)
+            if (!finished) {
+                proc.destroyForcibly()
+                false
+            } else {
+                val out = BufferedReader(InputStreamReader(proc.inputStream)).use { it.readText() }
+                proc.exitValue() == 0 && out.contains("uid=0")
+            }
+        } catch (_: Throwable) {
+            false
+        } finally {
+            try { proc?.destroy() } catch (_: Throwable) {}
+        }
+    }
+
+    fun runShellCommand(mode: String, cmd: String): Boolean {
+        return when (mode) {
+            MODE_ROOT -> runRootCommand(cmd)
+            MODE_SHIZUKU -> runShizukuCommand(cmd)
+            else -> false
+        }
+    }
+
+    private fun runRootCommand(cmd: String): Boolean {
+        var proc: Process? = null
+        return try {
+            proc = Runtime.getRuntime().exec(arrayOf("su", "-c", cmd))
+            val ok = proc.waitFor(5000L, TimeUnit.MILLISECONDS)
+            if (!ok) {
+                proc.destroyForcibly()
+                false
+            } else {
+                proc.exitValue() == 0
+            }
+        } catch (t: Throwable) {
+            ClipboardSyncClient.logDebug("PRIV", "su_err:${t.javaClass.simpleName}")
+            false
+        } finally {
+            try { proc?.destroy() } catch (_: Throwable) {}
+        }
+    }
+
+    private fun runShizukuCommand(cmd: String): Boolean {
+        if (!isShizukuAuthorized()) return false
+        var proc: ShizukuRemoteProcess? = null
+        return try {
+            val method = Shizuku::class.java.getDeclaredMethod(
+                "newProcess",
+                Array<String>::class.java,
+                Array<String>::class.java,
+                String::class.java
+            )
+            method.isAccessible = true
+            proc = method.invoke(null, arrayOf("sh", "-c", cmd), null, null) as? ShizukuRemoteProcess
+            if (proc == null) return false
+            val exitCode = proc.waitFor()
+            exitCode == 0
+        } catch (t: Throwable) {
+            ClipboardSyncClient.logDebug("PRIV", "shizuku_cmd_err:${t.javaClass.simpleName}")
+            false
+        } finally {
+            try { proc?.destroy() } catch (_: Throwable) {}
+        }
+    }
+
+    fun grantPrivilegedPermissions(context: Context): Boolean {
+        val pkg = context.packageName
+        val prefMode = getPrivilegedMode(context)
+        val execMode = when {
+            prefMode == MODE_ROOT -> MODE_ROOT
+            prefMode == MODE_SHIZUKU && isShizukuAuthorized() -> MODE_SHIZUKU
+            isShizukuAuthorized() -> MODE_SHIZUKU
+            isRootAvailable() -> MODE_ROOT
+            else -> return false
+        }
+        val cmds = listOf(
+            "pm grant $pkg android.permission.WRITE_SECURE_SETTINGS",
+            "appops set $pkg SYSTEM_ALERT_WINDOW allow",
+            "appops set $pkg READ_CLIPBOARD allow"
+        )
+        for (c in cmds) {
+            runShellCommand(execMode, c)
+        }
+        val granted = hasWriteSecureSettings(context)
+        ClipboardSyncClient.logDebug("PRIV", "grant mode=$execMode secure=$granted")
+        return granted
+    }
+
+    fun setAccessibilityEnabledDirect(context: Context, enabled: Boolean): Boolean {
+        if (!hasWriteSecureSettings(context)) return false
+        val appCtx = context.applicationContext
+        val serviceId = "${appCtx.packageName}/${ClipboardAccessibilityService::class.java.name}"
+        return try {
+            val existing = Settings.Secure.getString(
+                appCtx.contentResolver,
+                Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
+            ) ?: ""
+            val list = existing.split(':')
+                .map { it.trim() }
+                .filter { it.isNotEmpty() && !it.equals(serviceId, ignoreCase = true) }
+                .toMutableList()
+            if (enabled) {
+                list.add(serviceId)
+            }
+            val joined = list.joinToString(":")
+            Settings.Secure.putString(
+                appCtx.contentResolver,
+                Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES,
+                joined
+            )
+            Settings.Secure.putInt(
+                appCtx.contentResolver,
+                Settings.Secure.ACCESSIBILITY_ENABLED,
+                if (joined.isNotEmpty()) 1 else 0
+            )
+            ClipboardSyncClient.setProtectedAppActive(false)
+            ClipboardSyncClient.setSyncPaused(appCtx, !enabled)
+            if (enabled) {
+                ClipboardSyncClient.cancelAccessPausedNotification(appCtx)
+            } else {
+                ClipboardSyncClient.showAccessPausedNotification(appCtx)
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                ClipboardAccessTileService.requestTileRefresh(appCtx)
+            }
+            if (ClipboardSyncService.isRunning) {
+                try {
+                    appCtx.startService(
+                        Intent(appCtx, ClipboardSyncService::class.java).apply {
+                            action = ClipboardSyncService.ACTION_REFRESH_NOTIFICATION
+                        }
+                    )
+                } catch (_: Throwable) {
+                }
+            }
+            ClipboardSyncClient.logDebug("PRIV", "direct_a11y enabled=$enabled")
+            true
+        } catch (t: Throwable) {
+            ClipboardSyncClient.logDebug("PRIV", "direct_a11y_err:${t.javaClass.simpleName}")
+            false
+        }
+    }
+
+    fun readClipboardViaShizuku(context: Context): ClipData? {
+        if (!isShizukuAuthorized()) return null
+        return try {
+            val rawBinder: IBinder = SystemServiceHelper.getSystemService("clipboard") ?: return null
+            val wrapped = ShizukuBinderWrapper(rawBinder)
+            val stubClass = Class.forName("android.content.IClipboard\$Stub")
+            val asInterface = stubClass.getMethod("asInterface", IBinder::class.java)
+            val iClipboard = asInterface.invoke(null, wrapped) ?: return null
+            val methods = iClipboard.javaClass.methods.filter { it.name == "getPrimaryClip" }
+            for (m in methods) {
+                val params = m.parameterTypes
+                val res = try {
+                    when (params.size) {
+                        1 -> m.invoke(iClipboard, "com.android.shell")
+                        2 -> m.invoke(iClipboard, "com.android.shell", 0)
+                        3 -> m.invoke(iClipboard, "com.android.shell", null, 0)
+                        4 -> m.invoke(iClipboard, "com.android.shell", null, 0, 0)
+                        else -> null
+                    }
+                } catch (_: Throwable) {
+                    null
+                }
+                if (res is ClipData) return res
+            }
+            null
+        } catch (_: Throwable) {
+            null
+        }
+    }
+}

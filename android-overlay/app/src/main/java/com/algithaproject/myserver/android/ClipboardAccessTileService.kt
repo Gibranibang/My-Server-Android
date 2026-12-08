@@ -65,6 +65,16 @@ class ClipboardAccessTileService : TileService() {
                 }
             }
         } else {
+            if (PrivilegedBridge.setAccessibilityEnabledDirect(this, true)) {
+                refreshTileState()
+                Handler(Looper.getMainLooper()).post {
+                    try {
+                        Toast.makeText(applicationContext, "Clipboard access enabled", Toast.LENGTH_SHORT).show()
+                    } catch (_: Exception) {
+                    }
+                }
+                return
+            }
             val intent = Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }

@@ -6600,6 +6600,23 @@
                   <input type="checkbox" class="settings-switch" id="chkSettingsAutoDisableA11y" onchange="setAutoDisableA11yPref(this.checked)">
                 </label>
 
+                <div class="settings-autodel-card" id="settingsPrivilegedCard">
+                  <div class="settings-toggle-copy">
+                    <div class="t-body-strong">Privileged mode</div>
+                    <div class="t-meta">Use Shizuku or Root for 1-tap Access toggle and background clipboard read without Accessibility.</div>
+                  </div>
+                  <select class="form-input" id="selSettingsPrivMode" onchange="setPrivilegedModePref(this.value)">
+                    <option value="standard">Standard (Accessibility)</option>
+                    <option value="shizuku">Shizuku (No root)</option>
+                    <option value="root">Root (su)</option>
+                  </select>
+                  <div class="clip-status-strip" id="settingsPrivStatusStrip"></div>
+                  <div class="settings-actions-row">
+                    <button type="button" class="btn btn-sec btn-sm" onclick="requestShizukuNow()">Request Shizuku</button>
+                    <button type="button" class="btn btn-primary btn-sm" onclick="grantPrivilegedNow()">Grant 1-tap access</button>
+                  </div>
+                </div>
+
                 <div class="clip-subhead">Storage cleanup</div>
                 <div class="settings-autodel-card">
                   <div class="settings-toggle-copy">
@@ -6640,9 +6657,9 @@
               <div class="panel-card-header">
                 <div>
                   <h2 class="t-heading" id="lblSettingsUpdateTitle">App Updates</h2>
-                  <p class="t-meta" id="androidAppUpdateDetail">Installed: v0.1.3</p>
+                  <p class="t-meta" id="androidAppUpdateDetail">Installed: v0.1.4</p>
                 </div>
-                <span class="chip mono" id="androidAppVersionChip">v0.1.3</span>
+                <span class="chip mono" id="androidAppVersionChip">v0.1.4</span>
               </div>
               <div class="settings-actions-row">
                 <button type="button" class="btn btn-sec btn-sm" onclick="checkAndroidAppUpdate()">Check for updates</button>
@@ -20943,12 +20960,12 @@
         const rel = await res.json();
         const latestTag = String(rel.tag_name || '').trim();
         const apkAsset = (rel.assets || []).find((a) => String(a.name || '').endsWith('.apk'));
-        if (latestTag && latestTag !== 'v0.1.3') {
+        if (latestTag && latestTag !== 'v0.1.4') {
           latestAndroidApkUrl = (apkAsset && apkAsset.browser_download_url) || rel.html_url;
-          if (detail) detail.textContent = `New Android version available: ${latestTag} (installed: v0.1.3)`;
+          if (detail) detail.textContent = `New Android version available: ${latestTag} (installed: v0.1.4)`;
           if (dlBtn) dlBtn.style.display = 'inline-flex';
         } else {
-          if (detail) detail.textContent = 'You are running the latest MyServer Android version (v0.1.3).';
+          if (detail) detail.textContent = 'You are running the latest MyServer Android version (v0.1.4).';
           if (dlBtn) dlBtn.style.display = 'none';
         }
       } catch (e) {
@@ -21002,10 +21019,10 @@
           ? 'Accessibility is active. Pause before opening banking or payment apps.'
           : 'Enable MyServer Auto Clipboard in Android Accessibility to send copied text from other apps.';
       const a11yBtns = isPaused
-        ? '<button type="button" class="btn btn-primary btn-sm" onclick="window.MyServerNativeAndroid?.openAccessibilitySettings?.()">Re-enable</button><button type="button" class="btn btn-sec btn-sm" onclick="resumeClipboardSyncNow()">Resume sync</button>'
+        ? '<button type="button" class="btn btn-primary btn-sm" onclick="reEnableClipboardAccessNow()">Re-enable</button><button type="button" class="btn btn-sec btn-sm" onclick="resumeClipboardSyncNow()">Resume sync</button>'
         : a11yEnabled
           ? '<button type="button" class="btn btn-sec btn-sm" onclick="pauseClipboardAccessNow()">Pause access</button>'
-          : '<button type="button" class="btn btn-sec btn-sm" onclick="window.MyServerNativeAndroid?.openAccessibilitySettings?.()">Open settings</button>';
+          : '<button type="button" class="btn btn-sec btn-sm" onclick="reEnableClipboardAccessNow()">Open settings</button>';
 
       ['settingsA11yTitle', 'modalA11yTitle'].forEach((id) => { const el = document.getElementById(id); if (el) el.textContent = a11yTitle; });
       ['settingsA11yDesc', 'clipA11yStatus'].forEach((id) => { const el = document.getElementById(id); if (el) el.textContent = a11yDesc; });
@@ -21031,6 +21048,55 @@
         const el = document.getElementById(id);
         if (el) el.checked = autoDisable;
       });
+
+      const privSel = document.getElementById('selSettingsPrivMode');
+      if (privSel && diag && diag.privileged_mode) {
+        privSel.value = diag.privileged_mode;
+      }
+      const privStrip = document.getElementById('settingsPrivStatusStrip');
+      if (privStrip) {
+        privStrip.innerHTML = diag
+          ? [
+              `<span class="clip-status-chip ${diag.write_secure_settings ? 'is-ok' : ''}"><span class="clip-status-dot" aria-hidden="true"></span>1-tap toggle: ${diag.write_secure_settings ? 'Ready' : 'Not granted'}</span>`,
+              `<span class="clip-status-chip ${diag.shizuku_authorized ? 'is-ok' : (diag.shizuku_running ? 'is-warn' : '')}"><span class="clip-status-dot" aria-hidden="true"></span>Shizuku: ${diag.shizuku_authorized ? 'Authorized' : (diag.shizuku_running ? 'Running' : 'Not running')}</span>`,
+            ].join('')
+          : '<span class="clip-status-chip">Android only</span>';
+      }
+    }
+
+    function reEnableClipboardAccessNow() {
+      const bridge = window.MyServerNativeAndroid;
+      if (bridge && typeof bridge.reEnableAccessibilityNow === 'function') {
+        bridge.reEnableAccessibilityNow();
+        setTimeout(refreshClipboardDiagnosticsUi, 350);
+      } else if (bridge && typeof bridge.openAccessibilitySettings === 'function') {
+        bridge.openAccessibilitySettings();
+      }
+    }
+
+    function setPrivilegedModePref(mode) {
+      const bridge = window.MyServerNativeAndroid;
+      if (bridge && typeof bridge.setPrivilegedMode === 'function') {
+        bridge.setPrivilegedMode(String(mode || 'standard'));
+      }
+      if (typeof showToast === 'function') showToast(`Privileged mode set to ${mode}`, 'info');
+      setTimeout(refreshClipboardDiagnosticsUi, 200);
+    }
+
+    function requestShizukuNow() {
+      const bridge = window.MyServerNativeAndroid;
+      if (bridge && typeof bridge.requestShizukuPermission === 'function') {
+        bridge.requestShizukuPermission();
+        setTimeout(refreshClipboardDiagnosticsUi, 1200);
+      }
+    }
+
+    function grantPrivilegedNow() {
+      const bridge = window.MyServerNativeAndroid;
+      if (bridge && typeof bridge.grantPrivilegedPermissions === 'function') {
+        bridge.grantPrivilegedPermissions();
+        setTimeout(refreshClipboardDiagnosticsUi, 1500);
+      }
     }
 
     function pauseClipboardAccessNow() {

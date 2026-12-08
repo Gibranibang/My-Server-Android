@@ -426,6 +426,10 @@ class MainActivity : TauriActivity() {
                     put("media_permission", activity.hasMediaPermission())
                     put("notification_permission", activity.hasNotificationPermission())
                     put("overlay_permission", hasOverlayPermission())
+                    put("privileged_mode", PrivilegedBridge.getPrivilegedMode(activity))
+                    put("write_secure_settings", PrivilegedBridge.hasWriteSecureSettings(activity))
+                    put("shizuku_running", PrivilegedBridge.isShizukuRunning())
+                    put("shizuku_authorized", PrivilegedBridge.isShizukuAuthorized())
                     put("device_name", ClipboardSyncClient.getDeviceName())
                     put("protected_apps_count", ClipboardSyncClient.getProtectedPackages(activity).size)
                     put("process_text_enabled", ClipboardSyncClient.isProcessTextEnabled(activity))
@@ -552,6 +556,68 @@ class MainActivity : TauriActivity() {
         @JavascriptInterface
         fun clearClipboardDebugLog() {
             ClipboardSyncClient.clearDebugLog()
+        }
+
+        @JavascriptInterface
+        fun getPrivilegedMode(): String {
+            return PrivilegedBridge.getPrivilegedMode(activity)
+        }
+
+        @JavascriptInterface
+        fun setPrivilegedMode(mode: String) {
+            PrivilegedBridge.setPrivilegedMode(activity, mode)
+        }
+
+        @JavascriptInterface
+        fun requestShizukuPermission() {
+            PrivilegedBridge.requestShizukuPermission { granted ->
+                activity.runOnUiThread {
+                    try {
+                        android.widget.Toast.makeText(
+                            activity.applicationContext,
+                            if (granted) "Shizuku permission granted" else "Shizuku is not running or permission denied",
+                            android.widget.Toast.LENGTH_SHORT
+                        ).show()
+                    } catch (_: Exception) {
+                    }
+                }
+            }
+        }
+
+        @JavascriptInterface
+        fun grantPrivilegedPermissions() {
+            Thread {
+                val ok = PrivilegedBridge.grantPrivilegedPermissions(activity)
+                activity.runOnUiThread {
+                    try {
+                        android.widget.Toast.makeText(
+                            activity.applicationContext,
+                            if (ok) "1-tap access permissions granted" else "Could not grant permissions. Check Root or Shizuku.",
+                            android.widget.Toast.LENGTH_SHORT
+                        ).show()
+                    } catch (_: Exception) {
+                    }
+                }
+            }.start()
+        }
+
+        @JavascriptInterface
+        fun reEnableAccessibilityNow(): Boolean {
+            if (PrivilegedBridge.setAccessibilityEnabledDirect(activity, true)) {
+                activity.runOnUiThread {
+                    try {
+                        android.widget.Toast.makeText(
+                            activity.applicationContext,
+                            "Clipboard access enabled",
+                            android.widget.Toast.LENGTH_SHORT
+                        ).show()
+                    } catch (_: Exception) {
+                    }
+                }
+                return true
+            }
+            openAccessibilitySettings()
+            return false
         }
     }
 }

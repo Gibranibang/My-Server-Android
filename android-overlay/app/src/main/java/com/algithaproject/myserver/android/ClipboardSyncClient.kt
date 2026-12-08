@@ -348,15 +348,26 @@ object ClipboardSyncClient {
                 }
                 nm.createNotificationChannel(ch)
             }
-            val a11yIntent = Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            val canDirectEnable = PrivilegedBridge.hasWriteSecureSettings(context)
+            val a11yPending = if (canDirectEnable) {
+                PendingIntent.getService(
+                    context,
+                    41,
+                    Intent(context, ClipboardSyncService::class.java).apply {
+                        action = ClipboardSyncService.ACTION_REENABLE_ACCESS
+                    },
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                )
+            } else {
+                PendingIntent.getActivity(
+                    context,
+                    41,
+                    Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).apply {
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    },
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                )
             }
-            val a11yPending = PendingIntent.getActivity(
-                context,
-                41,
-                a11yIntent,
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-            )
             val resumeIntent = Intent(context, ClipboardSyncService::class.java).apply {
                 action = ClipboardSyncService.ACTION_RESUME_SYNC
             }
@@ -366,9 +377,14 @@ object ClipboardSyncClient {
                 resumeIntent,
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )
+            val bodyText = if (canDirectEnable) {
+                "Tap to re-enable background copy access in 1 tap."
+            } else {
+                "Tap to re-enable background copy access in Android Settings."
+            }
             val notif = NotificationCompat.Builder(context, PAUSED_CHANNEL_ID)
                 .setContentTitle("Clipboard access paused")
-                .setContentText("Tap to re-enable background copy access in Android Settings.")
+                .setContentText(bodyText)
                 .setSmallIcon(android.R.drawable.ic_lock_idle_lock)
                 .setAutoCancel(true)
                 .setContentIntent(a11yPending)

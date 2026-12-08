@@ -23,8 +23,10 @@ import android.os.Environment
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.os.PowerManager
 import android.provider.MediaStore
 import android.provider.Settings
+import android.widget.Toast
 import androidx.core.app.NotificationCompat
 import org.json.JSONObject
 import java.io.BufferedReader
@@ -47,6 +49,7 @@ class ClipboardSyncService : Service() {
         const val ACTION_STOP = "com.algithaproject.myserver.android.CLIP_SYNC_STOP"
         const val ACTION_PAUSE_ACCESS = "com.algithaproject.myserver.android.CLIP_PAUSE_ACCESS"
         const val ACTION_RESUME_SYNC = "com.algithaproject.myserver.android.CLIP_RESUME_SYNC"
+        const val ACTION_REENABLE_ACCESS = "com.algithaproject.myserver.android.CLIP_REENABLE_ACCESS"
         const val ACTION_REFRESH_NOTIFICATION = "com.algithaproject.myserver.android.CLIP_REFRESH_NOTIF"
         private const val CHANNEL_ID = "myserver_clipboard_sync_channel"
         private const val ALERT_CHANNEL_ID = "myserver_clipboard_alerts"
@@ -73,6 +76,7 @@ class ClipboardSyncService : Service() {
     private val sseConnected = AtomicBoolean(false)
     private var sseThread: Thread? = null
     private var pollThread: Thread? = null
+    private var shizukuClipThread: Thread? = null
     @Volatile
     private var currentSseConn: HttpURLConnection? = null
     @Volatile
@@ -186,6 +190,29 @@ class ClipboardSyncService : Service() {
             return START_NOT_STICKY
         }
 
+        if (action == ACTION_REENABLE_ACCESS) {
+            val ok = PrivilegedBridge.setAccessibilityEnabledDirect(this, true)
+            if (ok) {
+                Handler(Looper.getMainLooper()).post {
+                    try {
+                        Toast.makeText(applicationContext, "Clipboard access enabled", Toast.LENGTH_SHORT).show()
+                    } catch (_: Exception) {
+                    }
+                }
+            } else {
+                try {
+                    startActivity(
+                        Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).apply {
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                    )
+                } catch (_: Exception) {
+                }
+            }
+            refreshForegroundNotification()
+            return START_NOT_STICKY
+        }
+
         if (action == ACTION_REFRESH_NOTIFICATION) {
             refreshForegroundNotification()
             return START_NOT_STICKY
@@ -241,6 +268,8 @@ class ClipboardSyncService : Service() {
         sseThread = null
         pollThread?.interrupt()
         pollThread = null
+        shizukuClipThread?.interrupt()
+        shizukuClipThread = null
         screenshotObserver?.let {
             try {
                 contentResolver.unregisterContentObserver(it)
@@ -501,6 +530,38 @@ class ClipboardSyncService : Service() {
             name = "myserver-android-clip-poll"
             start()
         }
+
+        shizukuClipThread = Thread {
+            while (running.get()) {
+                try { Thread.sleep(1500L) } catch (_: InterruptedException) { break }
+                if (!running.get()) break
+                if (PrivilegedBridge.getPrivilegedMode(this) != PrivilegedBridge.MODE_SHIZUKU) continue
+                if (!PrivilegedBridge.isShizukuAuthorized()) continue
+                if (!ClipboardSyncClient.isSendTextEnabled(this) ||
+                    ClipboardSyncClient.isSyncPaused(this) ||
+                    ClipboardSyncClient.isProtectedAppActive()
+                ) {
+                    continue
+                }
+                if (System.currentTimeMillis() - ClipboardSyncClient.getLastRemoteWriteMs(this) < 4000L) continue
+                val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
+                if (pm != null && !pm.isInteractive) continue
+                try {
+                    val clip = PrivilegedBridge.readClipboardViaShizuku(this) ?: continue
+                    if (ClipboardSyncClient.isSensitiveClip(clip)) continue
+                    if (clip.itemCount <= 0) continue
+                    val text = clip.getItemAt(0).coerceToText(this)?.toString()?.trim() ?: ""
+                    if (text.isNotEmpty() && !text.startsWith("content://")) {
+                        ClipboardSyncClient.pushTextAsync(this, text, force = false)
+                    }
+                } catch (_: Exception) {
+                }
+            }
+        }.apply {
+            isDaemon = true
+            name = "myserver-android-shizuku-clip"
+            start()
+        }
     }
 
     @Synchronized
@@ -750,12 +811,21 @@ class ClipboardSyncService : Service() {
                 Intent(this, ClipboardSyncService::class.java).apply { action = ACTION_RESUME_SYNC },
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )
-            val a11yPending = PendingIntent.getActivity(
-                this,
-                5,
-                Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) },
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-            )
+            val a11yPending = if (PrivilegedBridge.hasWriteSecureSettings(this)) {
+                PendingIntent.getService(
+                    this,
+                    5,
+                    Intent(this, ClipboardSyncService::class.java).apply { action = ACTION_REENABLE_ACCESS },
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                )
+            } else {
+                PendingIntent.getActivity(
+                    this,
+                    5,
+                    Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) },
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                )
+            }
             return NotificationCompat.Builder(this, CHANNEL_ID)
                 .setContentTitle("Clipboard Sync paused")
                 .setContentText("Sync and background copy are paused")
