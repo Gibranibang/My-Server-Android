@@ -5,7 +5,7 @@
 //! active MyServer Backend profile with DefaultBodyLimit disabled.
 
 use crate::easytier::EasyTierManager;
-use crate::servers::ServerStore;
+use crate::servers::{resolve_server_route, ServerProfile, ServerStore};
 use axum::body::Body;
 use axum::extract::{DefaultBodyLimit, State};
 use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, Request, StatusCode, Uri};
@@ -14,15 +14,25 @@ use axum::routing::get;
 use axum::{Json, Router};
 use reqwest::Client;
 use serde_json::json;
+use std::collections::HashMap;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 use tokio::net::TcpListener;
 use tokio::sync::{Mutex, RwLock};
 use tower_http::cors::{AllowHeaders, AllowMethods, AllowOrigin, CorsLayer};
+
+#[derive(Debug, Clone)]
+pub struct CachedRoute {
+    pub route_name: String,
+    pub base_url: String,
+    pub checked_at: Instant,
+}
 
 #[derive(Clone)]
 pub struct ProxyState {
     pub servers: Arc<RwLock<ServerStore>>,
     pub easytier: Arc<Mutex<EasyTierManager>>,
+    pub route_cache: Arc<RwLock<HashMap<String, CachedRoute>>>,
     pub client: Client,
     pub socks_client: Option<Client>,
     pub proxy_port: u16,
@@ -33,14 +43,107 @@ fn is_mesh_or_private_url(base_url: &str) -> bool {
     lower.contains("://10.") || lower.contains("://100.") || lower.contains("://172.")
 }
 
+async fn resolve_proxy_route(state: &ProxyState, profile: &ServerProfile) -> (String, String) {
+    let sec_url = profile.secondary_base_url.as_deref().unwrap_or("");
+    if sec_url.is_empty() {
+        return ("primary".to_string(), profile.base_url.clone());
+    }
+    if profile.route_preference == "primary"
+        || (!profile.auto_failover && profile.route_preference != "secondary")
+    {
+        return ("primary".to_string(), profile.base_url.clone());
+    }
+    if profile.route_preference == "secondary" {
+        return ("secondary".to_string(), sec_url.to_string());
+    }
+    {
+        let cache = state.route_cache.read().await;
+        if let Some(entry) = cache.get(&profile.id) {
+            if entry.checked_at.elapsed() < Duration::from_secs(30) {
+                return (entry.route_name.clone(), entry.base_url.clone());
+            }
+        }
+    }
+    let res = resolve_server_route(profile).await;
+    {
+        let mut cache = state.route_cache.write().await;
+        cache.insert(
+            profile.id.clone(),
+            CachedRoute {
+                route_name: res.active_route.clone(),
+                base_url: res.active_base_url.clone(),
+                checked_at: Instant::now(),
+            },
+        );
+    }
+    {
+        let mut store = state.servers.write().await;
+        store.update_active_route(&profile.id, &res.active_route, &res.active_base_url);
+    }
+    (res.active_route, res.active_base_url)
+}
+
+async fn build_outgoing_request(
+    state: &ProxyState,
+    reqwest_method: reqwest::Method,
+    target_url: &str,
+    base_url: &str,
+    headers: &HeaderMap,
+) -> reqwest::RequestBuilder {
+    let use_socks = {
+        let mut et = state.easytier.lock().await;
+        et.is_running() && state.socks_client.is_some() && is_mesh_or_private_url(base_url)
+    };
+    let active_client = if use_socks {
+        state.socks_client.as_ref().unwrap_or(&state.client)
+    } else {
+        &state.client
+    };
+    let mut outgoing = active_client.request(reqwest_method, target_url);
+    for (name, value) in headers.iter() {
+        let lower = name.as_str().to_ascii_lowercase();
+        if lower == "host" || lower == "connection" || lower == "transfer-encoding" {
+            continue;
+        }
+        if let Ok(v) = value.to_str() {
+            outgoing = outgoing.header(name.as_str(), v);
+        }
+    }
+    outgoing
+}
+
 async fn proxy_health(State(state): State<ProxyState>) -> impl IntoResponse {
-    let store = state.servers.read().await;
-    let active = store.get_active();
+    let active = {
+        let store = state.servers.read().await;
+        store.get_active()
+    };
+    let cached = if let Some(ref srv) = active {
+        let cache = state.route_cache.read().await;
+        cache.get(&srv.id).cloned()
+    } else {
+        None
+    };
+    let active_route = cached
+        .as_ref()
+        .map(|c| c.route_name.clone())
+        .or_else(|| active.as_ref().and_then(|s| s.active_route.clone()))
+        .unwrap_or_else(|| "primary".to_string());
+    let active_base_url = cached
+        .as_ref()
+        .map(|c| c.base_url.clone())
+        .or_else(|| active.as_ref().and_then(|s| s.active_base_url.clone()))
+        .or_else(|| active.as_ref().map(|s| s.base_url.clone()));
+
     Json(json!({
         "ok": true,
         "proxy_port": state.proxy_port,
         "active_server_id": active.as_ref().map(|s| s.id.clone()),
-        "active_base_url": active.as_ref().map(|s| s.base_url.clone()),
+        "active_route": active_route,
+        "active_base_url": active_base_url,
+        "primary_base_url": active.as_ref().map(|s| s.base_url.clone()),
+        "secondary_base_url": active.as_ref().and_then(|s| s.secondary_base_url.clone()),
+        "auto_failover": active.as_ref().map(|s| s.auto_failover).unwrap_or(true),
+        "route_preference": active.as_ref().map(|s| s.route_preference.clone()).unwrap_or_else(|| "auto".to_string()),
     }))
 }
 
@@ -51,10 +154,10 @@ async fn forward_to_active_server(
     headers: HeaderMap,
     req: Request<Body>,
 ) -> Response {
-    let base_url = {
+    let active_profile = {
         let store = state.servers.read().await;
         match store.get_active() {
-            Some(s) => s.base_url,
+            Some(s) => s,
             None => {
                 return (
                     StatusCode::SERVICE_UNAVAILABLE,
@@ -66,6 +169,8 @@ async fn forward_to_active_server(
             }
         }
     };
+
+    let (chosen_route, base_url) = resolve_proxy_route(&state, &active_profile).await;
 
     let path_and_query = uri
         .path_and_query()
@@ -80,43 +185,90 @@ async fn forward_to_active_server(
         }
     };
 
-    let use_socks = {
-        let mut et = state.easytier.lock().await;
-        et.is_running() && state.socks_client.is_some() && is_mesh_or_private_url(&base_url)
-    };
-    let active_client = if use_socks {
-        state.socks_client.as_ref().unwrap_or(&state.client)
-    } else {
-        &state.client
-    };
+    let is_idempotent = method == Method::GET || method == Method::HEAD;
+    let mut outgoing =
+        build_outgoing_request(&state, reqwest_method.clone(), &target_url, &base_url, &headers)
+            .await;
 
-    let mut outgoing = active_client.request(reqwest_method, &target_url);
-
-    for (name, value) in headers.iter() {
-        let lower = name.as_str().to_ascii_lowercase();
-        if lower == "host" || lower == "connection" || lower == "transfer-encoding" {
-            continue;
-        }
-        if let Ok(v) = value.to_str() {
-            outgoing = outgoing.header(name.as_str(), v);
-        }
-    }
-
-    if method != Method::GET && method != Method::HEAD {
+    if !is_idempotent {
         let req_stream = req.into_body().into_data_stream();
         outgoing = outgoing.body(reqwest::Body::wrap_stream(req_stream));
     }
 
     let upstream = match outgoing.send().await {
         Ok(r) => r,
-        Err(e) => {
-            return (
-                StatusCode::BAD_GATEWAY,
-                Json(json!({
-                    "detail": format!("Could not reach MyServer backend ({}): {}", base_url, e)
-                })),
-            )
-                .into_response();
+        Err(primary_err) => {
+            let alt_route_opt: Option<(&str, String)> =
+                if active_profile.auto_failover && active_profile.route_preference == "auto" {
+                    if let Some(ref sec) = active_profile.secondary_base_url {
+                        if chosen_route == "primary" {
+                            Some(("secondary", sec.clone()))
+                        } else {
+                            Some(("primary", active_profile.base_url.clone()))
+                        }
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                };
+
+            if let Some((alt_name, alt_base)) = alt_route_opt {
+                {
+                    let mut cache = state.route_cache.write().await;
+                    cache.insert(
+                        active_profile.id.clone(),
+                        CachedRoute {
+                            route_name: alt_name.to_string(),
+                            base_url: alt_base.clone(),
+                            checked_at: Instant::now(),
+                        },
+                    );
+                }
+                {
+                    let mut store = state.servers.write().await;
+                    store.update_active_route(&active_profile.id, alt_name, &alt_base);
+                }
+                if is_idempotent {
+                    let alt_url = format!("{}{}", alt_base.trim_end_matches('/'), path_and_query);
+                    let retry_req = build_outgoing_request(
+                        &state,
+                        reqwest_method,
+                        &alt_url,
+                        &alt_base,
+                        &headers,
+                    )
+                    .await;
+                    match retry_req.send().await {
+                        Ok(r) => r,
+                        Err(e2) => {
+                            return (
+                                StatusCode::BAD_GATEWAY,
+                                Json(json!({
+                                    "detail": format!("Could not reach MyServer backend ({} or {}): {}", base_url, alt_base, e2)
+                                })),
+                            )
+                                .into_response();
+                        }
+                    }
+                } else {
+                    return (
+                        StatusCode::BAD_GATEWAY,
+                        Json(json!({
+                            "detail": format!("Could not reach MyServer backend ({}): {}", base_url, primary_err)
+                        })),
+                    )
+                        .into_response();
+                }
+            } else {
+                return (
+                    StatusCode::BAD_GATEWAY,
+                    Json(json!({
+                        "detail": format!("Could not reach MyServer backend ({}): {}", base_url, primary_err)
+                    })),
+                )
+                    .into_response();
+            }
         }
     };
 
@@ -148,6 +300,7 @@ async fn forward_to_active_server(
 pub async fn start_local_proxy(
     servers: Arc<RwLock<ServerStore>>,
     easytier: Arc<Mutex<EasyTierManager>>,
+    route_cache: Arc<RwLock<HashMap<String, CachedRoute>>>,
 ) -> Result<u16, String> {
     let listener = TcpListener::bind("127.0.0.1:0")
         .await
@@ -175,6 +328,7 @@ pub async fn start_local_proxy(
     let state = ProxyState {
         servers,
         easytier,
+        route_cache,
         client,
         socks_client,
         proxy_port: port,

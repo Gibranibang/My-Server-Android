@@ -876,6 +876,32 @@ class MainActivity : TauriActivity() {
         }
 
         @JavascriptInterface
+        fun enterGamepadLandscape() {
+            activity.runOnUiThread {
+                try {
+                    activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                    val controller = WindowInsetsControllerCompat(activity.window, activity.window.decorView)
+                    controller.systemBarsBehavior =
+                        WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                    controller.hide(WindowInsetsCompat.Type.systemBars())
+                } catch (_: Exception) {
+                }
+            }
+        }
+
+        @JavascriptInterface
+        fun exitGamepadLandscape() {
+            activity.runOnUiThread {
+                try {
+                    activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+                    val controller = WindowInsetsControllerCompat(activity.window, activity.window.decorView)
+                    controller.show(WindowInsetsCompat.Type.systemBars())
+                } catch (_: Exception) {
+                }
+            }
+        }
+
+        @JavascriptInterface
         fun getDeviceId(): String {
             return ClipboardSyncClient.getDeviceId(activity)
         }

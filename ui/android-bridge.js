@@ -114,6 +114,26 @@
       );
     },
 
+    resolveActiveServerRoute() {
+      return invokeOrFetch(
+        'resolve_active_server_route',
+        {},
+        'POST',
+        '/_android/servers/resolve-route',
+        {}
+      );
+    },
+
+    setServerRoutePreference(serverId, routePreference) {
+      return invokeOrFetch(
+        'set_server_route_preference',
+        { serverId, routePreference },
+        'POST',
+        `/_android/servers/${encodeURIComponent(serverId)}/route-preference`,
+        { routePreference }
+      );
+    },
+
     syncthingGetState() {
       return invokeOrFetch('syncthing_get_state', {}, 'GET', '/_android/syncthing/state');
     },

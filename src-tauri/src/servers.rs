@@ -10,6 +10,22 @@ use std::time::{Duration, Instant};
 use url::Url;
 use uuid::Uuid;
 
+fn default_true() -> bool {
+    true
+}
+
+fn default_route_pref() -> String {
+    "auto".to_string()
+}
+
+fn normalize_route_pref(raw: Option<&str>) -> String {
+    match raw.unwrap_or("auto").trim().to_ascii_lowercase().as_str() {
+        "primary" => "primary".to_string(),
+        "secondary" => "secondary".to_string(),
+        _ => "auto".to_string(),
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ServerProfile {
     pub id: String,
@@ -18,6 +34,22 @@ pub struct ServerProfile {
     pub base_url: String,
     pub use_https: bool,
     pub port: Option<u16>,
+    #[serde(default)]
+    pub secondary_address: Option<String>,
+    #[serde(default)]
+    pub secondary_base_url: Option<String>,
+    #[serde(default)]
+    pub secondary_use_https: Option<bool>,
+    #[serde(default)]
+    pub secondary_port: Option<u16>,
+    #[serde(default = "default_true")]
+    pub auto_failover: bool,
+    #[serde(default = "default_route_pref")]
+    pub route_preference: String,
+    #[serde(default)]
+    pub active_route: Option<String>,
+    #[serde(default)]
+    pub active_base_url: Option<String>,
     pub added_at: String,
     pub last_connected_at: Option<String>,
     pub last_version: Option<String>,
@@ -37,7 +69,23 @@ pub struct SaveServerInput {
     pub address: String,
     pub use_https: Option<bool>,
     pub port: Option<u16>,
+    pub secondary_address: Option<String>,
+    pub secondary_use_https: Option<bool>,
+    pub secondary_port: Option<u16>,
+    pub auto_failover: Option<bool>,
+    pub route_preference: Option<String>,
     pub set_active: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RouteResolutionResult {
+    pub server_id: String,
+    pub active_route: String,
+    pub active_base_url: String,
+    pub primary_ok: bool,
+    pub primary_latency_ms: Option<u64>,
+    pub secondary_ok: bool,
+    pub secondary_latency_ms: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -188,6 +236,26 @@ impl ServerStore {
     pub fn save_server(&mut self, input: SaveServerInput) -> Result<ServerProfile, String> {
         let (base_url, use_https, port) =
             normalize_server_url(&input.address, input.use_https, input.port)?;
+        let sec_trim = input
+            .secondary_address
+            .as_deref()
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        let (sec_addr_opt, sec_base_opt, sec_https_opt, sec_port_opt) = if sec_trim.is_empty() {
+            (None, None, None, None)
+        } else {
+            let (s_url, s_https, s_port) =
+                normalize_server_url(&sec_trim, input.secondary_use_https, input.secondary_port)?;
+            (Some(sec_trim), Some(s_url), Some(s_https), s_port)
+        };
+        let auto_failover = input.auto_failover.unwrap_or(true);
+        let route_preference = if sec_base_opt.is_none() {
+            "primary".to_string()
+        } else {
+            normalize_route_pref(input.route_preference.as_deref())
+        };
+
         let clean_name = if input.name.trim().is_empty() {
             base_url
                 .trim_start_matches("https://")
@@ -202,18 +270,34 @@ impl ServerStore {
             if let Some(existing) = self.data.servers.iter_mut().find(|s| &s.id == existing_id) {
                 existing.name = clean_name;
                 existing.address = input.address.trim().to_string();
-                existing.base_url = base_url;
+                existing.base_url = base_url.clone();
                 existing.use_https = use_https;
                 existing.port = port;
+                existing.secondary_address = sec_addr_opt;
+                existing.secondary_base_url = sec_base_opt;
+                existing.secondary_use_https = sec_https_opt;
+                existing.secondary_port = sec_port_opt;
+                existing.auto_failover = auto_failover;
+                existing.route_preference = route_preference;
+                existing.active_route = Some("primary".to_string());
+                existing.active_base_url = Some(base_url);
                 existing.clone()
             } else {
                 let p = ServerProfile {
                     id: existing_id.clone(),
                     name: clean_name,
                     address: input.address.trim().to_string(),
-                    base_url,
+                    base_url: base_url.clone(),
                     use_https,
                     port,
+                    secondary_address: sec_addr_opt,
+                    secondary_base_url: sec_base_opt,
+                    secondary_use_https: sec_https_opt,
+                    secondary_port: sec_port_opt,
+                    auto_failover,
+                    route_preference,
+                    active_route: Some("primary".to_string()),
+                    active_base_url: Some(base_url),
                     added_at: now,
                     last_connected_at: None,
                     last_version: None,
@@ -227,9 +311,17 @@ impl ServerStore {
                 id: Uuid::new_v4().to_string(),
                 name: clean_name,
                 address: input.address.trim().to_string(),
-                base_url,
+                base_url: base_url.clone(),
                 use_https,
                 port,
+                secondary_address: sec_addr_opt,
+                secondary_base_url: sec_base_opt,
+                secondary_use_https: sec_https_opt,
+                secondary_port: sec_port_opt,
+                auto_failover,
+                route_preference,
+                active_route: Some("primary".to_string()),
+                active_base_url: Some(base_url),
                 added_at: now,
                 last_connected_at: None,
                 last_version: None,
@@ -245,6 +337,49 @@ impl ServerStore {
 
         self.persist()?;
         Ok(profile)
+    }
+
+    pub fn set_route_preference(
+        &mut self,
+        server_id: &str,
+        preference: &str,
+    ) -> Result<ServerProfile, String> {
+        let pref = normalize_route_pref(Some(preference));
+        let found = self
+            .data
+            .servers
+            .iter_mut()
+            .find(|s| s.id == server_id)
+            .ok_or_else(|| "Server profile not found.".to_string())?;
+        found.route_preference = pref.clone();
+        found.auto_failover = pref == "auto" && found.secondary_base_url.is_some();
+        if pref == "secondary" {
+            if let Some(ref sec) = found.secondary_base_url {
+                found.active_route = Some("secondary".to_string());
+                found.active_base_url = Some(sec.clone());
+            }
+        } else if pref == "primary" {
+            found.active_route = Some("primary".to_string());
+            found.active_base_url = Some(found.base_url.clone());
+        }
+        let cloned = found.clone();
+        self.persist()?;
+        Ok(cloned)
+    }
+
+    pub fn update_active_route(&mut self, server_id: &str, route: &str, base_url: &str) {
+        if let Some(s) = self.data.servers.iter_mut().find(|s| s.id == server_id) {
+            let clean_route = route.to_string();
+            let clean_url = base_url.to_string();
+            if s.active_route.as_deref() == Some(clean_route.as_str())
+                && s.active_base_url.as_deref() == Some(clean_url.as_str())
+            {
+                return;
+            }
+            s.active_route = Some(clean_route);
+            s.active_base_url = Some(clean_url);
+            let _ = self.persist();
+        }
     }
 
     pub fn set_active(&mut self, server_id: &str) -> Result<ServerProfile, String> {
@@ -430,6 +565,105 @@ pub async fn probe_server_connection(input: ConnectionTestInput) -> ConnectionTe
     }
 }
 
+async fn probe_route_health(base_url: &str, timeout_ms: u64) -> (bool, Option<u64>) {
+    let client = match Client::builder()
+        .timeout(Duration::from_millis(timeout_ms))
+        .danger_accept_invalid_certs(true)
+        .build()
+    {
+        Ok(c) => c,
+        Err(_) => return (false, None),
+    };
+    let clean = base_url.trim_end_matches('/');
+    let started = Instant::now();
+    match client.get(format!("{}/api/v1/health", clean)).send().await {
+        Ok(resp) if resp.status().is_success() => {
+            (true, Some(started.elapsed().as_millis() as u64))
+        }
+        _ => (false, None),
+    }
+}
+
+/// Resolves the best active route (`primary` vs `secondary`) for a server profile.
+pub async fn resolve_server_route(profile: &ServerProfile) -> RouteResolutionResult {
+    let sec_url = profile.secondary_base_url.clone().unwrap_or_default();
+    if sec_url.is_empty() {
+        let (p_ok, p_lat) = probe_route_health(&profile.base_url, 2500).await;
+        return RouteResolutionResult {
+            server_id: profile.id.clone(),
+            active_route: "primary".to_string(),
+            active_base_url: profile.base_url.clone(),
+            primary_ok: p_ok,
+            primary_latency_ms: p_lat,
+            secondary_ok: false,
+            secondary_latency_ms: None,
+        };
+    }
+
+    if profile.route_preference == "primary" || (!profile.auto_failover && profile.route_preference != "secondary") {
+        let (p_ok, p_lat) = probe_route_health(&profile.base_url, 2500).await;
+        return RouteResolutionResult {
+            server_id: profile.id.clone(),
+            active_route: "primary".to_string(),
+            active_base_url: profile.base_url.clone(),
+            primary_ok: p_ok,
+            primary_latency_ms: p_lat,
+            secondary_ok: false,
+            secondary_latency_ms: None,
+        };
+    }
+
+    if profile.route_preference == "secondary" {
+        let (s_ok, s_lat) = probe_route_health(&sec_url, 4000).await;
+        return RouteResolutionResult {
+            server_id: profile.id.clone(),
+            active_route: "secondary".to_string(),
+            active_base_url: sec_url,
+            primary_ok: false,
+            primary_latency_ms: None,
+            secondary_ok: s_ok,
+            secondary_latency_ms: s_lat,
+        };
+    }
+
+    // Auto failover: fast-probe primary (LAN) first, fall back to secondary (WAN).
+    let (p_ok, p_lat) = probe_route_health(&profile.base_url, 1800).await;
+    if p_ok {
+        return RouteResolutionResult {
+            server_id: profile.id.clone(),
+            active_route: "primary".to_string(),
+            active_base_url: profile.base_url.clone(),
+            primary_ok: true,
+            primary_latency_ms: p_lat,
+            secondary_ok: false,
+            secondary_latency_ms: None,
+        };
+    }
+
+    let (s_ok, s_lat) = probe_route_health(&sec_url, 4000).await;
+    if s_ok {
+        return RouteResolutionResult {
+            server_id: profile.id.clone(),
+            active_route: "secondary".to_string(),
+            active_base_url: sec_url,
+            primary_ok: false,
+            primary_latency_ms: None,
+            secondary_ok: true,
+            secondary_latency_ms: s_lat,
+        };
+    }
+
+    RouteResolutionResult {
+        server_id: profile.id.clone(),
+        active_route: "primary".to_string(),
+        active_base_url: profile.base_url.clone(),
+        primary_ok: false,
+        primary_latency_ms: None,
+        secondary_ok: false,
+        secondary_latency_ms: None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -457,5 +691,25 @@ mod tests {
         assert_eq!(url, "http://10.0.0.8:9090");
         assert!(!https);
         assert_eq!(port, Some(9090));
+    }
+
+    #[test]
+    fn deserializes_legacy_profile_with_auto_failover_defaults() {
+        let legacy = r#"{
+            "id": "srv-1",
+            "name": "Home",
+            "address": "192.168.1.50",
+            "base_url": "http://192.168.1.50:8080",
+            "use_https": false,
+            "port": 8080,
+            "added_at": "2026-01-01T00:00:00Z",
+            "last_connected_at": null,
+            "last_version": null,
+            "last_latency_ms": null
+        }"#;
+        let parsed: ServerProfile = serde_json::from_str(legacy).unwrap();
+        assert!(parsed.auto_failover);
+        assert_eq!(parsed.route_preference, "auto");
+        assert!(parsed.secondary_base_url.is_none());
     }
 }

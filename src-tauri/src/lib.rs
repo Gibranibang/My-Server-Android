@@ -8,12 +8,15 @@ mod syncthing;
 
 use easytier::{EasyTierManager, EasyTierStartInput, EasyTierState};
 
+use proxy::CachedRoute;
 use serde::Serialize;
 use servers::{
-    probe_server_connection, ConnectionTestInput, ConnectionTestResult, SaveServerInput,
-    ServerProfile, ServerStore, ServerStoreData,
+    probe_server_connection, resolve_server_route, ConnectionTestInput, ConnectionTestResult,
+    RouteResolutionResult, SaveServerInput, ServerProfile, ServerStore, ServerStoreData,
 };
+use std::collections::HashMap;
 use std::sync::Arc;
+use std::time::Instant;
 use syncthing::{
     SyncDeviceInput, SyncFolderInput, SyncthingManager, SyncthingOptions, SyncthingState,
 };
@@ -24,6 +27,7 @@ pub struct AppState {
     pub servers: Arc<RwLock<ServerStore>>,
     pub syncthing: Arc<Mutex<SyncthingManager>>,
     pub easytier: Arc<Mutex<EasyTierManager>>,
+    pub route_cache: Arc<RwLock<HashMap<String, CachedRoute>>>,
     pub proxy_port: u16,
 }
 
@@ -63,8 +67,15 @@ async fn save_server(
     state: State<'_, AppState>,
     input: SaveServerInput,
 ) -> Result<ServerProfile, String> {
-    let mut store = state.servers.write().await;
-    store.save_server(input)
+    let profile = {
+        let mut store = state.servers.write().await;
+        store.save_server(input)?
+    };
+    {
+        let mut cache = state.route_cache.write().await;
+        cache.remove(&profile.id);
+    }
+    Ok(profile)
 }
 
 #[tauri::command]
@@ -72,8 +83,15 @@ async fn set_active_server(
     state: State<'_, AppState>,
     server_id: String,
 ) -> Result<ServerProfile, String> {
-    let mut store = state.servers.write().await;
-    store.set_active(&server_id)
+    let profile = {
+        let mut store = state.servers.write().await;
+        store.set_active(&server_id)?
+    };
+    {
+        let mut cache = state.route_cache.write().await;
+        cache.remove(&profile.id);
+    }
+    Ok(profile)
 }
 
 #[tauri::command]
@@ -81,8 +99,61 @@ async fn delete_server(
     state: State<'_, AppState>,
     server_id: String,
 ) -> Result<ServerStoreData, String> {
-    let mut store = state.servers.write().await;
-    store.delete_server(&server_id)
+    let data = {
+        let mut store = state.servers.write().await;
+        store.delete_server(&server_id)?
+    };
+    {
+        let mut cache = state.route_cache.write().await;
+        cache.remove(&server_id);
+    }
+    Ok(data)
+}
+
+#[tauri::command]
+async fn resolve_active_server_route(
+    state: State<'_, AppState>,
+) -> Result<RouteResolutionResult, String> {
+    let active = {
+        let store = state.servers.read().await;
+        store
+            .get_active()
+            .ok_or_else(|| "No server configured.".to_string())?
+    };
+    let res = resolve_server_route(&active).await;
+    {
+        let mut cache = state.route_cache.write().await;
+        cache.insert(
+            res.server_id.clone(),
+            CachedRoute {
+                route_name: res.active_route.clone(),
+                base_url: res.active_base_url.clone(),
+                checked_at: Instant::now(),
+            },
+        );
+    }
+    {
+        let mut store = state.servers.write().await;
+        store.update_active_route(&res.server_id, &res.active_route, &res.active_base_url);
+    }
+    Ok(res)
+}
+
+#[tauri::command]
+async fn set_server_route_preference(
+    state: State<'_, AppState>,
+    server_id: String,
+    route_preference: String,
+) -> Result<ServerProfile, String> {
+    let updated = {
+        let mut store = state.servers.write().await;
+        store.set_route_preference(&server_id, &route_preference)?
+    };
+    {
+        let mut cache = state.route_cache.write().await;
+        cache.remove(&updated.id);
+    }
+    Ok(updated)
 }
 
 #[tauri::command]
@@ -264,10 +335,12 @@ pub fn run() {
             let servers = Arc::new(RwLock::new(ServerStore::load(&data_dir)));
             let syncthing = Arc::new(Mutex::new(SyncthingManager::new(&data_dir)));
             let easytier = Arc::new(Mutex::new(EasyTierManager::new(&data_dir)));
+            let route_cache = Arc::new(RwLock::new(HashMap::new()));
 
             let proxy_port = tauri::async_runtime::block_on(proxy::start_local_proxy(
                 Arc::clone(&servers),
                 Arc::clone(&easytier),
+                Arc::clone(&route_cache),
             ))
             .expect("Failed to start local MyServer proxy");
 
@@ -275,6 +348,7 @@ pub fn run() {
                 servers,
                 syncthing,
                 easytier,
+                route_cache,
                 proxy_port,
             });
             Ok(())
@@ -286,6 +360,8 @@ pub fn run() {
             save_server,
             set_active_server,
             delete_server,
+            resolve_active_server_route,
+            set_server_route_preference,
             syncthing_get_state,
             syncthing_start,
             syncthing_stop,

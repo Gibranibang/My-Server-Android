@@ -80,7 +80,20 @@
       syncUpload: 'Upload',
       activeBadge: 'Active',
       switchBtn: 'Switch',
+      editBtn: 'Edit',
       deleteBtn: 'Delete',
+      saveChangesBtn: 'Save Changes',
+      editServerTitle: 'Edit Server',
+      editServerSub: 'Update primary LAN and secondary WAN failover routes.',
+      primaryRouteTitle: 'Primary Route (LAN IP / Local)',
+      secondaryRouteTitle: 'Secondary Route (WAN Domain / Backup - Optional)',
+      secondaryAddrLabel: 'Secondary IP or Domain',
+      autoFailoverTitle: 'Auto Failover Route',
+      autoFailoverSub: 'Prefer Primary (LAN) and switch automatically to Secondary (WAN) when unreachable.',
+      routeAuto: 'Auto Failover',
+      routePrimary: 'Primary (LAN)',
+      routeSecondary: 'Secondary (WAN)',
+      checkRouteBtn: 'Check Route',
       noServersEmpty: 'No servers saved yet. Add your first MyServer IP or domain to continue.',
     },
     id: {
@@ -155,7 +168,20 @@
       syncUpload: 'Unggah',
       activeBadge: 'Aktif',
       switchBtn: 'Pilih',
+      editBtn: 'Ubah',
       deleteBtn: 'Hapus',
+      saveChangesBtn: 'Simpan Perubahan',
+      editServerTitle: 'Ubah Server',
+      editServerSub: 'Perbarui rute utama LAN dan rute cadangan WAN auto-failover.',
+      primaryRouteTitle: 'Rute Utama (IP LAN / Lokal)',
+      secondaryRouteTitle: 'Rute Cadangan (Domain WAN / Opsional)',
+      secondaryAddrLabel: 'IP atau Domain Cadangan',
+      autoFailoverTitle: 'Auto Failover Rute',
+      autoFailoverSub: 'Utamakan Rute Utama (LAN) lalu pindah otomatis ke Cadangan (WAN) jika tidak terjangkau.',
+      routeAuto: 'Auto Failover',
+      routePrimary: 'Utama (LAN)',
+      routeSecondary: 'Cadangan (WAN)',
+      checkRouteBtn: 'Cek Rute',
       noServersEmpty: 'Belum ada server tersimpan. Tambahkan IP atau domain MyServer pertama Anda.',
     },
   };
@@ -190,9 +216,11 @@
     proxyBaseUrl: window.location.origin,
     servers: [],
     activeServerId: null,
+    editingServerId: null,
     wizardStep: 1,
     wizardCanCancel: false,
     wizardProbe: null,
+    wizardProbeSecondary: null,
     syncthingState: null,
     syncthingPollTimer: null,
     lastFocusedTrigger: null,
@@ -205,20 +233,36 @@
 
   function updateServerIndicators() {
     const active = getActiveServer();
-    window.__MYSERVER_ACTIVE_SERVER_URL__ = active && active.base_url
-      ? String(active.base_url).replace(/\/+$/, '')
+    const effectiveUrl = active
+      ? String(active.active_base_url || active.base_url || '').replace(/\/+$/, '')
       : '';
+    const prevUrl = window.__MYSERVER_ACTIVE_SERVER_URL__ || '';
+    window.__MYSERVER_ACTIVE_SERVER_URL__ = effectiveUrl;
     const sbName = document.getElementById('sbServerName');
     const sbUrl = document.getElementById('sbServerUrl');
     const sbDot = document.getElementById('sbServerDot');
+    const sbRoutePill = document.getElementById('sbServerRoutePill');
     const authHost = document.getElementById('authActiveServerHost');
     const authLabel = document.getElementById('authActiveServerLabel');
 
     if (sbName) sbName.textContent = active ? active.name : at('noServerSelected');
-    if (sbUrl) sbUrl.textContent = active ? active.base_url.replace(/^https?:\/\//, '') : 'Setup required';
+    if (sbUrl) sbUrl.textContent = effectiveUrl ? effectiveUrl.replace(/^https?:\/\//, '') : 'Setup required';
     if (sbDot) sbDot.classList.toggle('is-offline', !active);
+    if (sbRoutePill) {
+      if (active && active.secondary_base_url) {
+        const rTag = active.active_route === 'secondary' ? 'WAN' : 'LAN';
+        sbRoutePill.textContent = rTag;
+        sbRoutePill.style.display = 'inline-flex';
+      } else {
+        sbRoutePill.style.display = 'none';
+      }
+    }
     if (authLabel) authLabel.textContent = active ? `${at('activeServerLabel')}: ${active.name}` : at('noServerSelected');
-    if (authHost) authHost.textContent = active ? active.base_url : '---';
+    if (authHost) authHost.textContent = effectiveUrl || '---';
+
+    if (effectiveUrl && effectiveUrl !== prevUrl && typeof syncBackgroundClipboardConfig === 'function') {
+      setTimeout(syncBackgroundClipboardConfig, 50);
+    }
   }
 
   function applyAndroidTranslations() {
@@ -260,6 +304,14 @@
       ['btnWizBack3', 'backBtn'],
       ['btnWizSave', 'saveConnectBtn'],
       ['btnWizCancel', 'cancelBtn'],
+      ['btnWizQuickSave', 'saveChangesBtn'],
+      ['lblWizPrimaryRouteTitle', 'primaryRouteTitle'],
+      ['lblWizSecondaryRouteTitle', 'secondaryRouteTitle'],
+      ['lblWizServerAddr2', 'secondaryAddrLabel'],
+      ['lblWizServerPort2', 'serverPortLabel'],
+      ['lblWizUseHttps2', 'useHttpsLabel'],
+      ['lblWizAutoFailoverTitle', 'autoFailoverTitle'],
+      ['lblWizAutoFailoverSub', 'autoFailoverSub'],
       ['lblWizSyncTitle', 'syncStepTitle'],
       ['lblWizSyncSub', 'syncStepSub'],
       ['lblWizAutoStartSync', 'syncAutoStartLabel'],
@@ -299,41 +351,85 @@
     if (step === 3) {
       const nameVal = (document.getElementById('wizServerName')?.value || '').trim();
       const addrVal = (document.getElementById('wizServerAddr')?.value || '').trim();
+      const addr2Val = (document.getElementById('wizServerAddr2')?.value || '').trim();
       const normalized = (androidState.wizardProbe && androidState.wizardProbe.normalized_url) || addrVal;
+      const normalized2 = (androidState.wizardProbeSecondary && androidState.wizardProbeSecondary.normalized_url) || addr2Val;
       const sumEl = document.getElementById('wizardSummaryBox');
       if (sumEl) {
         sumEl.innerHTML = `
           <div style="display:flex;justify-content:space-between;gap:8px;"><span class="t-meta">${escapeHtml(at('serverNameLabel'))}</span><span class="t-body-strong">${escapeHtml(nameVal || normalized)}</span></div>
-          <div style="display:flex;justify-content:space-between;gap:8px;"><span class="t-meta">${escapeHtml(at('serverAddrLabel'))}</span><span class="mono" style="font-size:12px;">${escapeHtml(normalized)}</span></div>
+          <div style="display:flex;justify-content:space-between;gap:8px;"><span class="t-meta">Primary</span><span class="mono" style="font-size:12px;">${escapeHtml(normalized)}</span></div>
+          ${normalized2 ? `<div style="display:flex;justify-content:space-between;gap:8px;"><span class="t-meta">Secondary</span><span class="mono" style="font-size:12px;">${escapeHtml(normalized2)}</span></div>` : ''}
         `;
       }
     }
   }
 
-  function openSetupWizard(canCancel = false) {
-    androidState.lastFocusedTrigger = document.activeElement;
-    androidState.wizardCanCancel = canCancel;
+  function _configureWizardForm(opts) {
+    const o = opts || {};
     androidState.wizardProbe = null;
+    androidState.wizardProbeSecondary = null;
+    const isEdit = Boolean(androidState.editingServerId);
+
+    const titleEl = document.getElementById('lblWizardTitle');
+    const subEl = document.getElementById('lblWizardSub');
+    if (titleEl) titleEl.textContent = isEdit ? at('editServerTitle') : at('setupWizardTitle');
+    if (subEl) subEl.textContent = isEdit ? at('editServerSub') : at('setupWizardSub');
+
     const cancelBtn = document.getElementById('btnWizCancel');
-    if (cancelBtn) cancelBtn.style.display = canCancel ? 'inline-flex' : 'none';
+    if (cancelBtn) cancelBtn.style.display = androidState.wizardCanCancel ? 'inline-flex' : 'none';
+    const quickSaveBtn = document.getElementById('btnWizQuickSave');
+    if (quickSaveBtn) quickSaveBtn.style.display = isEdit ? 'inline-flex' : 'none';
+
     const probeBox = document.getElementById('wizardProbeBox');
     if (probeBox) {
       probeBox.classList.remove('visible', 'is-ok', 'is-err');
       probeBox.textContent = '';
     }
+
     const nameIn = document.getElementById('wizServerName');
     const addrIn = document.getElementById('wizServerAddr');
     const portIn = document.getElementById('wizServerPort');
-    if (nameIn) nameIn.value = '';
-    if (addrIn) addrIn.value = '';
-    if (portIn) portIn.value = '';
+    const httpsIn = document.getElementById('wizUseHttps');
+    const addr2In = document.getElementById('wizServerAddr2');
+    const port2In = document.getElementById('wizServerPort2');
+    const https2In = document.getElementById('wizUseHttps2');
+    const autoFoIn = document.getElementById('wizAutoFailover');
+
+    if (nameIn) nameIn.value = o.name || '';
+    if (addrIn) addrIn.value = o.address || '';
+    if (portIn) portIn.value = o.port != null ? String(o.port) : '';
+    if (httpsIn) httpsIn.checked = Boolean(o.use_https);
+    if (addr2In) addr2In.value = o.secondary_address || '';
+    if (port2In) port2In.value = o.secondary_port != null ? String(o.secondary_port) : '';
+    if (https2In) https2In.checked = o.secondary_use_https !== false;
+    if (autoFoIn) autoFoIn.checked = o.auto_failover !== false;
+
     setWizardStep(1);
     const overlay = document.getElementById('setupWizardOverlay');
     if (overlay) overlay.classList.add('active');
     if (addrIn) setTimeout(() => addrIn.focus(), 40);
   }
 
+  function openSetupWizard(canCancel = false) {
+    androidState.lastFocusedTrigger = document.activeElement;
+    androidState.wizardCanCancel = canCancel;
+    androidState.editingServerId = null;
+    _configureWizardForm({});
+  }
+
+  function editServer(serverId) {
+    const srv = androidState.servers.find((s) => s.id === serverId);
+    if (!srv) return;
+    closeServerManagerModal();
+    androidState.lastFocusedTrigger = document.activeElement;
+    androidState.wizardCanCancel = true;
+    androidState.editingServerId = srv.id;
+    _configureWizardForm(srv);
+  }
+
   function closeSetupWizard() {
+    androidState.editingServerId = null;
     const overlay = document.getElementById('setupWizardOverlay');
     if (overlay) overlay.classList.remove('active');
     if (androidState.lastFocusedTrigger && typeof androidState.lastFocusedTrigger.focus === 'function') {
@@ -345,13 +441,16 @@
     const addr = (document.getElementById('wizServerAddr')?.value || '').trim();
     const portRaw = (document.getElementById('wizServerPort')?.value || '').trim();
     const useHttps = Boolean(document.getElementById('wizUseHttps')?.checked);
+    const addr2 = (document.getElementById('wizServerAddr2')?.value || '').trim();
+    const port2Raw = (document.getElementById('wizServerPort2')?.value || '').trim();
+    const useHttps2 = Boolean(document.getElementById('wizUseHttps2')?.checked);
     const probeBox = document.getElementById('wizardProbeBox');
     const btn = document.getElementById('btnWizTestConn');
 
     if (!addr) {
       if (probeBox) {
         probeBox.className = 'wizard-probe-box visible is-err';
-        probeBox.textContent = 'Enter a server IP address or domain first.';
+        probeBox.textContent = 'Enter a primary server IP address or domain first.';
       }
       return;
     }
@@ -364,22 +463,49 @@
 
     try {
       const port = portRaw ? Number(portRaw) : null;
-      const res = await window.MyServerAndroidBridge.testConnection({
-        address: addr,
-        use_https: useHttps ? true : null,
-        port: Number.isFinite(port) && port > 0 ? port : null,
-      });
-      androidState.wizardProbe = res;
-      if (res.ok) {
-        const ver = res.server_version ? `v${res.server_version}` : 'MyServer';
-        const lat = res.latency_ms != null ? `${res.latency_ms} ms` : '';
-        if (probeBox) {
-          probeBox.className = 'wizard-probe-box visible is-ok';
-          probeBox.innerHTML = `<span class="t-body-strong">${escapeHtml(at('connOkPrefix'))}: ${escapeHtml(res.normalized_url)}</span><span class="t-meta mono">${escapeHtml(ver)}${lat ? ' | ' + escapeHtml(lat) : ''}</span>`;
+      const port2 = port2Raw ? Number(port2Raw) : null;
+      const tasks = [
+        window.MyServerAndroidBridge.testConnection({
+          address: addr,
+          use_https: useHttps ? true : null,
+          port: Number.isFinite(port) && port > 0 ? port : null,
+        }),
+      ];
+      if (addr2) {
+        tasks.push(
+          window.MyServerAndroidBridge.testConnection({
+            address: addr2,
+            use_https: useHttps2 ? true : null,
+            port: Number.isFinite(port2) && port2 > 0 ? port2 : null,
+          })
+        );
+      }
+      const results = await Promise.all(tasks);
+      const res1 = results[0];
+      const res2 = results[1] || null;
+      androidState.wizardProbe = res1;
+      androidState.wizardProbeSecondary = res2;
+
+      const anyOk = res1.ok || Boolean(res2 && res2.ok);
+      const lines = [];
+      if (res1.ok) {
+        const ver = res1.server_version ? `v${res1.server_version}` : 'MyServer';
+        const lat = res1.latency_ms != null ? `${res1.latency_ms} ms` : '';
+        lines.push(`<span class="t-body-strong">Primary OK: ${escapeHtml(res1.normalized_url)}</span><span class="t-meta mono">${escapeHtml(ver)}${lat ? ' | ' + escapeHtml(lat) : ''}</span>`);
+      } else {
+        lines.push(`<span class="t-meta">Primary unreachable: ${escapeHtml(res1.error || 'failed')}</span>`);
+      }
+      if (res2) {
+        if (res2.ok) {
+          const lat2 = res2.latency_ms != null ? `${res2.latency_ms} ms` : '';
+          lines.push(`<span class="t-body-strong">Secondary OK: ${escapeHtml(res2.normalized_url)}</span><span class="t-meta mono">${escapeHtml(lat2)}</span>`);
+        } else {
+          lines.push(`<span class="t-meta">Secondary unreachable: ${escapeHtml(res2.error || 'failed')}</span>`);
         }
-      } else if (probeBox) {
-        probeBox.className = 'wizard-probe-box visible is-err';
-        probeBox.textContent = res.error || 'Could not reach server.';
+      }
+      if (probeBox) {
+        probeBox.className = `wizard-probe-box visible ${anyOk ? 'is-ok' : 'is-err'}`;
+        probeBox.innerHTML = lines.join('');
       }
     } catch (err) {
       if (probeBox) {
@@ -396,8 +522,13 @@
     const address = (document.getElementById('wizServerAddr')?.value || '').trim();
     const portRaw = (document.getElementById('wizServerPort')?.value || '').trim();
     const useHttps = Boolean(document.getElementById('wizUseHttps')?.checked);
+    const addr2 = (document.getElementById('wizServerAddr2')?.value || '').trim();
+    const port2Raw = (document.getElementById('wizServerPort2')?.value || '').trim();
+    const useHttps2 = Boolean(document.getElementById('wizUseHttps2')?.checked);
+    const autoFailover = Boolean(document.getElementById('wizAutoFailover')?.checked);
     const autoStartSync = Boolean(document.getElementById('wizAutoStartSync')?.checked);
     const saveBtn = document.getElementById('btnWizSave');
+    const quickSaveBtn = document.getElementById('btnWizQuickSave');
 
     if (!address) {
       setWizardStep(1);
@@ -405,41 +536,61 @@
     }
 
     if (saveBtn) saveBtn.disabled = true;
+    if (quickSaveBtn) quickSaveBtn.disabled = true;
     try {
+      const wasEditingId = androidState.editingServerId;
       const prevId = androidState.activeServerId;
-      if (prevId) window.MyServerAndroidBridge.stashSessionForServer(prevId);
+      if (prevId && prevId !== wasEditingId) {
+        window.MyServerAndroidBridge.stashSessionForServer(prevId);
+      }
 
       const port = portRaw ? Number(portRaw) : null;
+      const port2 = port2Raw ? Number(port2Raw) : null;
+      const existing = wasEditingId ? androidState.servers.find((s) => s.id === wasEditingId) : null;
+      const routePref = addr2
+        ? (autoFailover ? 'auto' : (existing && existing.route_preference === 'secondary' ? 'secondary' : 'primary'))
+        : 'primary';
+
       const saved = await window.MyServerAndroidBridge.saveServer({
+        id: wasEditingId || null,
         name: name || address,
         address: (androidState.wizardProbe && androidState.wizardProbe.ok && androidState.wizardProbe.normalized_url) || address,
         use_https: useHttps ? true : null,
         port: Number.isFinite(port) && port > 0 ? port : null,
-        set_active: true,
+        secondary_address: addr2 ? ((androidState.wizardProbeSecondary && androidState.wizardProbeSecondary.ok && androidState.wizardProbeSecondary.normalized_url) || addr2) : null,
+        secondary_use_https: addr2 ? (useHttps2 ? true : false) : null,
+        secondary_port: addr2 && Number.isFinite(port2) && port2 > 0 ? port2 : null,
+        auto_failover: autoFailover,
+        route_preference: routePref,
+        set_active: wasEditingId ? (wasEditingId === androidState.activeServerId) : true,
       });
 
       const list = await window.MyServerAndroidBridge.listServers();
       androidState.servers = list.servers || [];
       androidState.activeServerId = list.active_server_id || saved.id;
-      const restored = window.MyServerAndroidBridge.restoreSessionForServer(androidState.activeServerId);
-      if (typeof authToken !== 'undefined') authToken = restored.token || '';
-      const remEl = document.getElementById('loginRememberServer');
-      if (remEl) remEl.checked = restored.remember !== false;
+      if (!wasEditingId) {
+        const restored = window.MyServerAndroidBridge.restoreSessionForServer(androidState.activeServerId);
+        if (typeof authToken !== 'undefined') authToken = restored.token || '';
+        const remEl = document.getElementById('loginRememberServer');
+        if (remEl) remEl.checked = restored.remember !== false;
+      }
       updateServerIndicators();
+      await resolveActiveRouteAndSync(true);
 
-      if (autoStartSync) {
+      if (!wasEditingId && autoStartSync) {
         window.MyServerAndroidBridge.syncthingStart().catch(() => {});
       }
 
       closeSetupWizard();
-      notify(`Connected to ${saved.name}`, 'ok');
-      if (typeof checkAuthOnLoad === 'function') {
+      notify(wasEditingId ? `Updated ${saved.name}` : `Connected to ${saved.name}`, 'ok');
+      if (!wasEditingId && typeof checkAuthOnLoad === 'function') {
         checkAuthOnLoad();
       }
     } catch (err) {
       notify(err.message || 'Failed to save server.', 'error');
     } finally {
       if (saveBtn) saveBtn.disabled = false;
+      if (quickSaveBtn) quickSaveBtn.disabled = false;
     }
   }
 
@@ -500,18 +651,39 @@
           const isActive = srv.id === androidState.activeServerId;
           const latChip = srv.last_latency_ms != null ? `<span class="chip tabular-nums">${srv.last_latency_ms} ms</span>` : '';
           const activeChip = isActive ? `<span class="chip" style="background:var(--ok-bg);border-color:var(--ok-border);color:var(--ok-ink);">${escapeHtml(at('activeBadge'))}</span>` : '';
+          const hasSec = Boolean(srv.secondary_base_url);
+          const curRouteLabel = srv.active_route === 'secondary' ? 'WAN' : 'LAN';
+          const routePref = srv.route_preference || (hasSec ? 'auto' : 'primary');
+          const routeChip = hasSec
+            ? `<span class="chip">${routePref === 'auto' ? `Auto: ${curRouteLabel}` : curRouteLabel}</span>`
+            : '';
+          const routeControls = hasSec
+            ? `<div class="server-route-bar">
+                <select class="server-route-select" aria-label="Route preference" onchange="window.MyServerAndroidUI.setServerRoutePref('${escapeHtml(srv.id)}', this.value)">
+                  <option value="auto" ${routePref === 'auto' ? 'selected' : ''}>${escapeHtml(at('routeAuto'))}</option>
+                  <option value="primary" ${routePref === 'primary' ? 'selected' : ''}>${escapeHtml(at('routePrimary'))}</option>
+                  <option value="secondary" ${routePref === 'secondary' ? 'selected' : ''}>${escapeHtml(at('routeSecondary'))}</option>
+                </select>
+                ${isActive ? `<button type="button" class="btn btn-sec btn-sm" onclick="window.MyServerAndroidUI.checkActiveServerRoute()">${escapeHtml(at('checkRouteBtn'))}</button>` : ''}
+              </div>`
+            : '';
+
           return `
             <div class="server-item ${isActive ? 'is-active' : ''}">
               <div class="server-item-main">
                 <div class="server-item-head">
                   <span class="t-body-strong truncate">${escapeHtml(srv.name)}</span>
                   ${activeChip}
+                  ${routeChip}
                   ${latChip}
                 </div>
-                <span class="sync-row-path">${escapeHtml(srv.base_url)}</span>
+                <span class="sync-row-path">1: ${escapeHtml(srv.base_url)}</span>
+                ${hasSec ? `<span class="sync-row-path">2: ${escapeHtml(srv.secondary_base_url)}</span>` : ''}
+                ${routeControls}
               </div>
               <div class="server-item-actions">
                 ${isActive ? '' : `<button type="button" class="btn btn-primary btn-sm" onclick="window.MyServerAndroidUI.switchServer('${escapeHtml(srv.id)}')">${escapeHtml(at('switchBtn'))}</button>`}
+                <button type="button" class="btn btn-sec btn-sm" onclick="window.MyServerAndroidUI.editServer('${escapeHtml(srv.id)}')">${escapeHtml(at('editBtn'))}</button>
                 <button type="button" class="btn btn-sec btn-sm" onclick="window.MyServerAndroidUI.deleteServer('${escapeHtml(srv.id)}')">${escapeHtml(at('deleteBtn'))}</button>
               </div>
             </div>
@@ -521,6 +693,49 @@
     } catch (err) {
       container.innerHTML = `<div class="alert-inline visible">${escapeHtml(err.message || 'Failed to load servers.')}</div>`;
     }
+  }
+
+  async function resolveActiveRouteAndSync(silent = true) {
+    if (!androidState.activeServerId) return null;
+    try {
+      const res = await window.MyServerAndroidBridge.resolveActiveServerRoute();
+      if (res && res.server_id) {
+        const srv = androidState.servers.find((s) => s.id === res.server_id);
+        if (srv) {
+          srv.active_route = res.active_route;
+          srv.active_base_url = res.active_base_url;
+        }
+        updateServerIndicators();
+      }
+      if (!silent && res) {
+        const label = res.active_route === 'secondary' ? 'WAN' : 'LAN';
+        notify(`Active route: ${label} (${res.active_base_url})`, 'info');
+      }
+      return res;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  async function setServerRoutePref(serverId, pref) {
+    try {
+      const updated = await window.MyServerAndroidBridge.setServerRoutePreference(serverId, pref);
+      const idx = androidState.servers.findIndex((s) => s.id === updated.id);
+      if (idx >= 0) androidState.servers[idx] = updated;
+      if (updated.id === androidState.activeServerId) {
+        await resolveActiveRouteAndSync(true);
+      } else {
+        updateServerIndicators();
+      }
+      await refreshServerManagerList();
+    } catch (err) {
+      notify(err.message || 'Failed to update route.', 'error');
+    }
+  }
+
+  async function checkActiveServerRoute() {
+    await resolveActiveRouteAndSync(false);
+    await refreshServerManagerList();
   }
 
   async function switchServer(serverId) {
@@ -539,6 +754,7 @@
       const remEl = document.getElementById('loginRememberServer');
       if (remEl) remEl.checked = restored.remember !== false;
       updateServerIndicators();
+      await resolveActiveRouteAndSync(true);
       closeServerManagerModal();
       notify(`Switched to ${activated.name}`, 'ok');
       if (typeof checkAuthOnLoad === 'function') {
@@ -1039,16 +1255,22 @@
       if (!androidState.servers.length) {
         document.getElementById('authOverlay')?.classList.remove('active');
         openSetupWizard(false);
-      } else if (typeof checkAuthOnLoad === 'function') {
-        checkAuthOnLoad();
+      } else {
+        await resolveActiveRouteAndSync(true);
+        if (typeof checkAuthOnLoad === 'function') {
+          checkAuthOnLoad();
+        }
       }
     } catch (_) {
       applyAndroidTranslations();
       if (!androidState.servers.length) {
         document.getElementById('authOverlay')?.classList.remove('active');
         openSetupWizard(false);
-      } else if (typeof checkAuthOnLoad === 'function') {
-        checkAuthOnLoad();
+      } else {
+        await resolveActiveRouteAndSync(true);
+        if (typeof checkAuthOnLoad === 'function') {
+          checkAuthOnLoad();
+        }
       }
     }
   }
@@ -1080,11 +1302,16 @@
     }
   });
 
+  window.addEventListener('online', () => {
+    resolveActiveRouteAndSync(true);
+  });
+
   window.bootstrapAndroidShell = bootstrapAndroidShell;
   window.applyAndroidTranslations = applyAndroidTranslations;
   window.openSyncthingView = openSyncthingView;
   window.MyServerAndroidUI = {
     openSetupWizard,
+    editServer,
     closeSetupWizard,
     setWizardStep,
     runWizardConnectionTest,
@@ -1093,6 +1320,8 @@
     switchServerModalTab,
     closeServerManagerModal,
     switchServer,
+    setServerRoutePref,
+    checkActiveServerRoute,
     deleteServer,
     refreshEasyTierState,
     startEasyTierMesh,
