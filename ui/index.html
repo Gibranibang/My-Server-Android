@@ -6657,9 +6657,9 @@
               <div class="panel-card-header">
                 <div>
                   <h2 class="t-heading" id="lblSettingsUpdateTitle">App Updates</h2>
-                  <p class="t-meta" id="androidAppUpdateDetail">Installed: v0.1.7</p>
+                  <p class="t-meta" id="androidAppUpdateDetail">Installed: v0.1.8</p>
                 </div>
-                <span class="chip mono" id="androidAppVersionChip">v0.1.7</span>
+                <span class="chip mono" id="androidAppVersionChip">v0.1.8</span>
               </div>
               <div class="settings-actions-row">
                 <button type="button" class="btn btn-sec btn-sm" onclick="checkAndroidAppUpdate()">Check for updates</button>
@@ -7492,7 +7492,7 @@
         selectAccountPrompt: 'Select an account...', grantAccess: 'Grant Access', saving: 'Saving...',
         createAndCopy: 'Create & Copy Link', creating: 'Creating...', linkCopied: 'Link Copied',
         copyLink: 'Copy Link', openInNewTab: 'Open in New Tab', downloadFile: 'Download File',
-        share: 'Share', rename: 'Rename', newName: 'New Name', openOnLaptop: 'Open on Laptop',
+        share: 'Share', rename: 'Rename', newName: 'New Name', openOnLaptop: 'Open on Desktop',
         copyDesktop: 'Copy to Desktop', copiedDesktopToast: 'Copied to MyServer Desktop clipboard',
         deleteItem: 'Delete Item', keepFile: 'Keep File',
         keepLink: 'Keep Link', revokeLink: 'Revoke Link', keepAccess: 'Keep Access',
@@ -7742,7 +7742,7 @@
         selectAccountPrompt: 'Pilih akun...', grantAccess: 'Berikan Akses', saving: 'Menyimpan...',
         createAndCopy: 'Buat & Salin Tautan', creating: 'Membuat...', linkCopied: 'Tautan Disalin',
         copyLink: 'Salin Tautan', openInNewTab: 'Buka di Tab Baru', downloadFile: 'Unduh Berkas',
-        share: 'Bagikan', rename: 'Ganti Nama', newName: 'Nama Baru', openOnLaptop: 'Buka di Laptop',
+        share: 'Bagikan', rename: 'Ganti Nama', newName: 'Nama Baru', openOnLaptop: 'Buka di Desktop',
         copyDesktop: 'Salin ke Desktop', copiedDesktopToast: 'Disalin ke clipboard MyServer Desktop',
         deleteItem: 'Hapus Item', keepFile: 'Pertahankan Berkas',
         keepLink: 'Pertahankan Tautan', revokeLink: 'Cabut Tautan', keepAccess: 'Pertahankan Akses',
@@ -13224,7 +13224,7 @@
       }
       if ((activeView === 'explorer' || activeView === 'shared-with-me') && currentPath !== '.trash' && item && item.relative_path) {
         actions.push({ id: 'copy_desktop', label: t('copyDesktop'), fn: () => copyToDesktopClipboard(item) });
-        actions.push({ id: 'open_windows_explorer', label: t('openOnLaptop') || 'Open in Windows Explorer', fn: () => openItemOnDesktop(item) });
+        actions.push({ id: 'open_windows_explorer', label: t('openOnLaptop') || 'Open on Desktop', fn: () => openItemOnDesktop(item) });
       }
       const canDelete = activeView === 'explorer' && (
         (canManage && !(currentEffectiveRole === 'administrator' && currentIsShareRoot && item.relative_path === currentPath)) ||
@@ -13376,7 +13376,7 @@
         }
         const data = await res.json().catch(() => ({}));
         if (data && Number(data.delivered || 0) > 0) {
-          showToast(currentLang === 'id' ? 'Membuka di Windows Explorer...' : 'Opening in Windows Explorer...');
+          showToast(currentLang === 'id' ? 'Membuka di Desktop...' : 'Opening on Desktop...');
         } else {
           showToast(currentLang === 'id' ? 'MyServer Desktop sedang tidak terhubung.' : 'MyServer Desktop is not connected.', true);
         }
@@ -20998,12 +20998,12 @@
         const rel = await res.json();
         const latestTag = String(rel.tag_name || '').trim();
         const apkAsset = (rel.assets || []).find((a) => String(a.name || '').endsWith('.apk'));
-        if (latestTag && latestTag !== 'v0.1.7') {
+        if (latestTag && latestTag !== 'v0.1.8') {
           latestAndroidApkUrl = (apkAsset && apkAsset.browser_download_url) || rel.html_url;
-          if (detail) detail.textContent = `New Android version available: ${latestTag} (installed: v0.1.7)`;
+          if (detail) detail.textContent = `New Android version available: ${latestTag} (installed: v0.1.8)`;
           if (dlBtn) dlBtn.style.display = 'inline-flex';
         } else {
-          if (detail) detail.textContent = 'You are running the latest MyServer Android version (v0.1.7).';
+          if (detail) detail.textContent = 'You are running the latest MyServer Android version (v0.1.8).';
           if (dlBtn) dlBtn.style.display = 'none';
         }
       } catch (e) {
