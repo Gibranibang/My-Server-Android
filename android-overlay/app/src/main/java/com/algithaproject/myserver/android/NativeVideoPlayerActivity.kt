@@ -748,6 +748,13 @@ class NativeVideoPlayerActivity : AppCompatActivity() {
         }
     }
 
+    private data class DesktopTargetEntry(
+        val deviceId: String,
+        val deviceName: String,
+        val ownerUsername: String,
+        val isOwnAccount: Boolean
+    )
+
     private fun triggerContinueOnDesktop() {
         val item = playlist.getOrNull(currentIndex) ?: return
         val startSec = ((player?.currentPosition ?: 0L) / 1000L).coerceAtLeast(0L)
@@ -758,7 +765,7 @@ class NativeVideoPlayerActivity : AppCompatActivity() {
         Thread {
             var conn: HttpURLConnection? = null
             try {
-                conn = (URL("$backendOrigin/api/v1/storage/desktop-targets").openConnection() as HttpURLConnection).apply {
+                conn = (URL("$backendOrigin/api/v1/storage/desktop-targets?include_cross_account=1").openConnection() as HttpURLConnection).apply {
                     connectTimeout = 8000
                     readTimeout = 8000
                     requestMethod = "GET"
@@ -769,33 +776,63 @@ class NativeVideoPlayerActivity : AppCompatActivity() {
                 }
                 val body = BufferedReader(InputStreamReader(conn.inputStream)).use { it.readText() }
                 val arr = JSONObject(body).optJSONArray("targets") ?: JSONArray()
-                val targets = mutableListOf<Pair<String, String>>()
+                val targets = mutableListOf<DesktopTargetEntry>()
                 for (i in 0 until arr.length()) {
                     val o = arr.optJSONObject(i) ?: continue
                     val id = o.optString("device_id", "").trim()
                     val nm = o.optString("device_name", id).trim().ifEmpty { id }
-                    if (id.isNotEmpty()) targets.add(id to nm)
+                    val owner = o.optString("owner_username", "").trim()
+                    val isOwn = o.optBoolean("is_own_account", true)
+                    if (id.isNotEmpty()) {
+                        targets.add(DesktopTargetEntry(id, nm, owner, isOwn))
+                    }
                 }
                 runOnUiThread {
                     when {
                         targets.isEmpty() -> {
                             Toast.makeText(applicationContext, "No Desktop connected", Toast.LENGTH_SHORT).show()
                         }
-                        targets.size == 1 -> {
-                            dispatchDesktopContinue(item.relativePath, targets[0].first, targets[0].second, startSec)
+                        targets.size == 1 && targets[0].isOwnAccount -> {
+                            dispatchDesktopContinue(item.relativePath, targets[0].deviceId, targets[0].deviceName, startSec, "")
                         }
                         else -> {
-                            val names = targets.map { it.second }.toTypedArray()
+                            val labels = targets.map { t ->
+                                if (t.isOwnAccount || t.ownerUsername.isEmpty()) {
+                                    t.deviceName
+                                } else {
+                                    "${t.deviceName} (@${t.ownerUsername} - Approval)"
+                                }
+                            }.toTypedArray()
                             AlertDialog.Builder(this)
                                 .setTitle("Choose Target Desktop")
-                                .setItems(names) { dlg, which ->
+                                .setItems(labels) { dlg, which ->
                                     dlg.dismiss()
-                                    dispatchDesktopContinue(
-                                        item.relativePath,
-                                        targets[which].first,
-                                        targets[which].second,
-                                        startSec
-                                    )
+                                    val chosen = targets[which]
+                                    if (chosen.isOwnAccount) {
+                                        dispatchDesktopContinue(
+                                            item.relativePath,
+                                            chosen.deviceId,
+                                            chosen.deviceName,
+                                            startSec,
+                                            ""
+                                        )
+                                    } else {
+                                        AlertDialog.Builder(this)
+                                            .setTitle("Confirm Send to Other User")
+                                            .setMessage("Send video to ${chosen.deviceName} (@${chosen.ownerUsername})? The recipient must approve within 60 seconds.")
+                                            .setPositiveButton("Send Request") { cdlg, _ ->
+                                                cdlg.dismiss()
+                                                dispatchDesktopContinue(
+                                                    item.relativePath,
+                                                    chosen.deviceId,
+                                                    chosen.deviceName,
+                                                    startSec,
+                                                    chosen.ownerUsername
+                                                )
+                                            }
+                                            .setNegativeButton("Cancel", null)
+                                            .show()
+                                    }
                                 }
                                 .setNegativeButton("Cancel", null)
                                 .show()
@@ -812,7 +849,13 @@ class NativeVideoPlayerActivity : AppCompatActivity() {
         }.start()
     }
 
-    private fun dispatchDesktopContinue(relPath: String, deviceId: String, deviceName: String, startSec: Long) {
+    private fun dispatchDesktopContinue(
+        relPath: String,
+        deviceId: String,
+        deviceName: String,
+        startSec: Long,
+        targetUsername: String = ""
+    ) {
         Thread {
             var conn: HttpURLConnection? = null
             try {
@@ -820,6 +863,7 @@ class NativeVideoPlayerActivity : AppCompatActivity() {
                     put("path", relPath)
                     put("device_id", deviceId)
                     put("start_seconds", startSec)
+                    if (targetUsername.isNotEmpty()) put("target_username", targetUsername)
                 }.toString().toByteArray(Charsets.UTF_8)
                 conn = (URL("$backendOrigin/api/v1/storage/open-on-desktop").openConnection() as HttpURLConnection).apply {
                     connectTimeout = 10000
@@ -833,12 +877,15 @@ class NativeVideoPlayerActivity : AppCompatActivity() {
                 }
                 val ok = conn.responseCode in 200..299
                 val respText = if (ok) BufferedReader(InputStreamReader(conn.inputStream)).use { it.readText() } else "{}"
-                val delivered = if (ok) JSONObject(respText).optInt("delivered", 0) else 0
+                val obj = if (ok) JSONObject(respText) else JSONObject()
+                val delivered = obj.optInt("delivered", 0)
+                val pendingApproval = obj.optBoolean("pending_approval", false)
                 runOnUiThread {
-                    val msg = if (delivered > 0) {
-                        "Continuing on $deviceName at ${formatMs(startSec * 1000L)}"
-                    } else {
-                        "Desktop is not connected"
+                    val msg = when {
+                        !ok -> "Desktop request failed"
+                        pendingApproval -> "Waiting for $deviceName to approve (60s)..."
+                        delivered > 0 -> "Continuing on $deviceName at ${formatMs(startSec * 1000L)}"
+                        else -> "Desktop is not connected"
                     }
                     Toast.makeText(applicationContext, msg, Toast.LENGTH_SHORT).show()
                 }
