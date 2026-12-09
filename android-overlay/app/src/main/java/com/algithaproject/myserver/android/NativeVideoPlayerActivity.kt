@@ -23,6 +23,8 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
+import android.widget.ImageButton
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.SeekBar
@@ -78,15 +80,18 @@ class NativeVideoPlayerActivity : AppCompatActivity() {
     private lateinit var topBar: LinearLayout
     private lateinit var bottomBar: LinearLayout
     private lateinit var titleView: TextView
-    private lateinit var playPauseBtn: TextView
-    private lateinit var prevBtn: TextView
-    private lateinit var nextBtn: TextView
+    private lateinit var playPauseBtn: ImageButton
+    private lateinit var prevBtn: ImageButton
+    private lateinit var nextBtn: ImageButton
     private lateinit var speedBtn: TextView
     private lateinit var elapsedView: TextView
     private lateinit var durationView: TextView
     private lateinit var seekBar: SeekBar
     private lateinit var loadingSpinner: ProgressBar
     private lateinit var hudPill: TextView
+    private lateinit var seekHudLayout: LinearLayout
+    private lateinit var seekHudIcon: ImageView
+    private lateinit var seekHudText: TextView
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private var controlsVisible = true
@@ -94,6 +99,8 @@ class NativeVideoPlayerActivity : AppCompatActivity() {
     private var currentSpeed = 1.0f
     private var isLandscapeLocked = false
     private var resumedOnceForTrack = false
+    private var cumulativeSeekDeltaMs = 0L
+    private var lastSeekDir = 0
 
     private val hideControlsRunnable = Runnable {
         if (player?.isPlaying == true && !isScrubbing) {
@@ -102,6 +109,11 @@ class NativeVideoPlayerActivity : AppCompatActivity() {
     }
     private val hideHudRunnable = Runnable {
         hudPill.visibility = View.GONE
+    }
+    private val hideSeekHudRunnable = Runnable {
+        seekHudLayout.visibility = View.GONE
+        cumulativeSeekDeltaMs = 0L
+        lastSeekDir = 0
     }
     private val progressTicker = object : Runnable {
         override fun run() {
@@ -171,14 +183,42 @@ class NativeVideoPlayerActivity : AppCompatActivity() {
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
             typeface = Typeface.DEFAULT_BOLD
             gravity = Gravity.CENTER
-            minHeight = dp(38)
-            minWidth = dp(38)
+            minHeight = dp(40)
+            minWidth = dp(40)
             setPadding(dp(10), dp(6), dp(10), dp(6))
             background = GradientDrawable().apply {
-                setColor(Color.argb(140, 24, 28, 22))
-                cornerRadius = dp(10).toFloat()
-                setStroke(dp(1), Color.argb(70, 255, 255, 255))
+                setColor(Color.argb(145, 24, 28, 22))
+                cornerRadius = dp(20).toFloat()
+                setStroke(dp(1), Color.argb(65, 255, 255, 255))
             }
+            setOnClickListener {
+                scheduleControlsAutoHide()
+                onClick()
+            }
+        }
+    }
+
+    private fun makeIconButton(
+        resId: Int,
+        desc: String,
+        sizeDp: Int = 42,
+        padDp: Int = 9,
+        bgColor: Int = Color.argb(145, 24, 28, 22),
+        strokeColor: Int = Color.argb(65, 255, 255, 255),
+        onClick: () -> Unit
+    ): ImageButton {
+        return ImageButton(this).apply {
+            setImageResource(resId)
+            contentDescription = desc
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            setPadding(dp(padDp), dp(padDp), dp(padDp), dp(padDp))
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(bgColor)
+                if (strokeColor != 0) setStroke(dp(1), strokeColor)
+            }
+            val px = dp(sizeDp)
+            layoutParams = LinearLayout.LayoutParams(px, px)
             setOnClickListener {
                 scheduleControlsAutoHide()
                 onClick()
@@ -219,7 +259,7 @@ class NativeVideoPlayerActivity : AppCompatActivity() {
             typeface = Typeface.DEFAULT_BOLD
             setPadding(dp(16), dp(10), dp(16), dp(10))
             background = GradientDrawable().apply {
-                setColor(Color.argb(190, 15, 18, 14))
+                setColor(Color.argb(195, 15, 18, 14))
                 cornerRadius = dp(18).toFloat()
             }
             visibility = View.GONE
@@ -233,6 +273,34 @@ class NativeVideoPlayerActivity : AppCompatActivity() {
             )
         )
 
+        seekHudIcon = ImageView(this).apply {
+            setImageResource(R.drawable.ic_vp_forward)
+            scaleType = ImageView.ScaleType.FIT_CENTER
+        }
+        seekHudText = TextView(this).apply {
+            setTextColor(Color.WHITE)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+            typeface = Typeface.DEFAULT_BOLD
+            setPadding(dp(8), 0, 0, 0)
+        }
+        seekHudLayout = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(16), dp(10), dp(16), dp(10))
+            background = GradientDrawable().apply {
+                setColor(Color.argb(195, 15, 18, 14))
+                cornerRadius = dp(22).toFloat()
+                setStroke(dp(1), Color.argb(70, 255, 255, 255))
+            }
+            addView(seekHudIcon, LinearLayout.LayoutParams(dp(20), dp(20)))
+            addView(seekHudText, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+            visibility = View.GONE
+        }
+        rootFrame.addView(
+            seekHudLayout,
+            FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER)
+        )
+
         controlsOverlay = FrameLayout(this)
 
         // Top bar
@@ -242,11 +310,11 @@ class NativeVideoPlayerActivity : AppCompatActivity() {
             setPadding(dp(12), dp(28), dp(12), dp(12))
             background = GradientDrawable(
                 GradientDrawable.Orientation.TOP_BOTTOM,
-                intArrayOf(Color.argb(210, 0, 0, 0), Color.TRANSPARENT)
+                intArrayOf(Color.argb(215, 0, 0, 0), Color.TRANSPARENT)
             )
         }
-        val backBtn = makePillButton("Back") { finish() }
-        topBar.addView(backBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        val backBtn = makeIconButton(R.drawable.ic_vp_back, "Back", sizeDp = 42, padDp = 9) { finish() }
+        topBar.addView(backBtn)
 
         titleView = TextView(this).apply {
             setTextColor(Color.WHITE)
@@ -261,19 +329,30 @@ class NativeVideoPlayerActivity : AppCompatActivity() {
             LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         )
 
-        val desktopBtn = makePillButton("Desktop") { triggerContinueOnDesktop() }
-        val tracksBtn = makePillButton("Tracks") { showTracksDialog() }
+        val desktopBtn = makeIconButton(R.drawable.ic_vp_desktop, "Open on Desktop", sizeDp = 42, padDp = 9) {
+            triggerContinueOnDesktop()
+        }
+        val tracksBtn = makeIconButton(R.drawable.ic_vp_tracks, "Audio & Subtitles", sizeDp = 42, padDp = 9) {
+            showTracksDialog()
+        }
         speedBtn = makePillButton("1x") { showSpeedDialog() }
-        val rotateBtn = makePillButton("Rotate") { toggleOrientation() }
+        val rotateBtn = makeIconButton(R.drawable.ic_vp_rotate, "Rotate Screen", sizeDp = 42, padDp = 9) {
+            toggleOrientation()
+        }
 
-        val btnMargin = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+        val btnMargin = LinearLayout.LayoutParams(dp(42), dp(42)).apply {
             marginStart = dp(6)
         }
         topBar.addView(desktopBtn, btnMargin)
         topBar.addView(tracksBtn, btnMargin)
-        topBar.addView(speedBtn, btnMargin)
+        topBar.addView(
+            speedBtn,
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(40)).apply { marginStart = dp(6) }
+        )
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val pipBtn = makePillButton("PiP") { enterPipMode() }
+            val pipBtn = makeIconButton(R.drawable.ic_vp_pip, "Picture in Picture", sizeDp = 42, padDp = 9) {
+                enterPipMode()
+            }
             topBar.addView(pipBtn, btnMargin)
         }
         topBar.addView(rotateBtn, btnMargin)
@@ -289,7 +368,7 @@ class NativeVideoPlayerActivity : AppCompatActivity() {
             setPadding(dp(14), dp(12), dp(14), dp(24))
             background = GradientDrawable(
                 GradientDrawable.Orientation.BOTTOM_TOP,
-                intArrayOf(Color.argb(220, 0, 0, 0), Color.TRANSPARENT)
+                intArrayOf(Color.argb(225, 0, 0, 0), Color.TRANSPARENT)
             )
         }
 
@@ -345,40 +424,44 @@ class NativeVideoPlayerActivity : AppCompatActivity() {
         val transportRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
-            setPadding(0, dp(8), 0, 0)
+            setPadding(0, dp(10), 0, 0)
         }
-        prevBtn = makePillButton("Prev") {
+        prevBtn = makeIconButton(R.drawable.ic_vp_prev, "Previous Video", sizeDp = 46, padDp = 11) {
             if (currentIndex > 0) {
                 saveResumePosition()
                 loadVideoAt(currentIndex - 1)
             }
         }
-        val rewBtn = makePillButton("-10s") { seekByDelta(-10_000L) }
-        playPauseBtn = makePillButton("Pause") {
-            val p = player ?: return@makePillButton
+        playPauseBtn = makeIconButton(
+            R.drawable.ic_vp_pause,
+            "Play or Pause",
+            sizeDp = 56,
+            padDp = 14,
+            bgColor = Color.parseColor("#65A30D"),
+            strokeColor = Color.argb(90, 255, 255, 255)
+        ) {
+            val p = player ?: return@makeIconButton
             if (p.isPlaying) p.pause() else p.play()
             updatePlayPauseButton()
-        }.apply {
-            minWidth = dp(76)
-            minHeight = dp(44)
         }
-        val fwdBtn = makePillButton("+10s") { seekByDelta(10_000L) }
-        nextBtn = makePillButton("Next") {
+        nextBtn = makeIconButton(R.drawable.ic_vp_next, "Next Video", sizeDp = 46, padDp = 11) {
             if (currentIndex < playlist.size - 1) {
                 saveResumePosition()
                 loadVideoAt(currentIndex + 1)
             }
         }
 
-        val tParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-            marginStart = dp(6)
-            marginEnd = dp(6)
+        val sideParams = LinearLayout.LayoutParams(dp(46), dp(46)).apply {
+            marginStart = dp(14)
+            marginEnd = dp(14)
         }
-        if (playlist.size > 1) transportRow.addView(prevBtn, tParams)
-        transportRow.addView(rewBtn, tParams)
-        transportRow.addView(playPauseBtn, tParams)
-        transportRow.addView(fwdBtn, tParams)
-        if (playlist.size > 1) transportRow.addView(nextBtn, tParams)
+        val playParams = LinearLayout.LayoutParams(dp(56), dp(56)).apply {
+            marginStart = dp(14)
+            marginEnd = dp(14)
+        }
+        if (playlist.size > 1) transportRow.addView(prevBtn, sideParams)
+        transportRow.addView(playPauseBtn, playParams)
+        if (playlist.size > 1) transportRow.addView(nextBtn, sideParams)
         bottomBar.addView(transportRow, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
 
         controlsOverlay.addView(
@@ -474,10 +557,24 @@ class NativeVideoPlayerActivity : AppCompatActivity() {
         val p = player ?: return
         val dur = p.duration
         val next = (p.currentPosition + deltaMs).coerceAtLeast(0L).let {
-            if (dur > 0L) it.coerceAtMost(dur) else it
+            if (dur > 0L && dur != C.TIME_UNSET) it.coerceAtMost(dur) else it
         }
         p.seekTo(next)
-        showHud(if (deltaMs < 0) "-10s" else "+10s")
+        val dir = if (deltaMs < 0) -1 else 1
+        cumulativeSeekDeltaMs = if (lastSeekDir == dir) cumulativeSeekDeltaMs + deltaMs else deltaMs
+        lastSeekDir = dir
+        val secAbs = (abs(cumulativeSeekDeltaMs) / 1000L).coerceAtLeast(1L)
+        seekHudIcon.setImageResource(if (dir < 0) R.drawable.ic_vp_rewind else R.drawable.ic_vp_forward)
+        seekHudText.text = if (dir < 0) "-${secAbs}s" else "+${secAbs}s"
+        val lp = (seekHudLayout.layoutParams as FrameLayout.LayoutParams).apply {
+            gravity = if (dir < 0) (Gravity.START or Gravity.CENTER_VERTICAL) else (Gravity.END or Gravity.CENTER_VERTICAL)
+            marginStart = if (dir < 0) dp(36) else 0
+            marginEnd = if (dir > 0) dp(36) else 0
+        }
+        seekHudLayout.layoutParams = lp
+        seekHudLayout.visibility = View.VISIBLE
+        mainHandler.removeCallbacks(hideSeekHudRunnable)
+        mainHandler.postDelayed(hideSeekHudRunnable, 850L)
         updateProgressUi()
     }
 
@@ -567,7 +664,8 @@ class NativeVideoPlayerActivity : AppCompatActivity() {
 
     private fun updatePlayPauseButton() {
         val playing = player?.isPlaying == true
-        playPauseBtn.text = if (playing) "Pause" else "Play"
+        playPauseBtn.setImageResource(if (playing) R.drawable.ic_vp_pause else R.drawable.ic_vp_play)
+        playPauseBtn.contentDescription = if (playing) "Pause" else "Play"
     }
 
     private fun updateProgressUi() {
@@ -743,6 +841,7 @@ class NativeVideoPlayerActivity : AppCompatActivity() {
         if (isInPictureInPictureMode) {
             controlsOverlay.visibility = View.GONE
             hudPill.visibility = View.GONE
+            seekHudLayout.visibility = View.GONE
         } else {
             setControlsVisible(true)
         }
@@ -775,69 +874,99 @@ class NativeVideoPlayerActivity : AppCompatActivity() {
                     throw IllegalStateException("HTTP ${conn.responseCode}")
                 }
                 val body = BufferedReader(InputStreamReader(conn.inputStream)).use { it.readText() }
-                val arr = JSONObject(body).optJSONArray("targets") ?: JSONArray()
-                val targets = mutableListOf<DesktopTargetEntry>()
-                for (i in 0 until arr.length()) {
-                    val o = arr.optJSONObject(i) ?: continue
-                    val id = o.optString("device_id", "").trim()
-                    val nm = o.optString("device_name", id).trim().ifEmpty { id }
-                    val owner = o.optString("owner_username", "").trim()
-                    val isOwn = o.optBoolean("is_own_account", true)
-                    if (id.isNotEmpty()) {
-                        targets.add(DesktopTargetEntry(id, nm, owner, isOwn))
+                val rootObj = JSONObject(body)
+                val ownDevices = mutableListOf<DesktopTargetEntry>()
+                val otherByOwner = linkedMapOf<String, MutableList<DesktopTargetEntry>>()
+
+                val ownArr = rootObj.optJSONArray("own_devices")
+                val otherArr = rootObj.optJSONArray("other_accounts")
+                if (ownArr != null || otherArr != null) {
+                    if (ownArr != null) {
+                        for (i in 0 until ownArr.length()) {
+                            val o = ownArr.optJSONObject(i) ?: continue
+                            val id = o.optString("device_id", "").trim()
+                            val nm = o.optString("device_name", id).trim().ifEmpty { id }
+                            if (id.isNotEmpty()) ownDevices.add(DesktopTargetEntry(id, nm, "", true))
+                        }
+                    }
+                    if (otherArr != null) {
+                        for (i in 0 until otherArr.length()) {
+                            val acc = otherArr.optJSONObject(i) ?: continue
+                            val uname = acc.optString("username", "").trim()
+                            val devs = acc.optJSONArray("devices") ?: continue
+                            val list = mutableListOf<DesktopTargetEntry>()
+                            for (j in 0 until devs.length()) {
+                                val d = devs.optJSONObject(j) ?: continue
+                                val did = d.optString("device_id", "").trim()
+                                val dnm = d.optString("device_name", did).trim().ifEmpty { did }
+                                if (did.isNotEmpty()) list.add(DesktopTargetEntry(did, dnm, uname, false))
+                            }
+                            if (uname.isNotEmpty() && list.isNotEmpty()) otherByOwner[uname] = list
+                        }
+                    }
+                } else {
+                    val arr = rootObj.optJSONArray("targets") ?: JSONArray()
+                    for (i in 0 until arr.length()) {
+                        val o = arr.optJSONObject(i) ?: continue
+                        val id = o.optString("device_id", "").trim()
+                        val nm = o.optString("device_name", id).trim().ifEmpty { id }
+                        val owner = o.optString("owner_username", "").trim()
+                        val isOwn = o.optBoolean("is_own_account", true)
+                        if (id.isNotEmpty()) {
+                            if (isOwn) {
+                                ownDevices.add(DesktopTargetEntry(id, nm, owner, true))
+                            } else if (owner.isNotEmpty()) {
+                                otherByOwner.getOrPut(owner) { mutableListOf() }
+                                    .add(DesktopTargetEntry(id, nm, owner, false))
+                            }
+                        }
                     }
                 }
+
                 runOnUiThread {
-                    when {
-                        targets.isEmpty() -> {
-                            Toast.makeText(applicationContext, "No Desktop connected", Toast.LENGTH_SHORT).show()
-                        }
-                        targets.size == 1 && targets[0].isOwnAccount -> {
-                            dispatchDesktopContinue(item.relativePath, targets[0].deviceId, targets[0].deviceName, startSec, "")
-                        }
-                        else -> {
-                            val labels = targets.map { t ->
-                                if (t.isOwnAccount || t.ownerUsername.isEmpty()) {
-                                    t.deviceName
-                                } else {
-                                    "${t.deviceName} (@${t.ownerUsername} - Approval)"
-                                }
-                            }.toTypedArray()
-                            AlertDialog.Builder(this)
-                                .setTitle("Choose Target Desktop")
-                                .setItems(labels) { dlg, which ->
-                                    dlg.dismiss()
-                                    val chosen = targets[which]
-                                    if (chosen.isOwnAccount) {
-                                        dispatchDesktopContinue(
-                                            item.relativePath,
-                                            chosen.deviceId,
-                                            chosen.deviceName,
-                                            startSec,
-                                            ""
-                                        )
-                                    } else {
-                                        AlertDialog.Builder(this)
-                                            .setTitle("Confirm Send to Other User")
-                                            .setMessage("Send video to ${chosen.deviceName} (@${chosen.ownerUsername})? The recipient must approve within 60 seconds.")
-                                            .setPositiveButton("Send Request") { cdlg, _ ->
-                                                cdlg.dismiss()
-                                                dispatchDesktopContinue(
-                                                    item.relativePath,
-                                                    chosen.deviceId,
-                                                    chosen.deviceName,
-                                                    startSec,
-                                                    chosen.ownerUsername
-                                                )
-                                            }
-                                            .setNegativeButton("Cancel", null)
-                                            .show()
-                                    }
-                                }
-                                .setNegativeButton("Cancel", null)
-                                .show()
+                    if (ownDevices.isEmpty() && otherByOwner.isEmpty()) {
+                        Toast.makeText(applicationContext, "No Desktop connected", Toast.LENGTH_SHORT).show()
+                        return@runOnUiThread
+                    }
+                    val labels = mutableListOf<String>()
+                    val actions = mutableListOf<() -> Unit>()
+                    for (d in ownDevices) {
+                        labels.add("My Device: ${d.deviceName}")
+                        actions.add {
+                            dispatchDesktopContinue(item.relativePath, d.deviceId, d.deviceName, startSec, "")
                         }
                     }
+                    for ((owner, devs) in otherByOwner) {
+                        val label = if (devs.size == 1) {
+                            "Other User: @$owner (${devs[0].deviceName})"
+                        } else {
+                            "Other User: @$owner (${devs.size} devices)"
+                        }
+                        labels.add(label)
+                        actions.add {
+                            if (devs.size == 1) {
+                                confirmCrossDesktopSend(item.relativePath, devs[0], startSec)
+                            } else {
+                                val devLabels = devs.map { it.deviceName }.toTypedArray()
+                                AlertDialog.Builder(this)
+                                    .setTitle("@$owner Devices")
+                                    .setItems(devLabels) { subDlg, whichDev ->
+                                        subDlg.dismiss()
+                                        confirmCrossDesktopSend(item.relativePath, devs[whichDev], startSec)
+                                    }
+                                    .setNegativeButton("Cancel", null)
+                                    .show()
+                            }
+                        }
+                    }
+                    AlertDialog.Builder(this)
+                        .setTitle("Open on Desktop")
+                        .setItems(labels.toTypedArray()) { dlg, which ->
+                            dlg.dismiss()
+                            actions[which].invoke()
+                        }
+                        .setNegativeButton("Cancel", null)
+                        .show()
                 }
             } catch (_: Exception) {
                 runOnUiThread {
@@ -847,6 +976,18 @@ class NativeVideoPlayerActivity : AppCompatActivity() {
                 try { conn?.disconnect() } catch (_: Exception) {}
             }
         }.start()
+    }
+
+    private fun confirmCrossDesktopSend(relPath: String, target: DesktopTargetEntry, startSec: Long) {
+        AlertDialog.Builder(this)
+            .setTitle("Confirm Send to Other Account")
+            .setMessage("Send video to ${target.deviceName} (@${target.ownerUsername})? The recipient has 60 seconds to approve.")
+            .setPositiveButton("Send Request") { dlg, _ ->
+                dlg.dismiss()
+                dispatchDesktopContinue(relPath, target.deviceId, target.deviceName, startSec, target.ownerUsername)
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
     }
 
     private fun dispatchDesktopContinue(
