@@ -203,6 +203,18 @@ if app_el is not None:
         d = ET.SubElement(inf, "data")
         d.set(attr("mimeType"), "text/plain")
 
+    existing_providers = {el.get(attr("authorities")) for el in app_el.findall("provider")}
+    fp_auth = "${applicationId}.myserverfileprovider"
+    if fp_auth not in existing_providers:
+        prov = ET.SubElement(app_el, "provider")
+        prov.set(attr("name"), "androidx.core.content.FileProvider")
+        prov.set(attr("authorities"), fp_auth)
+        prov.set(attr("exported"), "false")
+        prov.set(attr("grantUriPermissions"), "true")
+        md = ET.SubElement(prov, "meta-data")
+        md.set(attr("name"), "android.support.FILE_PROVIDER_PATHS")
+        md.set(attr("resource"), "@xml/myserver_file_paths")
+
 tree.write(manifest_path, encoding="utf-8", xml_declaration=True)
 print(f"Merged MyServer Android manifest attributes into {manifest_path}")
 PY

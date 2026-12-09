@@ -6657,9 +6657,9 @@
               <div class="panel-card-header">
                 <div>
                   <h2 class="t-heading" id="lblSettingsUpdateTitle">App Updates</h2>
-                  <p class="t-meta" id="androidAppUpdateDetail">Installed: v0.1.8</p>
+                  <p class="t-meta" id="androidAppUpdateDetail">Installed: v0.1.9</p>
                 </div>
-                <span class="chip mono" id="androidAppVersionChip">v0.1.8</span>
+                <span class="chip mono" id="androidAppVersionChip">v0.1.9</span>
               </div>
               <div class="settings-actions-row">
                 <button type="button" class="btn btn-sec btn-sm" onclick="checkAndroidAppUpdate()">Check for updates</button>
@@ -10982,6 +10982,8 @@
         openPdfViewer(fakeItem);
       } else if (isTextExtension(extVal)) {
         openTextPreview(fakeItem);
+      } else if (window.MyServerNativeAndroid && typeof window.MyServerNativeAndroid.openWithExternalApp === 'function') {
+        openItemInExternalApp(fakeItem);
       } else {
         downloadItem(fakeItem);
       }
@@ -13175,6 +13177,8 @@
         openPdfViewer(item);
       } else if (isTextExtension(item.extension)) {
         openTextPreview(item);
+      } else if (window.MyServerNativeAndroid && typeof window.MyServerNativeAndroid.openWithExternalApp === 'function') {
+        openItemInExternalApp(item);
       } else {
         downloadItem(item);
       }
@@ -13184,6 +13188,13 @@
     function buildActionsForItem(item) {
       const actions = [];
       if (!item.is_dir) {
+        if (window.MyServerNativeAndroid && typeof window.MyServerNativeAndroid.openWithExternalApp === 'function') {
+          actions.push({
+            id: 'open_with',
+            label: currentLang === 'id' ? 'Buka dengan Aplikasi Lain' : 'Open with...',
+            fn: () => openItemInExternalApp(item),
+          });
+        }
         actions.push({ id: 'download', label: t('downloadFile'), fn: () => downloadItem(item) });
       } else if (item.relative_path && currentPath !== '.trash') {
         const pinned = isFolderPinned(item.relative_path);
@@ -13355,19 +13366,26 @@
       document.body.removeChild(a);
     }
 
+    function openItemInExternalApp(item) {
+      if (!item || item.is_dir) return;
+      const dlUrl = withAuthToken(`${backendOrigin}/api/v1/storage/download?path=${encodeURIComponent(item.relative_path)}`);
+      if (window.MyServerNativeAndroid && typeof window.MyServerNativeAndroid.openWithExternalApp === 'function') {
+        window.MyServerNativeAndroid.openWithExternalApp(dlUrl, item.name || 'file', authToken || '');
+        return;
+      }
+      downloadItem(item);
+    }
+
     async function openInLaptop(item) {
       downloadItem(item);
     }
 
-    async function openItemOnDesktop(item) {
-      if (!item || !item.relative_path) return;
+    async function dispatchOpenItemOnDesktop(item, deviceId, deviceName) {
       try {
-        let devId = '';
-        try { devId = localStorage.getItem('myserver_desktop_device_id') || ''; } catch (e) {}
         const res = await authFetch(`${backendOrigin}/api/v1/storage/open-on-desktop`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ path: item.relative_path, device_id: devId }),
+          body: JSON.stringify({ path: item.relative_path, device_id: deviceId || '' }),
         });
         if (!res.ok) {
           const errData = await res.json().catch(() => ({}));
@@ -13376,10 +13394,81 @@
         }
         const data = await res.json().catch(() => ({}));
         if (data && Number(data.delivered || 0) > 0) {
-          showToast(currentLang === 'id' ? 'Membuka di Desktop...' : 'Opening on Desktop...');
+          const targetLabel = deviceName ? ` (${deviceName})` : '';
+          showToast(currentLang === 'id' ? `Membuka di Desktop${targetLabel}...` : `Opening on Desktop${targetLabel}...`);
         } else {
           showToast(currentLang === 'id' ? 'MyServer Desktop sedang tidak terhubung.' : 'MyServer Desktop is not connected.', true);
         }
+      } catch (e) {
+        showToast(currentLang === 'id' ? 'Gagal menghubungi Desktop.' : 'Failed to reach Desktop.', true);
+      }
+    }
+
+    function showDesktopTargetPicker(item, targets) {
+      let modal = document.getElementById('desktopTargetPickerModal');
+      if (!modal) {
+        modal = document.createElement('div');
+        modal.id = 'desktopTargetPickerModal';
+        modal.className = 'modal-backdrop';
+        modal.setAttribute('role', 'dialog');
+        modal.setAttribute('aria-modal', 'true');
+        modal.onclick = (ev) => { if (ev.target === modal) modal.classList.remove('active'); };
+        modal.innerHTML = `<div class="modal-card" style="max-width:380px;width:92%;" onclick="event.stopPropagation()">
+          <div class="modal-header">
+            <h3 class="t-heading" id="desktopTargetPickerTitle">Choose Target Desktop</h3>
+            <button type="button" class="icon-btn" aria-label="Close" onclick="document.getElementById('desktopTargetPickerModal').classList.remove('active')">&times;</button>
+          </div>
+          <div class="modal-body" id="desktopTargetPickerList" style="display:flex;flex-direction:column;gap:8px;padding-top:8px;"></div>
+        </div>`;
+        document.body.appendChild(modal);
+      }
+      const titleEl = document.getElementById('desktopTargetPickerTitle');
+      if (titleEl) titleEl.textContent = currentLang === 'id' ? 'Pilih Desktop Tujuan' : 'Choose Target Desktop';
+      const listEl = document.getElementById('desktopTargetPickerList');
+      if (listEl) {
+        listEl.innerHTML = '';
+        targets.forEach((tgt) => {
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'btn btn-sec btn-block';
+          btn.style.cssText = 'justify-content:flex-start;min-height:44px;text-align:left;';
+          btn.textContent = tgt.device_name || tgt.device_id;
+          btn.onclick = () => {
+            modal.classList.remove('active');
+            dispatchOpenItemOnDesktop(item, tgt.device_id, tgt.device_name || '');
+          };
+          listEl.appendChild(btn);
+        });
+      }
+      modal.classList.add('active');
+    }
+
+    async function openItemOnDesktop(item) {
+      if (!item || !item.relative_path) return;
+      try {
+        let localDevId = '';
+        try { localDevId = localStorage.getItem('myserver_desktop_device_id') || ''; } catch (e) {}
+        const tRes = await authFetch(`${backendOrigin}/api/v1/storage/desktop-targets`);
+        if (tRes && tRes.ok) {
+          const tData = await tRes.json().catch(() => ({}));
+          const targets = Array.isArray(tData.targets) ? tData.targets : [];
+          if (!targets.length) {
+            showToast(currentLang === 'id' ? 'Tidak ada Desktop yang terhubung.' : 'No Desktop connected.', true);
+            return;
+          }
+          const matchedLocal = localDevId ? targets.find((x) => x.device_id === localDevId) : null;
+          if (matchedLocal) {
+            await dispatchOpenItemOnDesktop(item, matchedLocal.device_id, matchedLocal.device_name || '');
+            return;
+          }
+          if (targets.length === 1) {
+            await dispatchOpenItemOnDesktop(item, targets[0].device_id, targets[0].device_name || '');
+            return;
+          }
+          showDesktopTargetPicker(item, targets);
+          return;
+        }
+        await dispatchOpenItemOnDesktop(item, localDevId, '');
       } catch (e) {
         showToast(currentLang === 'id' ? 'Gagal menghubungi Desktop.' : 'Failed to reach Desktop.', true);
       }
@@ -16235,11 +16324,18 @@
     }
 
     function openActivePdfExternally(e) {
-      if (window.MyServerNativeAndroid && typeof window.MyServerNativeAndroid.downloadAndOpenFile === 'function' && activeViewerItem) {
-        if (e && typeof e.preventDefault === 'function') e.preventDefault();
+      if (window.MyServerNativeAndroid && activeViewerItem) {
         const dlUrl = withAuthToken(`${backendOrigin}/api/v1/storage/download?path=${encodeURIComponent(activeViewerItem.relative_path)}`);
-        window.MyServerNativeAndroid.downloadAndOpenFile(dlUrl, activeViewerItem.name || 'document.pdf', authToken || '');
-        return false;
+        if (typeof window.MyServerNativeAndroid.openWithExternalApp === 'function') {
+          if (e && typeof e.preventDefault === 'function') e.preventDefault();
+          window.MyServerNativeAndroid.openWithExternalApp(dlUrl, activeViewerItem.name || 'document.pdf', authToken || '');
+          return false;
+        }
+        if (typeof window.MyServerNativeAndroid.downloadAndOpenFile === 'function') {
+          if (e && typeof e.preventDefault === 'function') e.preventDefault();
+          window.MyServerNativeAndroid.downloadAndOpenFile(dlUrl, activeViewerItem.name || 'document.pdf', authToken || '');
+          return false;
+        }
       }
       return true;
     }
@@ -20998,12 +21094,12 @@
         const rel = await res.json();
         const latestTag = String(rel.tag_name || '').trim();
         const apkAsset = (rel.assets || []).find((a) => String(a.name || '').endsWith('.apk'));
-        if (latestTag && latestTag !== 'v0.1.8') {
+        if (latestTag && latestTag !== 'v0.1.9') {
           latestAndroidApkUrl = (apkAsset && apkAsset.browser_download_url) || rel.html_url;
-          if (detail) detail.textContent = `New Android version available: ${latestTag} (installed: v0.1.8)`;
+          if (detail) detail.textContent = `New Android version available: ${latestTag} (installed: v0.1.9)`;
           if (dlBtn) dlBtn.style.display = 'inline-flex';
         } else {
-          if (detail) detail.textContent = 'You are running the latest MyServer Android version (v0.1.8).';
+          if (detail) detail.textContent = 'You are running the latest MyServer Android version (v0.1.9).';
           if (dlBtn) dlBtn.style.display = 'none';
         }
       } catch (e) {

@@ -40,6 +40,7 @@ import androidx.activity.OnBackPressedCallback
 import androidx.core.app.ActivityCompat
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -83,6 +84,7 @@ class MainActivity : TauriActivity() {
         applySystemBarAppearance(isLight = true)
         handleIncomingShareIntent(intent)
         requestMissingSyncPermissions()
+        Thread { pruneOpenCacheDir() }.start()
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -353,16 +355,205 @@ class MainActivity : TauriActivity() {
     }
 
     private fun guessMimeType(filename: String, headerMime: String?): String {
+        val ext = filename.substringAfterLast('.', "").lowercase()
+        val explicit = when (ext) {
+            "docx" -> "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+            "doc" -> "application/msword"
+            "xlsx" -> "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+            "xls" -> "application/vnd.ms-excel"
+            "pptx" -> "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+            "ppt" -> "application/vnd.ms-powerpoint"
+            "odt" -> "application/vnd.oasis.opendocument.text"
+            "ods" -> "application/vnd.oasis.opendocument.spreadsheet"
+            "odp" -> "application/vnd.oasis.opendocument.presentation"
+            "pdf" -> "application/pdf"
+            "epub" -> "application/epub+zip"
+            "rtf" -> "application/rtf"
+            "csv" -> "text/csv"
+            "zip" -> "application/zip"
+            "rar" -> "application/vnd.rar"
+            "7z" -> "application/x-7z-compressed"
+            else -> ""
+        }
+        if (explicit.isNotEmpty()) return explicit
         val cleanHeader = headerMime?.substringBefore(';')?.trim().orEmpty()
         if (cleanHeader.isNotEmpty() && cleanHeader != "application/octet-stream") {
             return cleanHeader
         }
-        val ext = filename.substringAfterLast('.', "").lowercase()
         if (ext.isNotEmpty()) {
             val fromMap = MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext)
             if (!fromMap.isNullOrBlank()) return fromMap
         }
         return if (cleanHeader.isNotEmpty()) cleanHeader else "application/octet-stream"
+    }
+
+    private fun pruneOpenCacheDir() {
+        try {
+            val rootDir = File(cacheDir, "open_cache")
+            if (!rootDir.exists() || !rootDir.isDirectory) return
+            val now = System.currentTimeMillis()
+            val maxAgeMs = 86_400_000L
+            val maxBytes = 256L * 1024L * 1024L
+            val files = mutableListOf<File>()
+            fun collect(dir: File) {
+                dir.listFiles()?.forEach { f ->
+                    if (f.isDirectory) collect(f) else files.add(f)
+                }
+            }
+            collect(rootDir)
+            val kept = mutableListOf<File>()
+            var total = 0L
+            for (f in files) {
+                if (now - f.lastModified() > maxAgeMs) {
+                    try { f.delete() } catch (_: Exception) {}
+                } else {
+                    kept.add(f)
+                    total += f.length()
+                }
+            }
+            if (total > maxBytes) {
+                kept.sortBy { it.lastModified() }
+                for (f in kept) {
+                    if (total <= maxBytes) break
+                    val sz = f.length()
+                    if (try { f.delete() } catch (_: Exception) { false }) {
+                        total -= sz
+                    }
+                }
+            }
+            fun removeEmpty(dir: File) {
+                dir.listFiles()?.forEach { child ->
+                    if (child.isDirectory) {
+                        removeEmpty(child)
+                        if (child.listFiles()?.isEmpty() == true) {
+                            try { child.delete() } catch (_: Exception) {}
+                        }
+                    }
+                }
+            }
+            removeEmpty(rootDir)
+        } catch (_: Exception) {
+        }
+    }
+
+    fun openWithExternalApp(url: String, filename: String, authToken: String) {
+        val safeName = sanitizeDownloadFilename(filename)
+        runOnUiThread {
+            try {
+                Toast.makeText(applicationContext, "Opening $safeName...", Toast.LENGTH_SHORT).show()
+            } catch (_: Exception) {
+            }
+        }
+        Thread {
+            var conn: HttpURLConnection? = null
+            var partFile: File? = null
+            try {
+                pruneOpenCacheDir()
+                val maxCacheBytes = 256L * 1024L * 1024L
+                conn = (URL(url).openConnection() as HttpURLConnection).apply {
+                    connectTimeout = 15000
+                    readTimeout = 60000
+                    instanceFollowRedirects = true
+                    requestMethod = "GET"
+                    if (authToken.isNotBlank()) {
+                        setRequestProperty("Authorization", "Bearer $authToken")
+                    }
+                }
+                val code = conn.responseCode
+                if (code !in 200..299) {
+                    throw IllegalStateException("HTTP $code")
+                }
+                val contentLen = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                    conn.contentLengthLong
+                } else {
+                    conn.contentLength.toLong()
+                }
+                if (contentLen > maxCacheBytes) {
+                    runOnUiThread {
+                        Toast.makeText(
+                            applicationContext,
+                            "File is too large (> 256 MB) to open directly. Use Download instead.",
+                            Toast.LENGTH_LONG
+                        ).show()
+                    }
+                    return@Thread
+                }
+                val mimeType = guessMimeType(safeName, conn.contentType)
+                val keyHash = Integer.toHexString(url.hashCode())
+                val targetDir = File(File(cacheDir, "open_cache"), keyHash)
+                if (!targetDir.exists()) targetDir.mkdirs()
+                val destFile = File(targetDir, safeName)
+                val tmp = File(targetDir, ".open_${System.currentTimeMillis()}.part")
+                partFile = tmp
+                val buf = ByteArray(65536)
+                var written = 0L
+                FileOutputStream(tmp).use { out ->
+                    conn.inputStream.use { inp ->
+                        while (true) {
+                            val n = inp.read(buf)
+                            if (n <= 0) break
+                            written += n.toLong()
+                            if (written > maxCacheBytes) {
+                                throw IllegalStateException("File exceeds 256 MB cache limit")
+                            }
+                            out.write(buf, 0, n)
+                        }
+                        out.flush()
+                    }
+                }
+                if (destFile.exists()) {
+                    try { destFile.delete() } catch (_: Exception) {}
+                }
+                if (!tmp.renameTo(destFile)) {
+                    tmp.copyTo(destFile, overwrite = true)
+                    tmp.delete()
+                }
+                partFile = null
+                val contentUri = FileProvider.getUriForFile(
+                    this,
+                    "$packageName.myserverfileprovider",
+                    destFile
+                )
+                runOnUiThread {
+                    try {
+                        val viewIntent = Intent(Intent.ACTION_VIEW).apply {
+                            setDataAndType(contentUri, mimeType)
+                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                        val chooser = Intent.createChooser(viewIntent, "Open with").apply {
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                        startActivity(chooser)
+                    } catch (_: Exception) {
+                        try {
+                            val fallback = Intent(Intent.ACTION_VIEW).apply {
+                                setDataAndType(contentUri, "*/*")
+                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+                            }
+                            startActivity(Intent.createChooser(fallback, "Open with").apply {
+                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            })
+                        } catch (_: Exception) {
+                            Toast.makeText(
+                                applicationContext,
+                                "No app found to open $safeName",
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        }
+                    }
+                }
+            } catch (_: Exception) {
+                try { partFile?.delete() } catch (_: Exception) {}
+                runOnUiThread {
+                    try {
+                        Toast.makeText(applicationContext, "Could not open $safeName", Toast.LENGTH_SHORT).show()
+                    } catch (_: Exception) {
+                    }
+                }
+            } finally {
+                try { conn?.disconnect() } catch (_: Exception) {}
+            }
+        }.start()
     }
 
     private fun ensureDownloadNotificationChannel() {
@@ -864,6 +1055,11 @@ class MainActivity : TauriActivity() {
                 authToken = authToken,
                 openAfter = true
             )
+        }
+
+        @JavascriptInterface
+        fun openWithExternalApp(url: String, filename: String, authToken: String) {
+            activity.openWithExternalApp(url = url, filename = filename, authToken = authToken)
         }
 
         @JavascriptInterface
