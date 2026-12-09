@@ -60,6 +60,7 @@ class MainActivity : TauriActivity() {
     }
 
     private var activeWebView: WebView? = null
+    private var backCallbackRegistered: Boolean = false
     private var customFullscreenView: View? = null
     private var customFullscreenContainer: FrameLayout? = null
     private var customViewCallback: WebChromeClient.CustomViewCallback? = null
@@ -76,7 +77,6 @@ class MainActivity : TauriActivity() {
         }
 
         super.onCreate(savedInstanceState)
-        onBackPressedDispatcher.addCallback(this, fullscreenBackCallback)
         WindowCompat.setDecorFitsSystemWindows(window, false)
         window.statusBarColor = Color.TRANSPARENT
         window.navigationBarColor = Color.TRANSPARENT
@@ -93,6 +93,7 @@ class MainActivity : TauriActivity() {
 
     override fun onResume() {
         super.onResume()
+        activeWebView?.let { ensureFullscreenChromeClient(it) }
         if (!ClipboardSyncService.isRunning &&
             ClipboardSyncClient.isAnySyncEnabled(this) &&
             ClipboardSyncClient.getBackendUrl(this).isNotEmpty() &&
@@ -143,6 +144,10 @@ class MainActivity : TauriActivity() {
     override fun onWebViewCreate(webView: WebView) {
         super.onWebViewCreate(webView)
         activeWebView = webView
+        if (!backCallbackRegistered) {
+            backCallbackRegistered = true
+            onBackPressedDispatcher.addCallback(this, fullscreenBackCallback)
+        }
         webView.settings.textZoom = 100
         webView.addJavascriptInterface(NativeAndroidBridge(this), "MyServerNativeAndroid")
 
@@ -156,100 +161,111 @@ class MainActivity : TauriActivity() {
             startNativeDownload(url = url, filename = guessed, authToken = "")
         }
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val origChrome = webView.webChromeClient
-            webView.webChromeClient = object : WebChromeClient() {
-                override fun onShowCustomView(view: View?, callback: CustomViewCallback?) {
-                    if (view != null) {
-                        enterCustomFullscreen(view, callback)
-                    } else {
-                        callback?.onCustomViewHidden()
-                    }
-                }
+        // Wry calls webView.setWebChromeClient(RustWebChromeClient) AFTER onWebViewCreate().
+        // Post onto the UI queue so we wrap RustWebChromeClient instead of being overwritten by it.
+        webView.post { ensureFullscreenChromeClient(webView) }
+        webView.postDelayed({ ensureFullscreenChromeClient(webView) }, 400L)
+    }
 
-                override fun onHideCustomView() {
-                    exitCustomFullscreen()
-                }
+    private fun ensureFullscreenChromeClient(webView: WebView) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+        val current = webView.webChromeClient
+        if (current is FullscreenWebChromeClient) return
+        webView.webChromeClient = FullscreenWebChromeClient(current)
+    }
 
-                override fun onShowFileChooser(
-                    wv: WebView?,
-                    filePathCallback: ValueCallback<Array<Uri>>?,
-                    fileChooserParams: FileChooserParams?
-                ): Boolean {
-                    return origChrome?.onShowFileChooser(wv, filePathCallback, fileChooserParams)
-                        ?: super.onShowFileChooser(wv, filePathCallback, fileChooserParams)
-                }
+    private inner class FullscreenWebChromeClient(
+        private val origChrome: WebChromeClient?
+    ) : WebChromeClient() {
+        override fun onShowCustomView(view: View?, callback: CustomViewCallback?) {
+            if (view != null) {
+                enterCustomFullscreen(view, callback)
+            } else {
+                callback?.onCustomViewHidden()
+            }
+        }
 
-                override fun onPermissionRequest(request: PermissionRequest?) {
-                    if (origChrome != null) {
-                        origChrome.onPermissionRequest(request)
-                    } else {
-                        super.onPermissionRequest(request)
-                    }
-                }
+        override fun onHideCustomView() {
+            exitCustomFullscreen()
+        }
 
-                override fun onGeolocationPermissionsShowPrompt(
-                    origin: String?,
-                    callback: GeolocationPermissions.Callback?
-                ) {
-                    if (origChrome != null) {
-                        origChrome.onGeolocationPermissionsShowPrompt(origin, callback)
-                    } else {
-                        super.onGeolocationPermissionsShowPrompt(origin, callback)
-                    }
-                }
+        override fun onShowFileChooser(
+            wv: WebView?,
+            filePathCallback: ValueCallback<Array<Uri>>?,
+            fileChooserParams: FileChooserParams?
+        ): Boolean {
+            return origChrome?.onShowFileChooser(wv, filePathCallback, fileChooserParams)
+                ?: super.onShowFileChooser(wv, filePathCallback, fileChooserParams)
+        }
 
-                override fun onJsAlert(
-                    view: WebView?,
-                    url: String?,
-                    message: String?,
-                    result: JsResult?
-                ): Boolean {
-                    return origChrome?.onJsAlert(view, url, message, result)
-                        ?: super.onJsAlert(view, url, message, result)
-                }
+        override fun onPermissionRequest(request: PermissionRequest?) {
+            if (origChrome != null) {
+                origChrome.onPermissionRequest(request)
+            } else {
+                super.onPermissionRequest(request)
+            }
+        }
 
-                override fun onJsConfirm(
-                    view: WebView?,
-                    url: String?,
-                    message: String?,
-                    result: JsResult?
-                ): Boolean {
-                    return origChrome?.onJsConfirm(view, url, message, result)
-                        ?: super.onJsConfirm(view, url, message, result)
-                }
+        override fun onGeolocationPermissionsShowPrompt(
+            origin: String?,
+            callback: GeolocationPermissions.Callback?
+        ) {
+            if (origChrome != null) {
+                origChrome.onGeolocationPermissionsShowPrompt(origin, callback)
+            } else {
+                super.onGeolocationPermissionsShowPrompt(origin, callback)
+            }
+        }
 
-                override fun onJsPrompt(
-                    view: WebView?,
-                    url: String?,
-                    message: String?,
-                    defaultValue: String?,
-                    result: JsPromptResult?
-                ): Boolean {
-                    return origChrome?.onJsPrompt(view, url, message, defaultValue, result)
-                        ?: super.onJsPrompt(view, url, message, defaultValue, result)
-                }
+        override fun onJsAlert(
+            view: WebView?,
+            url: String?,
+            message: String?,
+            result: JsResult?
+        ): Boolean {
+            return origChrome?.onJsAlert(view, url, message, result)
+                ?: super.onJsAlert(view, url, message, result)
+        }
 
-                override fun onConsoleMessage(consoleMessage: ConsoleMessage?): Boolean {
-                    return origChrome?.onConsoleMessage(consoleMessage)
-                        ?: super.onConsoleMessage(consoleMessage)
-                }
+        override fun onJsConfirm(
+            view: WebView?,
+            url: String?,
+            message: String?,
+            result: JsResult?
+        ): Boolean {
+            return origChrome?.onJsConfirm(view, url, message, result)
+                ?: super.onJsConfirm(view, url, message, result)
+        }
 
-                override fun onProgressChanged(view: WebView?, newProgress: Int) {
-                    if (origChrome != null) {
-                        origChrome.onProgressChanged(view, newProgress)
-                    } else {
-                        super.onProgressChanged(view, newProgress)
-                    }
-                }
+        override fun onJsPrompt(
+            view: WebView?,
+            url: String?,
+            message: String?,
+            defaultValue: String?,
+            result: JsPromptResult?
+        ): Boolean {
+            return origChrome?.onJsPrompt(view, url, message, defaultValue, result)
+                ?: super.onJsPrompt(view, url, message, defaultValue, result)
+        }
 
-                override fun onReceivedTitle(view: WebView?, title: String?) {
-                    if (origChrome != null) {
-                        origChrome.onReceivedTitle(view, title)
-                    } else {
-                        super.onReceivedTitle(view, title)
-                    }
-                }
+        override fun onConsoleMessage(consoleMessage: ConsoleMessage?): Boolean {
+            return origChrome?.onConsoleMessage(consoleMessage)
+                ?: super.onConsoleMessage(consoleMessage)
+        }
+
+        override fun onProgressChanged(view: WebView?, newProgress: Int) {
+            if (origChrome != null) {
+                origChrome.onProgressChanged(view, newProgress)
+            } else {
+                super.onProgressChanged(view, newProgress)
+            }
+        }
+
+        override fun onReceivedTitle(view: WebView?, title: String?) {
+            if (origChrome != null) {
+                origChrome.onReceivedTitle(view, title)
+            } else {
+                super.onReceivedTitle(view, title)
             }
         }
     }
