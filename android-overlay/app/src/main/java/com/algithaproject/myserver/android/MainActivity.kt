@@ -1,35 +1,73 @@
 package com.algithaproject.myserver.android
 
 import android.Manifest
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import android.graphics.Color
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Environment
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
+import android.provider.MediaStore
 import android.system.Os
+import android.view.View
+import android.view.ViewGroup
+import android.webkit.ConsoleMessage
+import android.webkit.GeolocationPermissions
 import android.webkit.JavascriptInterface
+import android.webkit.JsPromptResult
+import android.webkit.JsResult
+import android.webkit.MimeTypeMap
+import android.webkit.PermissionRequest
+import android.webkit.URLUtil
+import android.webkit.ValueCallback
+import android.webkit.WebChromeClient
 import android.webkit.WebView
+import android.widget.FrameLayout
+import android.widget.Toast
+import androidx.activity.OnBackPressedCallback
 import androidx.core.app.ActivityCompat
+import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.File
+import java.io.FileOutputStream
+import java.net.HttpURLConnection
+import java.net.URL
+import java.util.concurrent.atomic.AtomicInteger
 
 class MainActivity : TauriActivity() {
 
     companion object {
         private const val REQ_MEDIA_PERMS = 4108
+        private const val DOWNLOAD_CHANNEL_ID = "myserver_downloads"
+        private val downloadNotifSeq = AtomicInteger(5200)
     }
 
     private var activeWebView: WebView? = null
+    private var customFullscreenView: View? = null
+    private var customFullscreenContainer: FrameLayout? = null
+    private var customViewCallback: WebChromeClient.CustomViewCallback? = null
+    private val fullscreenBackCallback = object : OnBackPressedCallback(false) {
+        override fun handleOnBackPressed() {
+            exitCustomFullscreen()
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         try {
@@ -38,6 +76,7 @@ class MainActivity : TauriActivity() {
         }
 
         super.onCreate(savedInstanceState)
+        onBackPressedDispatcher.addCallback(this, fullscreenBackCallback)
         WindowCompat.setDecorFitsSystemWindows(window, false)
         window.statusBarColor = Color.TRANSPARENT
         window.navigationBarColor = Color.TRANSPARENT
@@ -106,6 +145,394 @@ class MainActivity : TauriActivity() {
         activeWebView = webView
         webView.settings.textZoom = 100
         webView.addJavascriptInterface(NativeAndroidBridge(this), "MyServerNativeAndroid")
+
+        webView.setDownloadListener { url, _, contentDisposition, mimetype, _ ->
+            if (url.isNullOrBlank() || url.startsWith("blob:", ignoreCase = true)) return@setDownloadListener
+            val guessed = try {
+                URLUtil.guessFileName(url, contentDisposition, mimetype)
+            } catch (_: Exception) {
+                "download"
+            }
+            startNativeDownload(url = url, filename = guessed, authToken = "")
+        }
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val origChrome = webView.webChromeClient
+            webView.webChromeClient = object : WebChromeClient() {
+                override fun onShowCustomView(view: View?, callback: CustomViewCallback?) {
+                    if (view != null) {
+                        enterCustomFullscreen(view, callback)
+                    } else {
+                        callback?.onCustomViewHidden()
+                    }
+                }
+
+                override fun onHideCustomView() {
+                    exitCustomFullscreen()
+                }
+
+                override fun onShowFileChooser(
+                    wv: WebView?,
+                    filePathCallback: ValueCallback<Array<Uri>>?,
+                    fileChooserParams: FileChooserParams?
+                ): Boolean {
+                    return origChrome?.onShowFileChooser(wv, filePathCallback, fileChooserParams)
+                        ?: super.onShowFileChooser(wv, filePathCallback, fileChooserParams)
+                }
+
+                override fun onPermissionRequest(request: PermissionRequest?) {
+                    if (origChrome != null) {
+                        origChrome.onPermissionRequest(request)
+                    } else {
+                        super.onPermissionRequest(request)
+                    }
+                }
+
+                override fun onGeolocationPermissionsShowPrompt(
+                    origin: String?,
+                    callback: GeolocationPermissions.Callback?
+                ) {
+                    if (origChrome != null) {
+                        origChrome.onGeolocationPermissionsShowPrompt(origin, callback)
+                    } else {
+                        super.onGeolocationPermissionsShowPrompt(origin, callback)
+                    }
+                }
+
+                override fun onJsAlert(
+                    view: WebView?,
+                    url: String?,
+                    message: String?,
+                    result: JsResult?
+                ): Boolean {
+                    return origChrome?.onJsAlert(view, url, message, result)
+                        ?: super.onJsAlert(view, url, message, result)
+                }
+
+                override fun onJsConfirm(
+                    view: WebView?,
+                    url: String?,
+                    message: String?,
+                    result: JsResult?
+                ): Boolean {
+                    return origChrome?.onJsConfirm(view, url, message, result)
+                        ?: super.onJsConfirm(view, url, message, result)
+                }
+
+                override fun onJsPrompt(
+                    view: WebView?,
+                    url: String?,
+                    message: String?,
+                    defaultValue: String?,
+                    result: JsPromptResult?
+                ): Boolean {
+                    return origChrome?.onJsPrompt(view, url, message, defaultValue, result)
+                        ?: super.onJsPrompt(view, url, message, defaultValue, result)
+                }
+
+                override fun onConsoleMessage(consoleMessage: ConsoleMessage?): Boolean {
+                    return origChrome?.onConsoleMessage(consoleMessage)
+                        ?: super.onConsoleMessage(consoleMessage)
+                }
+
+                override fun onProgressChanged(view: WebView?, newProgress: Int) {
+                    if (origChrome != null) {
+                        origChrome.onProgressChanged(view, newProgress)
+                    } else {
+                        super.onProgressChanged(view, newProgress)
+                    }
+                }
+
+                override fun onReceivedTitle(view: WebView?, title: String?) {
+                    if (origChrome != null) {
+                        origChrome.onReceivedTitle(view, title)
+                    } else {
+                        super.onReceivedTitle(view, title)
+                    }
+                }
+            }
+        }
+    }
+
+    override fun onDestroy() {
+        exitCustomFullscreen()
+        super.onDestroy()
+    }
+
+    private fun enterCustomFullscreen(view: View, callback: WebChromeClient.CustomViewCallback?) {
+        runOnUiThread {
+            if (customFullscreenView != null) {
+                try { callback?.onCustomViewHidden() } catch (_: Exception) {}
+                return@runOnUiThread
+            }
+            customFullscreenView = view
+            customViewCallback = callback
+            val container = FrameLayout(this).apply {
+                setBackgroundColor(Color.BLACK)
+                isClickable = true
+                isFocusable = true
+                addView(
+                    view,
+                    FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.MATCH_PARENT
+                    )
+                )
+            }
+            customFullscreenContainer = container
+            try {
+                (window.decorView as? ViewGroup)?.addView(
+                    container,
+                    ViewGroup.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.MATCH_PARENT
+                    )
+                )
+                requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                val controller = WindowInsetsControllerCompat(window, window.decorView)
+                controller.systemBarsBehavior =
+                    WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                controller.hide(WindowInsetsCompat.Type.systemBars())
+                fullscreenBackCallback.isEnabled = true
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    private fun exitCustomFullscreen() {
+        runOnUiThread {
+            val container = customFullscreenContainer
+            val cb = customViewCallback
+            customFullscreenView = null
+            customFullscreenContainer = null
+            customViewCallback = null
+            fullscreenBackCallback.isEnabled = false
+            if (container != null) {
+                try {
+                    container.removeAllViews()
+                    (window.decorView as? ViewGroup)?.removeView(container)
+                } catch (_: Exception) {
+                }
+            }
+            if (cb != null) {
+                try { cb.onCustomViewHidden() } catch (_: Exception) {}
+            }
+            try {
+                requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+                val controller = WindowInsetsControllerCompat(window, window.decorView)
+                controller.show(WindowInsetsCompat.Type.systemBars())
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    private fun sanitizeDownloadFilename(raw: String): String {
+        val base = raw.trim()
+            .substringAfterLast('/')
+            .substringAfterLast('\\')
+            .replace(Regex("[\\x00-\\x1F:*?\"<>|]"), "_")
+            .replace("..", "_")
+            .trim()
+        return base.ifEmpty { "download_${System.currentTimeMillis()}" }
+    }
+
+    private fun guessMimeType(filename: String, headerMime: String?): String {
+        val cleanHeader = headerMime?.substringBefore(';')?.trim().orEmpty()
+        if (cleanHeader.isNotEmpty() && cleanHeader != "application/octet-stream") {
+            return cleanHeader
+        }
+        val ext = filename.substringAfterLast('.', "").lowercase()
+        if (ext.isNotEmpty()) {
+            val fromMap = MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext)
+            if (!fromMap.isNullOrBlank()) return fromMap
+        }
+        return if (cleanHeader.isNotEmpty()) cleanHeader else "application/octet-stream"
+    }
+
+    private fun ensureDownloadNotificationChannel() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+        try {
+            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+            if (nm.getNotificationChannel(DOWNLOAD_CHANNEL_ID) == null) {
+                val ch = NotificationChannel(
+                    DOWNLOAD_CHANNEL_ID,
+                    "Downloads",
+                    NotificationManager.IMPORTANCE_DEFAULT
+                )
+                nm.createNotificationChannel(ch)
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun postDownloadCompleteNotification(filename: String, savedUri: Uri?, mimeType: String) {
+        try {
+            ensureDownloadNotificationChannel()
+            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+            val builder = NotificationCompat.Builder(this, DOWNLOAD_CHANNEL_ID)
+                .setSmallIcon(android.R.drawable.stat_sys_download_done)
+                .setContentTitle("Download complete")
+                .setContentText("$filename saved to Downloads/MyServer")
+                .setAutoCancel(true)
+            if (savedUri != null) {
+                val openIntent = Intent(Intent.ACTION_VIEW).apply {
+                    setDataAndType(savedUri, mimeType)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                } else {
+                    PendingIntent.FLAG_UPDATE_CURRENT
+                }
+                val pi = PendingIntent.getActivity(
+                    this,
+                    downloadNotifSeq.incrementAndGet(),
+                    openIntent,
+                    flags
+                )
+                builder.setContentIntent(pi)
+            }
+            nm.notify(downloadNotifSeq.incrementAndGet(), builder.build())
+        } catch (_: Exception) {
+        }
+    }
+
+    fun startNativeDownload(
+        url: String,
+        filename: String,
+        authToken: String,
+        postJsonBody: String? = null,
+        openAfter: Boolean = false
+    ) {
+        val initialName = sanitizeDownloadFilename(filename)
+        runOnUiThread {
+            try {
+                Toast.makeText(applicationContext, "Downloading $initialName...", Toast.LENGTH_SHORT).show()
+            } catch (_: Exception) {
+            }
+        }
+        Thread {
+            var conn: HttpURLConnection? = null
+            var pendingUri: Uri? = null
+            try {
+                conn = (URL(url).openConnection() as HttpURLConnection).apply {
+                    connectTimeout = 15000
+                    readTimeout = 60000
+                    instanceFollowRedirects = true
+                    if (authToken.isNotBlank()) {
+                        setRequestProperty("Authorization", "Bearer $authToken")
+                    }
+                    if (postJsonBody != null) {
+                        requestMethod = "POST"
+                        doOutput = true
+                        setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                        val bodyBytes = postJsonBody.toByteArray(Charsets.UTF_8)
+                        setFixedLengthStreamingMode(bodyBytes.size)
+                        outputStream.use { it.write(bodyBytes) }
+                    } else {
+                        requestMethod = "GET"
+                    }
+                }
+                val code = conn.responseCode
+                if (code !in 200..299) {
+                    throw IllegalStateException("HTTP $code")
+                }
+                val disp = conn.getHeaderField("Content-Disposition")
+                val resolvedName = if (filename.isBlank() || filename == "download") {
+                    sanitizeDownloadFilename(URLUtil.guessFileName(url, disp, conn.contentType))
+                } else {
+                    initialName
+                }
+                val mimeType = guessMimeType(resolvedName, conn.contentType)
+                val buf = ByteArray(65536)
+                var savedUri: Uri? = null
+
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    val values = ContentValues().apply {
+                        put(MediaStore.Downloads.DISPLAY_NAME, resolvedName)
+                        put(MediaStore.Downloads.MIME_TYPE, mimeType)
+                        put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/MyServer")
+                        put(MediaStore.Downloads.IS_PENDING, 1)
+                    }
+                    val uri = contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                        ?: throw IllegalStateException("MediaStore insert failed")
+                    pendingUri = uri
+                    val outStream = contentResolver.openOutputStream(uri)
+                        ?: throw IllegalStateException("MediaStore output stream failed")
+                    outStream.use { out ->
+                        conn.inputStream.use { inp ->
+                            while (true) {
+                                val n = inp.read(buf)
+                                if (n <= 0) break
+                                out.write(buf, 0, n)
+                            }
+                            out.flush()
+                        }
+                    }
+                    val doneValues = ContentValues().apply {
+                        put(MediaStore.Downloads.IS_PENDING, 0)
+                    }
+                    contentResolver.update(uri, doneValues, null, null)
+                    pendingUri = null
+                    savedUri = uri
+                } else {
+                    @Suppress("DEPRECATION")
+                    val dir = File(
+                        Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
+                        "MyServer"
+                    )
+                    if (!dir.exists()) dir.mkdirs()
+                    var outFile = File(dir, resolvedName)
+                    if (outFile.exists()) {
+                        val dot = resolvedName.lastIndexOf('.')
+                        val stem = if (dot > 0) resolvedName.substring(0, dot) else resolvedName
+                        val ext = if (dot > 0) resolvedName.substring(dot) else ""
+                        outFile = File(dir, "${stem}_${System.currentTimeMillis()}$ext")
+                    }
+                    FileOutputStream(outFile).use { out ->
+                        conn.inputStream.use { inp ->
+                            while (true) {
+                                val n = inp.read(buf)
+                                if (n <= 0) break
+                                out.write(buf, 0, n)
+                            }
+                            out.flush()
+                        }
+                    }
+                }
+
+                postDownloadCompleteNotification(resolvedName, savedUri, mimeType)
+                runOnUiThread {
+                    try {
+                        Toast.makeText(
+                            applicationContext,
+                            "Saved to Downloads/MyServer/$resolvedName",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                        if (openAfter && savedUri != null) {
+                            val openIntent = Intent(Intent.ACTION_VIEW).apply {
+                                setDataAndType(savedUri, mimeType)
+                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+                            }
+                            startActivity(openIntent)
+                        }
+                    } catch (_: Exception) {
+                    }
+                }
+            } catch (_: Exception) {
+                if (pendingUri != null) {
+                    try { contentResolver.delete(pendingUri, null, null) } catch (_: Exception) {}
+                }
+                runOnUiThread {
+                    try {
+                        Toast.makeText(applicationContext, "Download failed", Toast.LENGTH_SHORT).show()
+                    } catch (_: Exception) {
+                    }
+                }
+            } finally {
+                try { conn?.disconnect() } catch (_: Exception) {}
+            }
+        }.start()
     }
 
     fun hasMediaPermission(): Boolean {
@@ -406,6 +833,31 @@ class MainActivity : TauriActivity() {
                 } catch (_: Exception) {
                 }
             }
+        }
+
+        @JavascriptInterface
+        fun downloadFile(url: String, filename: String, authToken: String) {
+            activity.startNativeDownload(url = url, filename = filename, authToken = authToken)
+        }
+
+        @JavascriptInterface
+        fun downloadAndOpenFile(url: String, filename: String, authToken: String) {
+            activity.startNativeDownload(
+                url = url,
+                filename = filename,
+                authToken = authToken,
+                openAfter = true
+            )
+        }
+
+        @JavascriptInterface
+        fun downloadZip(url: String, pathsJson: String, filename: String, authToken: String) {
+            activity.startNativeDownload(
+                url = url,
+                filename = filename,
+                authToken = authToken,
+                postJsonBody = pathsJson
+            )
         }
 
         @JavascriptInterface

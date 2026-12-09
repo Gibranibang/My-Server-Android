@@ -76,7 +76,8 @@ class ClipboardQuickSendActivity : Activity() {
                 dimAmount = 0f
                 flags = flags or
                     WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
-                    WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
+                    WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+                    WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM
             }
         } catch (_: Exception) {
         }
@@ -151,34 +152,41 @@ class ClipboardQuickSendActivity : Activity() {
         dispatched = true
         ClipboardSyncClient.logDebug("QS", "focus_ok silent=$silent")
         mainHandler.removeCallbacks(safetyTimeoutRunnable)
-        val settleDelay = if (silent) 80L else 0L
-        if (settleDelay > 0L) {
+        val foundImmediate = readAndPushClipboard()
+        if (foundImmediate) {
+            ClipboardAccessibilityService.cancelPass2()
+            finishSilently()
+            return
+        }
+        if (silent) {
             mainHandler.postDelayed({
-                readAndPushClipboard()
+                if (readAndPushClipboard()) {
+                    ClipboardAccessibilityService.cancelPass2()
+                }
                 finishSilently()
-            }, settleDelay)
+            }, 60L)
         } else {
-            readAndPushClipboard()
             finishSilently()
         }
     }
 
-    private fun readAndPushClipboard() {
+    private fun readAndPushClipboard(): Boolean {
         val appCtx = applicationContext
         try {
             val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
             val clip = cm?.primaryClip
             if (clip == null) {
                 ClipboardSyncClient.logDebug("QS", "primaryClip=null")
+                return false
             }
             if (ClipboardSyncClient.isSensitiveClip(clip)) {
                 if (!silent) showAppToast("Skipped sensitive clipboard item")
-                return
+                return true
             }
-            val item = if (clip != null && clip.itemCount > 0) clip.getItemAt(0) else null
+            val item = if (clip.itemCount > 0) clip.getItemAt(0) else null
             val uri = item?.uri
             val uriMime = if (uri != null) (contentResolver.getType(uri) ?: "") else ""
-            if (uri != null && (uriMime.startsWith("image/", true) || clip?.description?.hasMimeType("image/*") == true)) {
+            if (uri != null && (uriMime.startsWith("image/", true) || clip.description?.hasMimeType("image/*") == true)) {
                 ClipboardSyncClient.pushClipboardImageUriAsync(appCtx, uri, force = !silent) { ok ->
                     if (ok) {
                         showAppToast("Image sent to devices")
@@ -186,6 +194,7 @@ class ClipboardQuickSendActivity : Activity() {
                         showAppToast("Could not send image")
                     }
                 }
+                return true
             } else {
                 val text = item?.coerceToText(this)?.toString()?.trim() ?: ""
                 if (text.isNotEmpty() && !text.startsWith("content://")) {
@@ -196,12 +205,14 @@ class ClipboardQuickSendActivity : Activity() {
                             showAppToast("Could not send clipboard")
                         }
                     }
+                    return true
                 } else if (!silent) {
                     showAppToast("Clipboard is empty")
                 }
             }
         } catch (_: Exception) {
         }
+        return false
     }
 
     override fun onDestroy() {

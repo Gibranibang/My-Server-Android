@@ -25,6 +25,13 @@ class ClipboardAccessibilityService : AccessibilityService() {
         @Volatile
         var activeInstance: ClipboardAccessibilityService? = null
 
+        @Volatile
+        var pass2Cancelled: Boolean = false
+
+        fun cancelPass2() {
+            pass2Cancelled = true
+        }
+
         fun isAccessibilityEnabled(context: Context): Boolean {
             return try {
                 val enabled = Settings.Secure.getString(
@@ -192,9 +199,14 @@ class ClipboardAccessibilityService : AccessibilityService() {
             if (lastEventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED && lastEventHadCopyWord) {
                 lastEventHadCopyWord = false
                 triggerCopyCapture("win_content_after_copy:$pkg")
-            } else if (runForNextEventAlso && (now - lastDetectionMs) >= 180L && !ClipboardQuickSendActivity.isRunning) {
-                runForNextEventAlso = false
-                launchQuickClipboardRead("pass2_content:$pkg")
+            } else if (runForNextEventAlso) {
+                val elapsed = now - lastDetectionMs
+                if (pass2Cancelled || elapsed > 1200L) {
+                    runForNextEventAlso = false
+                } else if (elapsed >= 180L && !ClipboardQuickSendActivity.isRunning) {
+                    runForNextEventAlso = false
+                    launchQuickClipboardRead("pass2_content:$pkg")
+                }
             }
             lastEventType = evType
             return
@@ -228,9 +240,14 @@ class ClipboardAccessibilityService : AccessibilityService() {
             return
         }
 
-        if (runForNextEventAlso && (now - lastDetectionMs) >= 180L && !ClipboardQuickSendActivity.isRunning) {
-            runForNextEventAlso = false
-            launchQuickClipboardRead("pass2_next:$evType:$pkg")
+        if (runForNextEventAlso) {
+            val elapsed = now - lastDetectionMs
+            if (pass2Cancelled || elapsed > 1200L) {
+                runForNextEventAlso = false
+            } else if (elapsed >= 180L && !ClipboardQuickSendActivity.isRunning) {
+                runForNextEventAlso = false
+                launchQuickClipboardRead("pass2_next:$evType:$pkg")
+            }
         }
     }
 
@@ -238,10 +255,13 @@ class ClipboardAccessibilityService : AccessibilityService() {
         val now = System.currentTimeMillis()
         if (now - lastDetectionMs < 150L) return
         lastDetectionMs = now
-        runForNextEventAlso = true
-        if (!tryDirectClipboardPush()) {
-            launchQuickClipboardRead(reason)
+        pass2Cancelled = false
+        if (tryDirectClipboardPush()) {
+            runForNextEventAlso = false
+            return
         }
+        runForNextEventAlso = true
+        launchQuickClipboardRead(reason)
     }
 
     private fun launchQuickClipboardRead(reason: String) {
@@ -386,6 +406,16 @@ class ClipboardAccessibilityService : AccessibilityService() {
     }
 
     private fun tryDirectClipboardPush(): Boolean {
+        try {
+            if (PrivilegedBridge.isShizukuAuthorized() && ClipboardSyncClient.isSendTextEnabled(this)) {
+                val shizukuText = PrivilegedBridge.readClipboardTextViaShizuku(this)?.trim() ?: ""
+                if (shizukuText.isNotEmpty() && !shizukuText.startsWith("content://")) {
+                    ClipboardSyncClient.pushTextAsync(this, shizukuText, force = false)
+                    return true
+                }
+            }
+        } catch (_: Exception) {
+        }
         return try {
             val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return false
             val clip = cm.primaryClip ?: return false

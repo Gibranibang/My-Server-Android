@@ -153,6 +153,14 @@ if app_el is not None:
         a = ET.SubElement(inf, "action")
         a.set(attr("name"), "android.service.quicksettings.action.QS_TILE")
 
+    for act_el in app_el.findall("activity"):
+        act_name = act_el.get(attr("name")) or ""
+        if act_name.endswith("MainActivity"):
+            act_el.set(
+                attr("configChanges"),
+                "orientation|keyboardHidden|keyboard|screenSize|locale|smallestScreenSize|screenLayout|uiMode",
+            )
+
     existing_acts = {el.get(attr("name")) for el in app_el.findall("activity")}
     if ".ClipboardQuickSendActivity" not in existing_acts:
         act = ET.SubElement(app_el, "activity")
@@ -162,6 +170,7 @@ if app_el is not None:
         act.set(attr("launchMode"), "singleInstance")
         act.set(attr("noHistory"), "true")
         act.set(attr("excludeFromRecents"), "true")
+        act.set(attr("windowSoftInputMode"), "stateUnchanged|adjustNothing")
         act.set(attr("theme"), "@android:style/Theme.Translucent.NoTitleBar")
         for mime in ("text/plain", "image/*"):
             inf = ET.SubElement(act, "intent-filter")
@@ -183,6 +192,7 @@ if app_el is not None:
         act.set(attr("launchMode"), "singleInstance")
         act.set(attr("noHistory"), "true")
         act.set(attr("excludeFromRecents"), "true")
+        act.set(attr("windowSoftInputMode"), "stateUnchanged|adjustNothing")
         act.set(attr("theme"), "@android:style/Theme.Translucent.NoTitleBar")
         inf = ET.SubElement(act, "intent-filter")
         inf.set(attr("label"), "Send to MyServer")

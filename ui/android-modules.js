@@ -205,6 +205,9 @@
 
   function updateServerIndicators() {
     const active = getActiveServer();
+    window.__MYSERVER_ACTIVE_SERVER_URL__ = active && active.base_url
+      ? String(active.base_url).replace(/\/+$/, '')
+      : '';
     const sbName = document.getElementById('sbServerName');
     const sbUrl = document.getElementById('sbServerUrl');
     const sbDot = document.getElementById('sbServerDot');
@@ -829,6 +832,11 @@
     const id = androidState.syncthingState && androidState.syncthingState.device_id;
     if (!id) return;
     try {
+      if (window.MyServerNativeAndroid && typeof window.MyServerNativeAndroid.setClipboardText === 'function') {
+        window.MyServerNativeAndroid.setClipboardText(id);
+        notify(at('syncCopied'), 'ok');
+        return;
+      }
       await navigator.clipboard.writeText(id);
       notify(at('syncCopied'), 'ok');
     } catch (_) {
@@ -980,6 +988,25 @@
       notify(err.message || 'Failed to remove device.', 'error');
     }
   }
+
+  // Route external target="_blank" links to Android's native browser in WebView APK
+  document.addEventListener('click', (e) => {
+    const link = e.target && e.target.closest ? e.target.closest('a[target="_blank"]') : null;
+    if (!link) return;
+    if (link.id === 'btnPdfOpenTab') return;
+    const href = String(link.getAttribute('href') || '').trim();
+    if (!href || href === '#') return;
+    if ((href.startsWith('http://') || href.startsWith('https://')) &&
+      !href.startsWith('http://127.0.0.1') &&
+      !href.startsWith('http://tauri.localhost') &&
+      !href.startsWith('https://tauri.localhost') &&
+      window.MyServerNativeAndroid &&
+      typeof window.MyServerNativeAndroid.openExternalUrl === 'function'
+    ) {
+      e.preventDefault();
+      window.MyServerNativeAndroid.openExternalUrl(href);
+    }
+  });
 
   // Global Escape key handler for Android modals (R-32)
   document.addEventListener('keydown', (e) => {
