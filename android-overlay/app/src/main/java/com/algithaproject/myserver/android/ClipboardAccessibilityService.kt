@@ -408,10 +408,13 @@ class ClipboardAccessibilityService : AccessibilityService() {
     private fun tryDirectClipboardPush(): Boolean {
         try {
             if (PrivilegedBridge.isShizukuAuthorized() && ClipboardSyncClient.isSendTextEnabled(this)) {
-                val shizukuText = PrivilegedBridge.readClipboardTextViaShizuku(this)?.trim() ?: ""
-                if (shizukuText.isNotEmpty() && !shizukuText.startsWith("content://")) {
-                    ClipboardSyncClient.pushTextAsync(this, shizukuText, force = false)
-                    return true
+                val shizukuClip = PrivilegedBridge.readClipboardViaShizuku(this)
+                if (shizukuClip != null && !ClipboardSyncClient.isSensitiveClip(shizukuClip) && shizukuClip.itemCount > 0) {
+                    val shizukuText = shizukuClip.getItemAt(0).coerceToText(this)?.toString()?.trim() ?: ""
+                    if (shizukuText.isNotEmpty() && !shizukuText.startsWith("content://")) {
+                        ClipboardSyncClient.pushTextAsync(this, shizukuText, force = false)
+                        return true
+                    }
                 }
             }
         } catch (_: Exception) {
