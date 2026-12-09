@@ -203,6 +203,18 @@ if app_el is not None:
         d = ET.SubElement(inf, "data")
         d.set(attr("mimeType"), "text/plain")
 
+    if ".NativeVideoPlayerActivity" not in existing_acts:
+        act = ET.SubElement(app_el, "activity")
+        act.set(attr("name"), ".NativeVideoPlayerActivity")
+        act.set(attr("exported"), "false")
+        act.set(attr("supportsPictureInPicture"), "true")
+        act.set(attr("resizeableActivity"), "true")
+        act.set(
+            attr("configChanges"),
+            "orientation|keyboardHidden|keyboard|screenSize|smallestScreenSize|screenLayout|uiMode|density",
+        )
+        act.set(attr("theme"), "@style/Theme.AppCompat.NoActionBar")
+
     existing_providers = {el.get(attr("authorities")) for el in app_el.findall("provider")}
     fp_auth = "${applicationId}.myserverfileprovider"
     if fp_auth not in existing_providers:
@@ -247,6 +259,17 @@ dependencies {
 }
 EOF
     echo "Added Shizuku 13.1.5 dependencies to ${APP_GRADLE}."
+  fi
+  if ! grep -q "androidx.media3:media3-exoplayer" "${APP_GRADLE}"; then
+    cat >> "${APP_GRADLE}" <<'EOF'
+
+dependencies {
+    implementation("androidx.media3:media3-exoplayer:1.4.1")
+    implementation("androidx.media3:media3-ui:1.4.1")
+    implementation("androidx.media3:media3-datasource:1.4.1")
+}
+EOF
+    echo "Added AndroidX Media3 1.4.1 dependencies to ${APP_GRADLE}."
   fi
 fi
 

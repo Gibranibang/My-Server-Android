@@ -1063,6 +1063,27 @@ class MainActivity : TauriActivity() {
         }
 
         @JavascriptInterface
+        fun openNativeVideoPlayer(
+            backendOriginUrl: String,
+            authToken: String,
+            playlistJson: String,
+            startIndex: Int
+        ) {
+            activity.runOnUiThread {
+                try {
+                    val intent = Intent(activity, NativeVideoPlayerActivity::class.java).apply {
+                        putExtra(NativeVideoPlayerActivity.EXTRA_BACKEND_ORIGIN, backendOriginUrl)
+                        putExtra(NativeVideoPlayerActivity.EXTRA_AUTH_TOKEN, authToken)
+                        putExtra(NativeVideoPlayerActivity.EXTRA_PLAYLIST_JSON, playlistJson)
+                        putExtra(NativeVideoPlayerActivity.EXTRA_START_INDEX, startIndex)
+                    }
+                    activity.startActivity(intent)
+                } catch (_: Exception) {
+                }
+            }
+        }
+
+        @JavascriptInterface
         fun downloadZip(url: String, pathsJson: String, filename: String, authToken: String) {
             activity.startNativeDownload(
                 url = url,

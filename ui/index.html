@@ -6657,9 +6657,9 @@
               <div class="panel-card-header">
                 <div>
                   <h2 class="t-heading" id="lblSettingsUpdateTitle">App Updates</h2>
-                  <p class="t-meta" id="androidAppUpdateDetail">Installed: v0.1.9</p>
+                  <p class="t-meta" id="androidAppUpdateDetail">Installed: v0.2.0</p>
                 </div>
-                <span class="chip mono" id="androidAppVersionChip">v0.1.9</span>
+                <span class="chip mono" id="androidAppVersionChip">v0.2.0</span>
               </div>
               <div class="settings-actions-row">
                 <button type="button" class="btn btn-sec btn-sm" onclick="checkAndroidAppUpdate()">Check for updates</button>
@@ -10972,7 +10972,9 @@
         size: Number(it.size || 0),
         extension: extVal,
       };
-      if (isImageExtension(extVal) || isVideoExtension(extVal)) {
+      if (isVideoExtension(extVal) && window.MyServerNativeAndroid && typeof window.MyServerNativeAndroid.openNativeVideoPlayer === 'function') {
+        openVideoInNativePlayer(fakeItem, [fakeItem]);
+      } else if (isImageExtension(extVal) || isVideoExtension(extVal)) {
         viewerMediaList = [fakeItem];
         galleryImages = viewerMediaList;
         openLightbox(fakeItem);
@@ -13169,7 +13171,9 @@
         size: item.size,
         extension: item.extension
       });
-      if (isImageExtension(item.extension) || isVideoExtension(item.extension)) {
+      if (isVideoExtension(item.extension) && window.MyServerNativeAndroid && typeof window.MyServerNativeAndroid.openNativeVideoPlayer === 'function') {
+        openVideoInNativePlayer(item, Array.isArray(currentItems) ? currentItems : [item]);
+      } else if (isImageExtension(item.extension) || isVideoExtension(item.extension)) {
         openLightbox(item);
       } else if (isAudioExtension(item.extension)) {
         openMediaPlayer(item);
@@ -13364,6 +13368,22 @@
       document.body.appendChild(a);
       a.click();
       document.body.removeChild(a);
+    }
+
+    function openVideoInNativePlayer(item, sourceList) {
+      if (!item || !item.relative_path) return false;
+      if (!window.MyServerNativeAndroid || typeof window.MyServerNativeAndroid.openNativeVideoPlayer !== 'function') return false;
+      const rawList = Array.isArray(sourceList) && sourceList.length ? sourceList : [item];
+      const videos = rawList
+        .filter((x) => x && !x.is_dir && x.relative_path && (isVideoExtension(x.extension) || x.media_kind === 'video'))
+        .map((x) => ({ name: x.name || x.relative_path.split('/').pop() || 'video', relative_path: x.relative_path }));
+      let startIdx = videos.findIndex((v) => v.relative_path === item.relative_path);
+      if (startIdx < 0) {
+        videos.unshift({ name: item.name || item.relative_path.split('/').pop() || 'video', relative_path: item.relative_path });
+        startIdx = 0;
+      }
+      window.MyServerNativeAndroid.openNativeVideoPlayer(backendOrigin, authToken || '', JSON.stringify(videos), startIdx);
+      return true;
     }
 
     function openItemInExternalApp(item) {
@@ -15666,6 +15686,14 @@
     }
 
     function openLightbox(item) {
+      if (item && (isVideoExtension(item.extension) || item.media_kind === 'video')) {
+        const list = (Array.isArray(viewerMediaList) && viewerMediaList.length)
+          ? viewerMediaList
+          : ((Array.isArray(galleryImages) && galleryImages.length) ? galleryImages : [item]);
+        if (openVideoInNativePlayer(item, list)) {
+          return;
+        }
+      }
       closeFloatingMediaPill();
       if (typeof resetViewerVertSwipeStyles === 'function') resetViewerVertSwipeStyles();
       resetViewerState();
@@ -16257,6 +16285,11 @@
     }
 
     function openMediaPlayer(item) {
+      if (item && (isVideoExtension(item.extension) || item.media_kind === 'video')) {
+        if (openVideoInNativePlayer(item, Array.isArray(viewerMediaList) && viewerMediaList.length ? viewerMediaList : (Array.isArray(galleryItems) ? galleryItems : [item]))) {
+          return;
+        }
+      }
       resetViewerState();
       activeViewerItem = item;
       document.getElementById('viewerTitle').textContent = item.name;
@@ -21094,12 +21127,12 @@
         const rel = await res.json();
         const latestTag = String(rel.tag_name || '').trim();
         const apkAsset = (rel.assets || []).find((a) => String(a.name || '').endsWith('.apk'));
-        if (latestTag && latestTag !== 'v0.1.9') {
+        if (latestTag && latestTag !== 'v0.2.0') {
           latestAndroidApkUrl = (apkAsset && apkAsset.browser_download_url) || rel.html_url;
-          if (detail) detail.textContent = `New Android version available: ${latestTag} (installed: v0.1.9)`;
+          if (detail) detail.textContent = `New Android version available: ${latestTag} (installed: v0.2.0)`;
           if (dlBtn) dlBtn.style.display = 'inline-flex';
         } else {
-          if (detail) detail.textContent = 'You are running the latest MyServer Android version (v0.1.9).';
+          if (detail) detail.textContent = 'You are running the latest MyServer Android version (v0.2.0).';
           if (dlBtn) dlBtn.style.display = 'none';
         }
       } catch (e) {
