@@ -749,6 +749,9 @@
           remEl ? Boolean(remEl.checked) : undefined
         );
       }
+      if (typeof window.resetWorkspaceStateForSwitch === 'function') {
+        window.resetWorkspaceStateForSwitch();
+      }
       const activated = await window.MyServerAndroidBridge.setActiveServer(serverId);
       androidState.activeServerId = activated.id;
       const restored = window.MyServerAndroidBridge.restoreSessionForServer(activated.id);
@@ -1315,6 +1318,7 @@
     openSetupWizard,
     editServer,
     closeSetupWizard,
+    getActiveServerId: () => androidState.activeServerId || '',
     setWizardStep,
     runWizardConnectionTest,
     submitWizardSave,

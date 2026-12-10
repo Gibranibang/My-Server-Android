@@ -76,23 +76,31 @@ if queries_el is None:
     queries_el = ET.Element("queries")
     root.insert(0, queries_el)
 has_launcher_query = False
+has_view_query = False
 for q_intent in queries_el.findall("intent"):
     act_el = q_intent.find("action")
     cat_el = q_intent.find("category")
+    act_name_q = act_el.get(attr("name")) if act_el is not None else ""
     if (
-        act_el is not None
+        act_name_q == "android.intent.action.MAIN"
         and cat_el is not None
-        and act_el.get(attr("name")) == "android.intent.action.MAIN"
         and cat_el.get(attr("name")) == "android.intent.category.LAUNCHER"
     ):
         has_launcher_query = True
-        break
+    if act_name_q == "android.intent.action.VIEW":
+        has_view_query = True
 if not has_launcher_query:
     q_int = ET.SubElement(queries_el, "intent")
     q_act = ET.SubElement(q_int, "action")
     q_act.set(attr("name"), "android.intent.action.MAIN")
     q_cat = ET.SubElement(q_int, "category")
     q_cat.set(attr("name"), "android.intent.category.LAUNCHER")
+if not has_view_query:
+    q_view = ET.SubElement(queries_el, "intent")
+    q_vact = ET.SubElement(q_view, "action")
+    q_vact.set(attr("name"), "android.intent.action.VIEW")
+    q_vdata = ET.SubElement(q_view, "data")
+    q_vdata.set(attr("mimeType"), "*/*")
 
 app_el = root.find("application")
 if app_el is not None:

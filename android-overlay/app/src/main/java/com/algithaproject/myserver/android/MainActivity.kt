@@ -531,30 +531,60 @@ class MainActivity : TauriActivity() {
                     tmp.delete()
                 }
                 partFile = null
+                if (written <= 0L || !destFile.exists() || destFile.length() <= 0L) {
+                    throw IllegalStateException("Downloaded file is empty")
+                }
                 val contentUri = FileProvider.getUriForFile(
                     this,
                     "$packageName.myserverfileprovider",
                     destFile
                 )
+                val grantUriToResolvers = { targetIntent: Intent ->
+                    try {
+                        val resList = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                            packageManager.queryIntentActivities(
+                                targetIntent,
+                                PackageManager.ResolveInfoFlags.of(PackageManager.MATCH_DEFAULT_ONLY.toLong())
+                            )
+                        } else {
+                            @Suppress("DEPRECATION")
+                            packageManager.queryIntentActivities(targetIntent, PackageManager.MATCH_DEFAULT_ONLY)
+                        }
+                        for (ri in resList) {
+                            val pkg = ri.activityInfo?.packageName
+                            if (!pkg.isNullOrBlank()) {
+                                grantUriPermission(pkg, contentUri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                            }
+                        }
+                    } catch (_: Exception) {
+                    }
+                }
                 runOnUiThread {
                     try {
                         val viewIntent = Intent(Intent.ACTION_VIEW).apply {
                             setDataAndType(contentUri, mimeType)
+                            clipData = ClipData.newRawUri(safeName, contentUri)
                             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
                         }
+                        grantUriToResolvers(viewIntent)
                         val chooser = Intent.createChooser(viewIntent, "Open with").apply {
-                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            clipData = ClipData.newRawUri(safeName, contentUri)
+                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
                         }
                         startActivity(chooser)
                     } catch (_: Exception) {
                         try {
                             val fallback = Intent(Intent.ACTION_VIEW).apply {
                                 setDataAndType(contentUri, "*/*")
+                                clipData = ClipData.newRawUri(safeName, contentUri)
                                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
                             }
-                            startActivity(Intent.createChooser(fallback, "Open with").apply {
-                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                            })
+                            grantUriToResolvers(fallback)
+                            val fallbackChooser = Intent.createChooser(fallback, "Open with").apply {
+                                clipData = ClipData.newRawUri(safeName, contentUri)
+                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+                            }
+                            startActivity(fallbackChooser)
                         } catch (_: Exception) {
                             Toast.makeText(
                                 applicationContext,
@@ -564,11 +594,13 @@ class MainActivity : TauriActivity() {
                         }
                     }
                 }
-            } catch (_: Exception) {
+            } catch (e: Exception) {
                 try { partFile?.delete() } catch (_: Exception) {}
+                val reason = e.message?.take(80).orEmpty()
                 runOnUiThread {
                     try {
-                        Toast.makeText(applicationContext, "Could not open $safeName", Toast.LENGTH_SHORT).show()
+                        val msg = if (reason.isNotEmpty()) "Failed to open $safeName: $reason" else "Could not open $safeName"
+                        Toast.makeText(applicationContext, msg, Toast.LENGTH_LONG).show()
                     } catch (_: Exception) {
                     }
                 }
