@@ -267,6 +267,7 @@ dependencies {
     implementation("androidx.media3:media3-exoplayer:1.4.1")
     implementation("androidx.media3:media3-ui:1.4.1")
     implementation("androidx.media3:media3-datasource:1.4.1")
+    implementation("androidx.media3:media3-extractor:1.4.1")
 }
 EOF
     echo "Added AndroidX Media3 1.4.1 dependencies to ${APP_GRADLE}."
