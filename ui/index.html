@@ -7267,9 +7267,9 @@
               <div class="panel-card-header">
                 <div>
                   <h2 class="t-heading" id="lblSettingsUpdateTitle">App Updates</h2>
-                  <p class="t-meta" id="androidAppUpdateDetail">Installed: v0.2.1</p>
+                  <p class="t-meta" id="androidAppUpdateDetail">Installed: v0.2.6</p>
                 </div>
-                <span class="chip mono" id="androidAppVersionChip">v0.2.1</span>
+                <span class="chip mono" id="androidAppVersionChip">v0.2.6</span>
               </div>
               <div class="settings-actions-row">
                 <button type="button" class="btn btn-sec btn-sm" onclick="checkAndroidAppUpdate()">Check for updates</button>
@@ -23166,7 +23166,46 @@
       } catch (_) {}
     };
 
+    const FALLBACK_ANDROID_APP_VERSION = '0.2.6';
     let latestAndroidApkUrl = 'https://github.com/Gibranibang/My-Server-Android/releases/latest';
+
+    function getInstalledAndroidAppVersion() {
+      let raw = '';
+      try {
+        if (window.MyServerNativeAndroid && typeof window.MyServerNativeAndroid.getAppVersion === 'function') {
+          raw = String(window.MyServerNativeAndroid.getAppVersion() || '').trim();
+        }
+      } catch (_) {}
+      const clean = (raw || FALLBACK_ANDROID_APP_VERSION).replace(/^v/i, '').trim();
+      return clean ? `v${clean}` : `v${FALLBACK_ANDROID_APP_VERSION}`;
+    }
+
+    function compareAndroidSemver(a, b) {
+      const parse = (ver) => String(ver || '').replace(/^v/i, '').split('-')[0].split('.').map((n) => parseInt(n, 10) || 0);
+      const pa = parse(a);
+      const pb = parse(b);
+      const len = Math.max(pa.length, pb.length, 3);
+      for (let i = 0; i < len; i++) {
+        const va = pa[i] || 0;
+        const vb = pb[i] || 0;
+        if (va > vb) return 1;
+        if (va < vb) return -1;
+      }
+      return 0;
+    }
+
+    function syncInstalledAndroidVersionUi() {
+      const installedVer = getInstalledAndroidAppVersion();
+      const chip = document.getElementById('androidAppVersionChip');
+      const detail = document.getElementById('androidAppUpdateDetail');
+      if (chip) chip.textContent = installedVer;
+      if (detail && (!detail.textContent || detail.textContent.trim().startsWith('Installed:'))) {
+        detail.textContent = `Installed: ${installedVer}`;
+      }
+    }
+
+    syncInstalledAndroidVersionUi();
+    document.addEventListener('DOMContentLoaded', syncInstalledAndroidVersionUi);
 
     function openAndroidApkDownload() {
       const url = latestAndroidApkUrl || 'https://github.com/Gibranibang/My-Server-Android/releases/latest';
@@ -23178,6 +23217,9 @@
     }
 
     async function checkAndroidAppUpdate() {
+      const installedVer = getInstalledAndroidAppVersion();
+      const chip = document.getElementById('androidAppVersionChip');
+      if (chip) chip.textContent = installedVer;
       const detail = document.getElementById('androidAppUpdateDetail');
       const dlBtn = document.getElementById('btnDownloadAndroidApk');
       if (detail) detail.textContent = 'Checking Gibranibang/My-Server-Android releases...';
@@ -23187,12 +23229,12 @@
         const rel = await res.json();
         const latestTag = String(rel.tag_name || '').trim();
         const apkAsset = (rel.assets || []).find((a) => String(a.name || '').endsWith('.apk'));
-        if (latestTag && latestTag !== 'v0.2.1') {
+        if (latestTag && compareAndroidSemver(latestTag, installedVer) > 0) {
           latestAndroidApkUrl = (apkAsset && apkAsset.browser_download_url) || rel.html_url;
-          if (detail) detail.textContent = `New Android version available: ${latestTag} (installed: v0.2.1)`;
+          if (detail) detail.textContent = `New Android version available: ${latestTag} (installed: ${installedVer})`;
           if (dlBtn) dlBtn.style.display = 'inline-flex';
         } else {
-          if (detail) detail.textContent = 'You are running the latest MyServer Android version (v0.2.1).';
+          if (detail) detail.textContent = `You are running the latest MyServer Android version (${installedVer}).`;
           if (dlBtn) dlBtn.style.display = 'none';
         }
       } catch (e) {

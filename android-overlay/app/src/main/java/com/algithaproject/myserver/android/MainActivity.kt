@@ -1053,6 +1053,24 @@ class MainActivity : TauriActivity() {
         }
 
         @JavascriptInterface
+        fun getAppVersion(): String {
+            return try {
+                val pInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    activity.packageManager.getPackageInfo(
+                        activity.packageName,
+                        PackageManager.PackageInfoFlags.of(0L)
+                    )
+                } else {
+                    @Suppress("DEPRECATION")
+                    activity.packageManager.getPackageInfo(activity.packageName, 0)
+                }
+                (pInfo.versionName ?: "").trim()
+            } catch (_: Exception) {
+                ""
+            }
+        }
+
+        @JavascriptInterface
         fun openExternalUrl(url: String) {
             activity.runOnUiThread {
                 try {
