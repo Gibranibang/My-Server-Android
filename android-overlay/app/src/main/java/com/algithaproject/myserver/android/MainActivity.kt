@@ -12,6 +12,10 @@ import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import android.graphics.Color
+import android.hardware.Sensor
+import android.hardware.SensorEvent
+import android.hardware.SensorEventListener
+import android.hardware.SensorManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -21,8 +25,10 @@ import android.os.Vibrator
 import android.os.VibratorManager
 import android.provider.MediaStore
 import android.system.Os
+import android.view.Surface
 import android.view.View
 import android.view.ViewGroup
+import android.view.WindowManager
 import android.webkit.ConsoleMessage
 import android.webkit.GeolocationPermissions
 import android.webkit.JavascriptInterface
@@ -65,6 +71,68 @@ class MainActivity : TauriActivity() {
     private var customFullscreenView: View? = null
     private var customFullscreenContainer: FrameLayout? = null
     private var customViewCallback: WebChromeClient.CustomViewCallback? = null
+    private var gyroSensorManager: SensorManager? = null
+    @Volatile
+    private var gyroActive: Boolean = false
+    @Volatile
+    private var gyroRawAngleDeg: Float = 0f
+    @Volatile
+    private var gyroZeroAngleDeg: Float = 0f
+    private val gyroRotMat = FloatArray(9)
+    private val gyroAdjMat = FloatArray(9)
+    private val gyroSensorListener = object : SensorEventListener {
+        override fun onSensorChanged(event: SensorEvent?) {
+            if (!gyroActive || event == null) return
+            val angleDeg: Float = when (event.sensor.type) {
+                Sensor.TYPE_GAME_ROTATION_VECTOR,
+                Sensor.TYPE_ROTATION_VECTOR -> {
+                    try {
+                        SensorManager.getRotationMatrixFromVector(gyroRotMat, event.values)
+                    } catch (_: Exception) {
+                        return
+                    }
+                    val rot = getCurrentDisplayRotation()
+                    when (rot) {
+                        Surface.ROTATION_90 -> SensorManager.remapCoordinateSystem(
+                            gyroRotMat, SensorManager.AXIS_Y, SensorManager.AXIS_MINUS_X, gyroAdjMat
+                        )
+                        Surface.ROTATION_180 -> SensorManager.remapCoordinateSystem(
+                            gyroRotMat, SensorManager.AXIS_MINUS_X, SensorManager.AXIS_MINUS_Y, gyroAdjMat
+                        )
+                        Surface.ROTATION_270 -> SensorManager.remapCoordinateSystem(
+                            gyroRotMat, SensorManager.AXIS_MINUS_Y, SensorManager.AXIS_X, gyroAdjMat
+                        )
+                        else -> System.arraycopy(gyroRotMat, 0, gyroAdjMat, 0, 9)
+                    }
+                    // Column 0's Up component (-gyroAdjMat[6]) tracks steering wheel tilt cleanly without gimbal lock
+                    val rightUp = gyroAdjMat[6].toDouble()
+                    val perpUp = kotlin.math.hypot(gyroAdjMat[7].toDouble(), gyroAdjMat[8].toDouble())
+                    Math.toDegrees(kotlin.math.atan2(-rightUp, perpUp)).toFloat()
+                }
+                Sensor.TYPE_ACCELEROMETER -> {
+                    if (event.values.size < 3) return
+                    val ax = event.values[0]
+                    val ay = event.values[1]
+                    val az = event.values[2]
+                    val (rx, ry) = when (getCurrentDisplayRotation()) {
+                        Surface.ROTATION_90 -> Pair(-ay, ax)
+                        Surface.ROTATION_180 -> Pair(-ax, -ay)
+                        Surface.ROTATION_270 -> Pair(ay, -ax)
+                        else -> Pair(ax, ay)
+                    }
+                    val perp = kotlin.math.hypot(ry.toDouble(), az.toDouble())
+                    Math.toDegrees(kotlin.math.atan2(rx.toDouble(), perp)).toFloat()
+                }
+                else -> return
+            }
+            if (angleDeg.isFinite()) {
+                gyroRawAngleDeg = angleDeg
+            }
+        }
+
+        override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {
+        }
+    }
     private val fullscreenBackCallback = object : OnBackPressedCallback(false) {
         override fun handleOnBackPressed() {
             exitCustomFullscreen()
@@ -294,9 +362,86 @@ class MainActivity : TauriActivity() {
         }
     }
 
+    override fun onPause() {
+        stopGyroSteerSensor()
+        super.onPause()
+    }
+
     override fun onDestroy() {
+        stopGyroSteerSensor()
         exitCustomFullscreen()
         super.onDestroy()
+    }
+
+    @Suppress("DEPRECATION")
+    private fun getCurrentDisplayRotation(): Int {
+        return try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                display?.rotation ?: Surface.ROTATION_0
+            } else {
+                val wm = getSystemService(Context.WINDOW_SERVICE) as? WindowManager
+                wm?.defaultDisplay?.rotation ?: Surface.ROTATION_0
+            }
+        } catch (_: Exception) {
+            Surface.ROTATION_0
+        }
+    }
+
+    private fun hasGyroSteerHardware(): Boolean {
+        return try {
+            val sm = (gyroSensorManager ?: getSystemService(Context.SENSOR_SERVICE) as? SensorManager)
+                ?.also { gyroSensorManager = it } ?: return false
+            sm.getDefaultSensor(Sensor.TYPE_GAME_ROTATION_VECTOR) != null ||
+                sm.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR) != null ||
+                sm.getDefaultSensor(Sensor.TYPE_ACCELEROMETER) != null
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun startGyroSteerSensor(recenter: Boolean = true): Boolean {
+        return try {
+            val sm = (gyroSensorManager ?: getSystemService(Context.SENSOR_SERVICE) as? SensorManager)
+                ?.also { gyroSensorManager = it } ?: return false
+            val sensor = sm.getDefaultSensor(Sensor.TYPE_GAME_ROTATION_VECTOR)
+                ?: sm.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR)
+                ?: sm.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
+                ?: return false
+            sm.unregisterListener(gyroSensorListener)
+            if (recenter) {
+                gyroRawAngleDeg = 0f
+                gyroZeroAngleDeg = 0f
+            }
+            gyroActive = true
+            val ok = sm.registerListener(gyroSensorListener, sensor, SensorManager.SENSOR_DELAY_GAME)
+            if (!ok) {
+                gyroActive = false
+            }
+            ok
+        } catch (_: Exception) {
+            gyroActive = false
+            false
+        }
+    }
+
+    private fun stopGyroSteerSensor() {
+        gyroActive = false
+        try {
+            gyroSensorManager?.unregisterListener(gyroSensorListener)
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun recenterGyroSteer() {
+        gyroZeroAngleDeg = gyroRawAngleDeg
+    }
+
+    private fun getGyroSteerRelativeDeg(): Float {
+        if (!gyroActive) return 0f
+        var diff = gyroRawAngleDeg - gyroZeroAngleDeg
+        while (diff > 180f) diff -= 360f
+        while (diff < -180f) diff += 360f
+        return diff
     }
 
     private fun enterCustomFullscreen(view: View, callback: WebChromeClient.CustomViewCallback?) {
@@ -460,6 +605,17 @@ class MainActivity : TauriActivity() {
                 }
                 removeEmpty(rootDir)
             }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                try {
+                    val cutoffSec = (now - maxAgeMs) / 1000L
+                    contentResolver.delete(
+                        MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+                        "${MediaStore.Downloads.RELATIVE_PATH} LIKE ? AND ${MediaStore.Downloads.DATE_MODIFIED} < ?",
+                        arrayOf("%MyServer/Opened%", cutoffSec.toString())
+                    )
+                } catch (_: Exception) {
+                }
+            }
         } catch (_: Exception) {
         }
     }
@@ -475,6 +631,7 @@ class MainActivity : TauriActivity() {
         Thread {
             var conn: HttpURLConnection? = null
             var partFile: File? = null
+            var pendingMediaUri: Uri? = null
             try {
                 pruneOpenCacheDir()
                 val maxCacheBytes = 256L * 1024L * 1024L
@@ -507,89 +664,164 @@ class MainActivity : TauriActivity() {
                     return@Thread
                 }
                 val mimeType = guessMimeType(safeName, conn.contentType)
-                val keyHash = Integer.toHexString(url.hashCode())
-                val baseOpenDir = getExternalFilesDir("open_docs") ?: File(filesDir, "open_docs")
-                val targetDir = File(baseOpenDir, keyHash)
-                if (!targetDir.exists()) targetDir.mkdirs()
-                val destFile = File(targetDir, safeName)
-                val tmp = File(targetDir, ".open_${System.currentTimeMillis()}.part")
-                partFile = tmp
                 val buf = ByteArray(65536)
                 var written = 0L
-                FileOutputStream(tmp).use { out ->
-                    conn.inputStream.use { inp ->
-                        while (true) {
-                            val n = inp.read(buf)
-                            if (n <= 0) break
-                            written += n.toLong()
-                            if (written > maxCacheBytes) {
-                                throw IllegalStateException("File exceeds 256 MB cache limit")
-                            }
-                            out.write(buf, 0, n)
-                        }
-                        out.flush()
-                    }
-                }
-                if (destFile.exists()) {
-                    try { destFile.delete() } catch (_: Exception) {}
-                }
-                if (!tmp.renameTo(destFile)) {
-                    tmp.copyTo(destFile, overwrite = true)
-                    tmp.delete()
-                }
-                partFile = null
-                if (written <= 0L || !destFile.exists() || destFile.length() <= 0L) {
-                    throw IllegalStateException("Downloaded file is empty")
-                }
-                val contentUri = FileProvider.getUriForFile(
-                    this,
-                    "$packageName.myserverfileprovider",
-                    destFile
-                )
-                val grantFlags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
-                val grantUriToResolvers = { targetIntent: Intent ->
+                var launchUri: Uri? = null
+                var isMediaStoreUri = false
+
+                // On Android 10+, save to public MediaStore Downloads/MyServer/Opened so strict Office apps
+                // (Microsoft 365 / Word / PowerPoint / Excel) can read the document directly without rejecting app cache URIs.
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                     try {
-                        val resList = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                            packageManager.queryIntentActivities(
-                                targetIntent,
-                                PackageManager.ResolveInfoFlags.of(PackageManager.MATCH_DEFAULT_ONLY.toLong())
+                        val relPath = Environment.DIRECTORY_DOWNLOADS + "/MyServer/Opened"
+                        try {
+                            contentResolver.delete(
+                                MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+                                "${MediaStore.Downloads.DISPLAY_NAME} = ? AND ${MediaStore.Downloads.RELATIVE_PATH} LIKE ?",
+                                arrayOf(safeName, "%MyServer/Opened%")
                             )
-                        } else {
-                            @Suppress("DEPRECATION")
-                            packageManager.queryIntentActivities(targetIntent, PackageManager.MATCH_DEFAULT_ONLY)
+                        } catch (_: Exception) {
                         }
-                        for (ri in resList) {
-                            val pkg = ri.activityInfo?.packageName
-                            if (!pkg.isNullOrBlank()) {
-                                grantUriPermission(pkg, contentUri, grantFlags)
+                        val values = ContentValues().apply {
+                            put(MediaStore.Downloads.DISPLAY_NAME, safeName)
+                            put(MediaStore.Downloads.MIME_TYPE, mimeType)
+                            put(MediaStore.Downloads.RELATIVE_PATH, relPath)
+                            put(MediaStore.Downloads.IS_PENDING, 1)
+                        }
+                        val inserted = contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                        if (inserted != null) {
+                            pendingMediaUri = inserted
+                            val outStream = contentResolver.openOutputStream(inserted)
+                            if (outStream != null) {
+                                outStream.use { out ->
+                                    conn.inputStream.use { inp ->
+                                        while (true) {
+                                            val n = inp.read(buf)
+                                            if (n <= 0) break
+                                            written += n.toLong()
+                                            if (written > maxCacheBytes) {
+                                                throw IllegalStateException("File exceeds 256 MB limit")
+                                            }
+                                            out.write(buf, 0, n)
+                                        }
+                                        out.flush()
+                                    }
+                                }
+                                val doneVals = ContentValues().apply {
+                                    put(MediaStore.Downloads.IS_PENDING, 0)
+                                }
+                                contentResolver.update(inserted, doneVals, null, null)
+                                pendingMediaUri = null
+                                launchUri = inserted
+                                isMediaStoreUri = true
+                            } else {
+                                try { contentResolver.delete(inserted, null, null) } catch (_: Exception) {}
+                                pendingMediaUri = null
                             }
                         }
                     } catch (_: Exception) {
+                        pendingMediaUri?.let { u ->
+                            try { contentResolver.delete(u, null, null) } catch (_: Exception) {}
+                        }
+                        pendingMediaUri = null
+                    }
+                }
+
+                if (launchUri == null) {
+                    val keyHash = Integer.toHexString(url.hashCode())
+                    val baseOpenDir = getExternalFilesDir("open_docs") ?: File(filesDir, "open_docs")
+                    val targetDir = File(baseOpenDir, keyHash)
+                    if (!targetDir.exists()) targetDir.mkdirs()
+                    val destFile = File(targetDir, safeName)
+                    val tmp = File(targetDir, ".open_${System.currentTimeMillis()}.part")
+                    partFile = tmp
+                    written = 0L
+                    FileOutputStream(tmp).use { out ->
+                        conn.inputStream.use { inp ->
+                            while (true) {
+                                val n = inp.read(buf)
+                                if (n <= 0) break
+                                written += n.toLong()
+                                if (written > maxCacheBytes) {
+                                    throw IllegalStateException("File exceeds 256 MB cache limit")
+                                }
+                                out.write(buf, 0, n)
+                            }
+                            out.flush()
+                        }
+                    }
+                    if (destFile.exists()) {
+                        try { destFile.delete() } catch (_: Exception) {}
+                    }
+                    if (!tmp.renameTo(destFile)) {
+                        tmp.copyTo(destFile, overwrite = true)
+                        tmp.delete()
+                    }
+                    partFile = null
+                    if (written <= 0L || !destFile.exists() || destFile.length() <= 0L) {
+                        throw IllegalStateException("Downloaded file is empty")
+                    }
+                    launchUri = FileProvider.getUriForFile(
+                        this,
+                        "$packageName.myserverfileprovider",
+                        destFile
+                    )
+                }
+
+                val targetUri = launchUri!!
+                if (written <= 0L) {
+                    throw IllegalStateException("Downloaded file is empty")
+                }
+                val grantFlags = if (isMediaStoreUri) {
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION
+                } else {
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                }
+                val grantUriToResolvers = { targetIntent: Intent ->
+                    if (!isMediaStoreUri) {
+                        try {
+                            val resList = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                packageManager.queryIntentActivities(
+                                    targetIntent,
+                                    PackageManager.ResolveInfoFlags.of(PackageManager.MATCH_DEFAULT_ONLY.toLong())
+                                )
+                            } else {
+                                @Suppress("DEPRECATION")
+                                packageManager.queryIntentActivities(targetIntent, PackageManager.MATCH_DEFAULT_ONLY)
+                            }
+                            for (ri in resList) {
+                                val pkg = ri.activityInfo?.packageName
+                                if (!pkg.isNullOrBlank()) {
+                                    grantUriPermission(pkg, targetUri, grantFlags)
+                                }
+                            }
+                        } catch (_: Exception) {
+                        }
                     }
                 }
                 runOnUiThread {
                     try {
                         val viewIntent = Intent(Intent.ACTION_VIEW).apply {
-                            setDataAndType(contentUri, mimeType)
-                            clipData = ClipData.newRawUri(safeName, contentUri)
+                            setDataAndType(targetUri, mimeType)
+                            clipData = ClipData.newRawUri(safeName, targetUri)
                             addFlags(grantFlags or Intent.FLAG_ACTIVITY_NEW_TASK)
                         }
                         grantUriToResolvers(viewIntent)
                         val chooser = Intent.createChooser(viewIntent, "Open with").apply {
-                            clipData = ClipData.newRawUri(safeName, contentUri)
+                            clipData = ClipData.newRawUri(safeName, targetUri)
                             addFlags(grantFlags or Intent.FLAG_ACTIVITY_NEW_TASK)
                         }
                         startActivity(chooser)
                     } catch (_: Exception) {
                         try {
                             val fallback = Intent(Intent.ACTION_VIEW).apply {
-                                setDataAndType(contentUri, "*/*")
-                                clipData = ClipData.newRawUri(safeName, contentUri)
+                                setDataAndType(targetUri, "*/*")
+                                clipData = ClipData.newRawUri(safeName, targetUri)
                                 addFlags(grantFlags or Intent.FLAG_ACTIVITY_NEW_TASK)
                             }
                             grantUriToResolvers(fallback)
                             val fallbackChooser = Intent.createChooser(fallback, "Open with").apply {
-                                clipData = ClipData.newRawUri(safeName, contentUri)
+                                clipData = ClipData.newRawUri(safeName, targetUri)
                                 addFlags(grantFlags or Intent.FLAG_ACTIVITY_NEW_TASK)
                             }
                             startActivity(fallbackChooser)
@@ -604,6 +836,9 @@ class MainActivity : TauriActivity() {
                 }
             } catch (e: Exception) {
                 try { partFile?.delete() } catch (_: Exception) {}
+                pendingMediaUri?.let { u ->
+                    try { contentResolver.delete(u, null, null) } catch (_: Exception) {}
+                }
                 val reason = e.message?.take(80).orEmpty()
                 runOnUiThread {
                     try {
@@ -954,10 +1189,36 @@ class MainActivity : TauriActivity() {
 
         @JavascriptInterface
         fun exitGamepadLandscape() {
+            activity.stopGyroSteerSensor()
             activity.runOnUiThread {
                 activity.gamepadBackCallback.isEnabled = false
                 activity.exitGamepadLandscapeInternal()
             }
+        }
+
+        @JavascriptInterface
+        fun hasGyroSteer(): Boolean {
+            return activity.hasGyroSteerHardware()
+        }
+
+        @JavascriptInterface
+        fun startGyroSteer(recenter: Boolean): Boolean {
+            return activity.startGyroSteerSensor(recenter)
+        }
+
+        @JavascriptInterface
+        fun stopGyroSteer() {
+            activity.stopGyroSteerSensor()
+        }
+
+        @JavascriptInterface
+        fun recenterGyroSteer() {
+            activity.recenterGyroSteer()
+        }
+
+        @JavascriptInterface
+        fun getGyroSteerDeg(): Float {
+            return activity.getGyroSteerRelativeDeg()
         }
 
         @JavascriptInterface
