@@ -70,6 +70,18 @@ class MainActivity : TauriActivity() {
             exitCustomFullscreen()
         }
     }
+    private val gamepadBackCallback = object : OnBackPressedCallback(false) {
+        override fun handleOnBackPressed() {
+            isEnabled = false
+            exitGamepadLandscapeInternal()
+            activeWebView?.post {
+                activeWebView?.evaluateJavascript(
+                    "if(typeof exitGamepadFullscreenFromNative==='function'){exitGamepadFullscreenFromNative();}else if(typeof setGamepadFullscreen==='function'){setGamepadFullscreen(false,{fromPopstate:true});}",
+                    null
+                )
+            }
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         try {
@@ -143,12 +155,22 @@ class MainActivity : TauriActivity() {
         }
     }
 
+    private fun exitGamepadLandscapeInternal() {
+        try {
+            requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+            val controller = WindowInsetsControllerCompat(window, window.decorView)
+            controller.show(WindowInsetsCompat.Type.systemBars())
+        } catch (_: Exception) {
+        }
+    }
+
     override fun onWebViewCreate(webView: WebView) {
         super.onWebViewCreate(webView)
         activeWebView = webView
         if (!backCallbackRegistered) {
             backCallbackRegistered = true
             onBackPressedDispatcher.addCallback(this, fullscreenBackCallback)
+            onBackPressedDispatcher.addCallback(this, gamepadBackCallback)
         }
         webView.settings.textZoom = 100
         webView.addJavascriptInterface(NativeAndroidBridge(this), "MyServerNativeAndroid")
@@ -879,6 +901,7 @@ class MainActivity : TauriActivity() {
         fun enterGamepadLandscape() {
             activity.runOnUiThread {
                 try {
+                    activity.gamepadBackCallback.isEnabled = true
                     activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
                     val controller = WindowInsetsControllerCompat(activity.window, activity.window.decorView)
                     controller.systemBarsBehavior =
@@ -892,12 +915,8 @@ class MainActivity : TauriActivity() {
         @JavascriptInterface
         fun exitGamepadLandscape() {
             activity.runOnUiThread {
-                try {
-                    activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
-                    val controller = WindowInsetsControllerCompat(activity.window, activity.window.decorView)
-                    controller.show(WindowInsetsCompat.Type.systemBars())
-                } catch (_: Exception) {
-                }
+                activity.gamepadBackCallback.isEnabled = false
+                activity.exitGamepadLandscapeInternal()
             }
         }
 

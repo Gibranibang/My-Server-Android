@@ -265,8 +265,9 @@ class ShareToMyServerActivity : Activity() {
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
             typeface = Typeface.DEFAULT_BOLD
             gravity = Gravity.CENTER
-            minHeight = dp(36)
-            setPadding(dp(12), dp(6), dp(12), dp(6))
+            minHeight = dp(44)
+            minWidth = dp(48)
+            setPadding(dp(12), dp(8), dp(12), dp(8))
             background = GradientDrawable().apply {
                 setColor(Color.parseColor("#222A1E"))
                 cornerRadius = dp(10).toFloat()
@@ -569,12 +570,12 @@ class ShareToMyServerActivity : Activity() {
         }
 
         if (ownDevices.isNotEmpty()) {
-            listContainer.addView(makeSectionHeader("Send to My Desktop"))
+            listContainer.addView(makeSectionHeader("Send to Desktop Local Folder"))
             for (d in ownDevices) {
                 listContainer.addView(
                     makeActionCard(
                         title = d.deviceName,
-                        subtitle = "Upload to server & open on this PC",
+                        subtitle = "Save to Desktop MyServer Share folder",
                         accent = true
                     ) { startShareTransfer(d) },
                     gap
@@ -583,7 +584,7 @@ class ShareToMyServerActivity : Activity() {
         }
 
         if (otherDevices.isNotEmpty()) {
-            listContainer.addView(makeSectionHeader("Other Accounts (Approval Required)"))
+            listContainer.addView(makeSectionHeader("Send to Another Account (Approval Required)"))
             for (d in otherDevices) {
                 listContainer.addView(
                     makeActionCard(
@@ -592,8 +593,8 @@ class ShareToMyServerActivity : Activity() {
                         accent = false
                     ) {
                         AlertDialog.Builder(this)
-                            .setTitle("Confirm Send to @${d.ownerUsername}")
-                            .setMessage("Send ${sharedItems.size} file(s) to ${d.deviceName}? The recipient has 60 seconds to approve.")
+                            .setTitle("Send to @${d.ownerUsername}?")
+                            .setMessage("Send ${sharedItems.size} file(s) to the MyServer Share folder on ${d.deviceName}? The recipient has 60 seconds to accept.")
                             .setPositiveButton("Send") { dlg, _ ->
                                 dlg.dismiss()
                                 startShareTransfer(d)
@@ -609,8 +610,8 @@ class ShareToMyServerActivity : Activity() {
         listContainer.addView(makeSectionHeader("Server Storage"))
         listContainer.addView(
             makeActionCard(
-                title = "Save to MyServer Only",
-                subtitle = uploadDestPath.ifEmpty { "MyServer Shares" },
+                title = "Save to Server Storage",
+                subtitle = "Folder: ${uploadDestPath.ifEmpty { "MyServer Shares" }}",
                 accent = ownDevices.isEmpty()
             ) { startShareTransfer(null) },
             gap
@@ -629,24 +630,32 @@ class ShareToMyServerActivity : Activity() {
             var sentCount = 0
             var pendingApproval = false
             var lastError = ""
+            val sendToDesktopLocal = target != null
 
             for (idx in sharedItems.indices) {
                 if (cancelled.get()) break
                 val item = sharedItems[idx]
                 mainHandler.post {
-                    progressStatus.text = "Uploading ${idx + 1}/$totalFiles: ${item.fileName}"
+                    progressStatus.text = if (sendToDesktopLocal) {
+                        "Preparing ${idx + 1}/$totalFiles: ${item.fileName}"
+                    } else {
+                        "Uploading ${idx + 1}/$totalFiles: ${item.fileName}"
+                    }
                 }
                 try {
-                    val relPath = uploadItemToServer(item) { pct ->
+                    val resultTokenOrPath = uploadItemPayload(item, useRelay = sendToDesktopLocal) { pct ->
                         val overall = (((idx * 100) + pct) / totalFiles).coerceIn(0, 100)
                         mainHandler.post { progressBar.progress = overall }
                     }
                     if (cancelled.get()) break
-                    if (target != null && relPath.isNotEmpty()) {
-                        mainHandler.post {
-                            progressStatus.text = "Delivering to ${target.deviceName}..."
+                    if (target != null) {
+                        if (resultTokenOrPath.isEmpty()) {
+                            throw IllegalStateException("Relay staging returned empty token")
                         }
-                        val resp = triggerOpenOnDesktop(relPath, target)
+                        mainHandler.post {
+                            progressStatus.text = "Sending to ${target.deviceName}..."
+                        }
+                        val resp = triggerShareToDesktop(resultTokenOrPath, target)
                         if (resp.optBoolean("pending_approval", false)) {
                             pendingApproval = true
                         }
@@ -663,10 +672,10 @@ class ShareToMyServerActivity : Activity() {
                     return@post
                 }
                 val msg = when {
-                    sentCount == 0 -> "Share failed: ${lastError.ifEmpty { "Could not upload" }}"
+                    sentCount == 0 -> "Share failed: ${lastError.ifEmpty { "Could not send files" }}"
                     target == null -> "Saved $sentCount file(s) to $uploadDestPath"
-                    pendingApproval -> "Waiting for ${target.deviceName} to approve ($sentCount file(s))..."
-                    else -> "Sent $sentCount file(s) to ${target.deviceName}"
+                    pendingApproval -> "Waiting for ${target.deviceName} to accept ($sentCount file(s))..."
+                    else -> "Sent $sentCount file(s) to MyServer Share on ${target.deviceName}"
                 }
                 Toast.makeText(applicationContext, msg, Toast.LENGTH_LONG).show()
                 finish()
@@ -674,11 +683,15 @@ class ShareToMyServerActivity : Activity() {
         }.start()
     }
 
-    private fun uploadItemToServer(item: SharedPayloadItem, onProgress: (Int) -> Unit): String {
+    private fun uploadItemPayload(
+        item: SharedPayloadItem,
+        useRelay: Boolean,
+        onProgress: (Int) -> Unit
+    ): String {
         val inline = item.inlineBytes
         if (inline != null) {
             inline.inputStream().use { ins ->
-                return uploadSingleDirect(ins, inline.size.toLong(), item.fileName, onProgress)
+                return uploadSingleDirect(ins, inline.size.toLong(), item.fileName, useRelay, onProgress)
             }
         }
         val uri = item.uri ?: throw IllegalStateException("Missing URI")
@@ -701,7 +714,7 @@ class ShareToMyServerActivity : Activity() {
                 val ins = tempCopy?.let { FileInputStream(it) } ?: contentResolver.openInputStream(uri)
                     ?: throw IllegalStateException("Cannot read shared file")
                 ins.use {
-                    return uploadSingleDirect(it, knownSize, item.fileName, onProgress)
+                    return uploadSingleDirect(it, knownSize, item.fileName, useRelay, onProgress)
                 }
             }
 
@@ -727,7 +740,7 @@ class ShareToMyServerActivity : Activity() {
                                 chunkLen += n
                             }
                         }
-                        uploadChunk(uploadId, chunkIdx, totalChunks, item.fileName, partFile)
+                        uploadChunk(uploadId, chunkIdx, totalChunks, item.fileName, partFile, useRelay)
                         totalSent += chunkLen
                         onProgress(((totalSent * 95L) / maxOf(1L, knownSize)).toInt().coerceIn(0, 95))
                     } finally {
@@ -737,9 +750,13 @@ class ShareToMyServerActivity : Activity() {
             }
 
             val encUid = URLEncoder.encode(uploadId, "UTF-8")
-            val encPath = URLEncoder.encode(uploadDestPath, "UTF-8")
             val encName = URLEncoder.encode(item.fileName, "UTF-8")
-            val commitUrl = "$activeBackendUrl/api/v1/storage/upload-commit?upload_id=$encUid&path=$encPath&filename=$encName&total_chunks=$totalChunks"
+            val commitUrl = if (useRelay) {
+                "$activeBackendUrl/api/v1/storage/share-relay/upload-commit?upload_id=$encUid&filename=$encName&total_chunks=$totalChunks"
+            } else {
+                val encPath = URLEncoder.encode(uploadDestPath, "UTF-8")
+                "$activeBackendUrl/api/v1/storage/upload-commit?upload_id=$encUid&path=$encPath&filename=$encName&total_chunks=$totalChunks"
+            }
             var conn: HttpURLConnection? = null
             try {
                 conn = (URL(commitUrl).openConnection() as HttpURLConnection).apply {
@@ -751,11 +768,16 @@ class ShareToMyServerActivity : Activity() {
                     setFixedLengthStreamingMode(0)
                 }
                 val code = conn.responseCode
-                val respBody = BufferedReader(InputStreamReader(if (code in 200..299) conn.inputStream else conn.errorStream)).use { it.readText() }
+                val errOrIn = if (code in 200..299) conn.inputStream else conn.errorStream
+                val respBody = if (errOrIn != null) BufferedReader(InputStreamReader(errOrIn)).use { it.readText() } else "{}"
                 if (code !in 200..299) throw IllegalStateException("Commit failed HTTP $code")
                 onProgress(100)
                 val obj = JSONObject(respBody)
-                return obj.optString("relative_path", "").ifEmpty { "$uploadDestPath/${item.fileName}" }
+                return if (useRelay) {
+                    obj.optString("relay_id", "")
+                } else {
+                    obj.optString("relative_path", "").ifEmpty { "$uploadDestPath/${item.fileName}" }
+                }
             } finally {
                 try { conn?.disconnect() } catch (_: Exception) {}
             }
@@ -768,11 +790,17 @@ class ShareToMyServerActivity : Activity() {
         input: InputStream,
         knownSize: Long,
         fileName: String,
+        useRelay: Boolean,
         onProgress: (Int) -> Unit
     ): String {
         val boundary = "----MyServerShare${UUID.randomUUID().toString().replace("-", "")}"
-        val encPath = URLEncoder.encode(uploadDestPath, "UTF-8")
-        val url = URL("$activeBackendUrl/api/v1/storage/upload?path=$encPath")
+        val encName = URLEncoder.encode(fileName, "UTF-8")
+        val url = if (useRelay) {
+            URL("$activeBackendUrl/api/v1/storage/share-relay/upload?filename=$encName")
+        } else {
+            val encPath = URLEncoder.encode(uploadDestPath, "UTF-8")
+            URL("$activeBackendUrl/api/v1/storage/upload?path=$encPath")
+        }
         val safeFileName = fileName.replace("\"", "_")
         val headBytes = (
             "--$boundary\r\n" +
@@ -818,7 +846,11 @@ class ShareToMyServerActivity : Activity() {
             val body = if (stream != null) BufferedReader(InputStreamReader(stream)).use { it.readText() } else "{}"
             if (code !in 200..299) throw IllegalStateException("Upload failed HTTP $code")
             val obj = JSONObject(body)
-            return obj.optString("relative_path", "").ifEmpty { "$uploadDestPath/$fileName" }
+            return if (useRelay) {
+                obj.optString("relay_id", "")
+            } else {
+                obj.optString("relative_path", "").ifEmpty { "$uploadDestPath/$fileName" }
+            }
         } finally {
             try { conn?.disconnect() } catch (_: Exception) {}
         }
@@ -829,7 +861,8 @@ class ShareToMyServerActivity : Activity() {
         chunkIdx: Int,
         totalChunks: Int,
         fileName: String,
-        chunkFile: File
+        chunkFile: File,
+        useRelay: Boolean
     ) {
         val boundary = "----MyServerChunk${UUID.randomUUID().toString().replace("-", "")}"
         val sb = StringBuilder()
@@ -849,9 +882,14 @@ class ShareToMyServerActivity : Activity() {
 
         val headBytes = sb.toString().toByteArray(Charsets.UTF_8)
         val tailBytes = "\r\n--$boundary--\r\n".toByteArray(Charsets.UTF_8)
+        val chunkEndpoint = if (useRelay) {
+            "$activeBackendUrl/api/v1/storage/share-relay/upload-chunk"
+        } else {
+            "$activeBackendUrl/api/v1/storage/upload-chunk"
+        }
         var conn: HttpURLConnection? = null
         try {
-            conn = (URL("$activeBackendUrl/api/v1/storage/upload-chunk").openConnection() as HttpURLConnection).apply {
+            conn = (URL(chunkEndpoint).openConnection() as HttpURLConnection).apply {
                 connectTimeout = 10000
                 readTimeout = 45000
                 requestMethod = "POST"
@@ -883,9 +921,9 @@ class ShareToMyServerActivity : Activity() {
         }
     }
 
-    private fun triggerOpenOnDesktop(relPath: String, target: DesktopTarget): JSONObject {
+    private fun triggerShareToDesktop(relayId: String, target: DesktopTarget): JSONObject {
         val payload = JSONObject().apply {
-            put("path", relPath)
+            put("relay_id", relayId)
             put("device_id", target.deviceId)
             if (!target.isOwnAccount && target.ownerUsername.isNotEmpty()) {
                 put("target_username", target.ownerUsername)
@@ -894,9 +932,9 @@ class ShareToMyServerActivity : Activity() {
 
         var conn: HttpURLConnection? = null
         try {
-            conn = (URL("$activeBackendUrl/api/v1/storage/open-on-desktop").openConnection() as HttpURLConnection).apply {
+            conn = (URL("$activeBackendUrl/api/v1/storage/share-to-desktop").openConnection() as HttpURLConnection).apply {
                 connectTimeout = 8000
-                readTimeout = 10000
+                readTimeout = 15000
                 requestMethod = "POST"
                 doOutput = true
                 setRequestProperty("Authorization", "Bearer $authToken")
@@ -907,7 +945,7 @@ class ShareToMyServerActivity : Activity() {
             val code = conn.responseCode
             val stream = if (code in 200..299) conn.inputStream else conn.errorStream
             val body = if (stream != null) BufferedReader(InputStreamReader(stream)).use { it.readText() } else "{}"
-            if (code !in 200..299) throw IllegalStateException("Desktop dispatch HTTP $code")
+            if (code !in 200..299) throw IllegalStateException("Desktop transfer HTTP $code")
             return JSONObject(body)
         } finally {
             try { conn?.disconnect() } catch (_: Exception) {}
