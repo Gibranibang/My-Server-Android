@@ -238,6 +238,8 @@
       : '';
     const prevUrl = window.__MYSERVER_ACTIVE_SERVER_URL__ || '';
     window.__MYSERVER_ACTIVE_SERVER_URL__ = effectiveUrl;
+    const altUrls = active ? [active.base_url, active.secondary_base_url].filter((u) => u && String(u).replace(/\/+$/, '') !== effectiveUrl) : [];
+    window.__MYSERVER_ALT_SERVER_URL__ = altUrls.length ? String(altUrls[0]).replace(/\/+$/, '') : '';
     const sbName = document.getElementById('sbServerName');
     const sbUrl = document.getElementById('sbServerUrl');
     const sbDot = document.getElementById('sbServerDot');

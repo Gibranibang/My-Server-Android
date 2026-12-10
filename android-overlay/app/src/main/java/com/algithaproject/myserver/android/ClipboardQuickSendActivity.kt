@@ -47,6 +47,7 @@ class ClipboardQuickSendActivity : Activity() {
 
     private fun finishSilently() {
         isRunning = false
+        ClipboardAccessibilityService.lastQuickSendFinishedMs = System.currentTimeMillis()
         mainHandler.removeCallbacks(safetyTimeoutRunnable)
         try {
             if (silent) {

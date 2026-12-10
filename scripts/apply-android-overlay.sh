@@ -165,6 +165,7 @@ if app_el is not None:
     if ".ClipboardQuickSendActivity" not in existing_acts:
         act = ET.SubElement(app_el, "activity")
         act.set(attr("name"), ".ClipboardQuickSendActivity")
+        act.set(attr("label"), "Send to Clipboard")
         act.set(attr("exported"), "true")
         act.set(attr("taskAffinity"), "")
         act.set(attr("launchMode"), "singleInstance")
@@ -174,13 +175,32 @@ if app_el is not None:
         act.set(attr("theme"), "@android:style/Theme.Translucent.NoTitleBar")
         for mime in ("text/plain", "image/*"):
             inf = ET.SubElement(act, "intent-filter")
-            inf.set(attr("label"), "Send to MyServer")
+            inf.set(attr("label"), "Send to Clipboard")
             a = ET.SubElement(inf, "action")
             a.set(attr("name"), "android.intent.action.SEND")
             c = ET.SubElement(inf, "category")
             c.set(attr("name"), "android.intent.category.DEFAULT")
             d = ET.SubElement(inf, "data")
             d.set(attr("mimeType"), mime)
+
+    if ".ShareToMyServerActivity" not in existing_acts:
+        act = ET.SubElement(app_el, "activity")
+        act.set(attr("name"), ".ShareToMyServerActivity")
+        act.set(attr("label"), "Share to MyServer")
+        act.set(attr("exported"), "true")
+        act.set(attr("taskAffinity"), "")
+        act.set(attr("excludeFromRecents"), "true")
+        act.set(attr("windowSoftInputMode"), "stateHidden|adjustResize")
+        act.set(attr("theme"), "@android:style/Theme.Translucent.NoTitleBar")
+        for act_name_int in ("android.intent.action.SEND", "android.intent.action.SEND_MULTIPLE"):
+            inf = ET.SubElement(act, "intent-filter")
+            inf.set(attr("label"), "Share to MyServer")
+            a = ET.SubElement(inf, "action")
+            a.set(attr("name"), act_name_int)
+            c = ET.SubElement(inf, "category")
+            c.set(attr("name"), "android.intent.category.DEFAULT")
+            d = ET.SubElement(inf, "data")
+            d.set(attr("mimeType"), "*/*")
 
     if ".ClipboardProcessTextActivity" not in existing_acts:
         act = ET.SubElement(app_el, "activity")

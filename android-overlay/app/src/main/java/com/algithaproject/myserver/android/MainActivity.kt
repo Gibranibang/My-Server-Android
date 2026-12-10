@@ -1008,6 +1008,11 @@ class MainActivity : TauriActivity() {
         }
 
         @JavascriptInterface
+        fun setSecondaryBackendUrl(url: String) {
+            ClipboardSyncClient.setSecondaryBackendUrl(activity, url)
+        }
+
+        @JavascriptInterface
         fun openAccessibilitySettings() {
             activity.runOnUiThread {
                 try {

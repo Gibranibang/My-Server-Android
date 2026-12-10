@@ -28,6 +28,9 @@ class ClipboardAccessibilityService : AccessibilityService() {
         @Volatile
         var pass2Cancelled: Boolean = false
 
+        @Volatile
+        var lastQuickSendFinishedMs: Long = 0L
+
         fun cancelPass2() {
             pass2Cancelled = true
         }
@@ -139,11 +142,15 @@ class ClipboardAccessibilityService : AccessibilityService() {
         val texts = mutableListOf<String>()
         event.text?.forEach { cs -> cs?.toString()?.trim()?.takeIf { it.isNotEmpty() }?.let { texts.add(it.lowercase()) } }
         event.contentDescription?.toString()?.trim()?.takeIf { it.isNotEmpty() }?.let { texts.add(it.lowercase()) }
+        // Only match post-copy confirmation banners/toasts, NEVER toolbar action labels like "copy"/"cut"
+        // which appear when long-pressing text and would steal focus and flicker the floating toolbar.
         return texts.any { t ->
-            t.contains("copied") || t.contains("disalin") ||
-                t.contains("clipboard") || t.contains("papan klip") ||
-                t == "copy" || t == "salin" || t == "cut" || t == "potong" ||
-                t.contains("gambar disalin") || t.contains("image copied")
+            t.contains("copied to clipboard") ||
+                t.contains("disalin ke papan klip") ||
+                t.contains("gambar disalin") ||
+                t.contains("image copied") ||
+                t == "copied" ||
+                t == "disalin"
         }
     }
 
@@ -167,14 +174,15 @@ class ClipboardAccessibilityService : AccessibilityService() {
                     ClipboardSyncClient.setProtectedAppActive(false)
                 }
             }
-            val hadCopy = hasCopyKeywordInEventTexts(event)
+            val now = System.currentTimeMillis()
+            val hadCopy = (pkg == "com.android.systemui") && hasCopyKeywordInEventTexts(event)
             lastEventType = evType
             lastEventHadCopyWord = hadCopy
             if (hadCopy &&
-                pkg != packageName &&
                 !ClipboardSyncClient.isSyncPaused(this) &&
                 !ClipboardSyncClient.isProtectedAppActive() &&
-                (System.currentTimeMillis() - ClipboardSyncClient.getLastRemoteWriteMs(this) >= 4000L)
+                (now - lastQuickSendFinishedMs >= 1500L) &&
+                (now - ClipboardSyncClient.getLastRemoteWriteMs(this) >= 4000L)
             ) {
                 triggerCopyCapture("win_state_copy:$pkg")
             }
@@ -193,20 +201,12 @@ class ClipboardAccessibilityService : AccessibilityService() {
 
         val now = System.currentTimeMillis()
         if (now - ClipboardSyncClient.getLastRemoteWriteMs(this) < 4000L) return
+        if (now - lastQuickSendFinishedMs < 1500L) return
 
-        // Sefirah Copy captured - 1.1: TYPE_WINDOW_CONTENT_CHANGED right after a Copy window state.
         if (evType == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED) {
             if (lastEventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED && lastEventHadCopyWord) {
                 lastEventHadCopyWord = false
                 triggerCopyCapture("win_content_after_copy:$pkg")
-            } else if (runForNextEventAlso) {
-                val elapsed = now - lastDetectionMs
-                if (pass2Cancelled || elapsed > 1200L) {
-                    runForNextEventAlso = false
-                } else if (elapsed >= 180L && !ClipboardQuickSendActivity.isRunning) {
-                    runForNextEventAlso = false
-                    launchQuickClipboardRead("pass2_content:$pkg")
-                }
             }
             lastEventType = evType
             return
@@ -215,7 +215,7 @@ class ClipboardAccessibilityService : AccessibilityService() {
         if (evType == AccessibilityEvent.TYPE_VIEW_TEXT_SELECTION_CHANGED) {
             lastEventType = evType
             lastEventHadCopyWord = false
-            if (pkg == "com.android.systemui") return
+            if (pkg == "com.android.systemui" || isImeOrSystemOverlayPackage(pkg)) return
             if (handleTextSelectionChanged(event, pkg, now)) {
                 triggerCopyCapture("selection_2x:$pkg")
             }
@@ -239,33 +239,25 @@ class ClipboardAccessibilityService : AccessibilityService() {
             triggerCopyCapture("copy_ev:$evType:$pkg")
             return
         }
-
-        if (runForNextEventAlso) {
-            val elapsed = now - lastDetectionMs
-            if (pass2Cancelled || elapsed > 1200L) {
-                runForNextEventAlso = false
-            } else if (elapsed >= 180L && !ClipboardQuickSendActivity.isRunning) {
-                runForNextEventAlso = false
-                launchQuickClipboardRead("pass2_next:$evType:$pkg")
-            }
-        }
     }
 
     private fun triggerCopyCapture(reason: String) {
         val now = System.currentTimeMillis()
-        if (now - lastDetectionMs < 150L) return
+        if (now - lastDetectionMs < 900L || now - lastQuickSendFinishedMs < 1500L) return
         lastDetectionMs = now
         pass2Cancelled = false
         if (tryDirectClipboardPush()) {
             runForNextEventAlso = false
             return
         }
-        runForNextEventAlso = true
+        runForNextEventAlso = false
         launchQuickClipboardRead(reason)
     }
 
     private fun launchQuickClipboardRead(reason: String) {
+        val now = System.currentTimeMillis()
         if (ClipboardQuickSendActivity.isRunning ||
+            now - lastQuickSendFinishedMs < 1500L ||
             ClipboardSyncClient.isSyncPaused(this) ||
             ClipboardSyncClient.isProtectedAppActive()
         ) {
@@ -290,31 +282,22 @@ class ClipboardAccessibilityService : AccessibilityService() {
     private fun handleTextSelectionChanged(event: AccessibilityEvent, pkg: String, now: Long): Boolean {
         val from = event.fromIndex
         val to = event.toIndex
-        if (from >= 0 && to >= 0) {
-            if (from != to) {
-                lastSelectionActiveMs = now
-                lastSelectionPkg = pkg
-                selectionChangedCount = 1
-                return false
-            }
-            val wasSelectedRecently = lastSelectionPkg == pkg &&
-                lastSelectionActiveMs > 0L &&
-                (now - lastSelectionActiveMs) <= 4000L
-            if (wasSelectedRecently) {
-                lastSelectionActiveMs = 0L
-                selectionChangedCount = 0
-                return true
-            }
+        if (from < 0 || to < 0) {
+            selectionChangedCount = 0
             return false
         }
-
-        if (pkg != lastSelectionPkg || (now - lastSelectionActiveMs) > 2500L) {
-            selectionChangedCount = 0
+        if (from != to) {
+            lastSelectionActiveMs = now
+            lastSelectionPkg = pkg
+            selectionChangedCount = 1
+            return false
         }
-        selectionChangedCount++
-        lastSelectionActiveMs = now
-        lastSelectionPkg = pkg
-        if (selectionChangedCount >= 2) {
+        val elapsedSinceSelect = now - lastSelectionActiveMs
+        val wasSelectedRecently = lastSelectionPkg == pkg &&
+            lastSelectionActiveMs > 0L &&
+            elapsedSinceSelect in 120L..3500L
+        if (wasSelectedRecently) {
+            lastSelectionActiveMs = 0L
             selectionChangedCount = 0
             return true
         }

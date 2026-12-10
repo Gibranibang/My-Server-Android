@@ -33,6 +33,7 @@ import java.util.concurrent.Executors
 object ClipboardSyncClient {
     private const val PREFS_NAME = "myserver_clip_sync"
     private const val KEY_BACKEND_URL = "backend_url"
+    private const val KEY_SECONDARY_BACKEND_URL = "secondary_backend_url"
     private const val KEY_AUTH_TOKEN = "auth_token"
     private const val KEY_DEVICE_ID = "device_id"
     private const val KEY_SEND_TEXT = "send_text"
@@ -185,6 +186,25 @@ object ClipboardSyncClient {
     fun getBackendUrl(context: Context): String =
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .getString(KEY_BACKEND_URL, "") ?: ""
+
+    fun setSecondaryBackendUrl(context: Context, url: String) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
+            .putString(KEY_SECONDARY_BACKEND_URL, url.trim().trimEnd('/'))
+            .apply()
+    }
+
+    fun getSecondaryBackendUrl(context: Context): String =
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getString(KEY_SECONDARY_BACKEND_URL, "") ?: ""
+
+    fun getCandidateBackendUrls(context: Context): List<String> {
+        val out = LinkedHashSet<String>()
+        val u1 = getBackendUrl(context).trim().trimEnd('/')
+        val u2 = getSecondaryBackendUrl(context).trim().trimEnd('/')
+        if (u1.startsWith("http://") || u1.startsWith("https://")) out.add(u1)
+        if (u2.startsWith("http://") || u2.startsWith("https://")) out.add(u2)
+        return out.toList()
+    }
 
     fun getAuthToken(context: Context): String =
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
