@@ -411,49 +411,55 @@ class MainActivity : TauriActivity() {
 
     private fun pruneOpenCacheDir() {
         try {
-            val rootDir = File(cacheDir, "open_cache")
-            if (!rootDir.exists() || !rootDir.isDirectory) return
             val now = System.currentTimeMillis()
             val maxAgeMs = 86_400_000L
             val maxBytes = 256L * 1024L * 1024L
-            val files = mutableListOf<File>()
-            fun collect(dir: File) {
-                dir.listFiles()?.forEach { f ->
-                    if (f.isDirectory) collect(f) else files.add(f)
-                }
-            }
-            collect(rootDir)
-            val kept = mutableListOf<File>()
-            var total = 0L
-            for (f in files) {
-                if (now - f.lastModified() > maxAgeMs) {
-                    try { f.delete() } catch (_: Exception) {}
-                } else {
-                    kept.add(f)
-                    total += f.length()
-                }
-            }
-            if (total > maxBytes) {
-                kept.sortBy { it.lastModified() }
-                for (f in kept) {
-                    if (total <= maxBytes) break
-                    val sz = f.length()
-                    if (try { f.delete() } catch (_: Exception) { false }) {
-                        total -= sz
+            val roots = listOfNotNull(
+                File(cacheDir, "open_cache"),
+                File(filesDir, "open_docs"),
+                getExternalFilesDir("open_docs")
+            )
+            for (rootDir in roots) {
+                if (!rootDir.exists() || !rootDir.isDirectory) continue
+                val files = mutableListOf<File>()
+                fun collect(dir: File) {
+                    dir.listFiles()?.forEach { f ->
+                        if (f.isDirectory) collect(f) else files.add(f)
                     }
                 }
-            }
-            fun removeEmpty(dir: File) {
-                dir.listFiles()?.forEach { child ->
-                    if (child.isDirectory) {
-                        removeEmpty(child)
-                        if (child.listFiles()?.isEmpty() == true) {
-                            try { child.delete() } catch (_: Exception) {}
+                collect(rootDir)
+                val kept = mutableListOf<File>()
+                var total = 0L
+                for (f in files) {
+                    if (now - f.lastModified() > maxAgeMs) {
+                        try { f.delete() } catch (_: Exception) {}
+                    } else {
+                        kept.add(f)
+                        total += f.length()
+                    }
+                }
+                if (total > maxBytes) {
+                    kept.sortBy { it.lastModified() }
+                    for (f in kept) {
+                        if (total <= maxBytes) break
+                        val sz = f.length()
+                        if (try { f.delete() } catch (_: Exception) { false }) {
+                            total -= sz
                         }
                     }
                 }
+                fun removeEmpty(dir: File) {
+                    dir.listFiles()?.forEach { child ->
+                        if (child.isDirectory) {
+                            removeEmpty(child)
+                            if (child.listFiles()?.isEmpty() == true) {
+                                try { child.delete() } catch (_: Exception) {}
+                            }
+                        }
+                    }
+                }
+                removeEmpty(rootDir)
             }
-            removeEmpty(rootDir)
         } catch (_: Exception) {
         }
     }
@@ -502,7 +508,8 @@ class MainActivity : TauriActivity() {
                 }
                 val mimeType = guessMimeType(safeName, conn.contentType)
                 val keyHash = Integer.toHexString(url.hashCode())
-                val targetDir = File(File(cacheDir, "open_cache"), keyHash)
+                val baseOpenDir = getExternalFilesDir("open_docs") ?: File(filesDir, "open_docs")
+                val targetDir = File(baseOpenDir, keyHash)
                 if (!targetDir.exists()) targetDir.mkdirs()
                 val destFile = File(targetDir, safeName)
                 val tmp = File(targetDir, ".open_${System.currentTimeMillis()}.part")
@@ -539,6 +546,7 @@ class MainActivity : TauriActivity() {
                     "$packageName.myserverfileprovider",
                     destFile
                 )
+                val grantFlags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
                 val grantUriToResolvers = { targetIntent: Intent ->
                     try {
                         val resList = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -553,7 +561,7 @@ class MainActivity : TauriActivity() {
                         for (ri in resList) {
                             val pkg = ri.activityInfo?.packageName
                             if (!pkg.isNullOrBlank()) {
-                                grantUriPermission(pkg, contentUri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                grantUriPermission(pkg, contentUri, grantFlags)
                             }
                         }
                     } catch (_: Exception) {
@@ -564,12 +572,12 @@ class MainActivity : TauriActivity() {
                         val viewIntent = Intent(Intent.ACTION_VIEW).apply {
                             setDataAndType(contentUri, mimeType)
                             clipData = ClipData.newRawUri(safeName, contentUri)
-                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+                            addFlags(grantFlags or Intent.FLAG_ACTIVITY_NEW_TASK)
                         }
                         grantUriToResolvers(viewIntent)
                         val chooser = Intent.createChooser(viewIntent, "Open with").apply {
                             clipData = ClipData.newRawUri(safeName, contentUri)
-                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+                            addFlags(grantFlags or Intent.FLAG_ACTIVITY_NEW_TASK)
                         }
                         startActivity(chooser)
                     } catch (_: Exception) {
@@ -577,12 +585,12 @@ class MainActivity : TauriActivity() {
                             val fallback = Intent(Intent.ACTION_VIEW).apply {
                                 setDataAndType(contentUri, "*/*")
                                 clipData = ClipData.newRawUri(safeName, contentUri)
-                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+                                addFlags(grantFlags or Intent.FLAG_ACTIVITY_NEW_TASK)
                             }
                             grantUriToResolvers(fallback)
                             val fallbackChooser = Intent.createChooser(fallback, "Open with").apply {
                                 clipData = ClipData.newRawUri(safeName, contentUri)
-                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+                                addFlags(grantFlags or Intent.FLAG_ACTIVITY_NEW_TASK)
                             }
                             startActivity(fallbackChooser)
                         } catch (_: Exception) {

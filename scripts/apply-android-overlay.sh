@@ -77,9 +77,11 @@ if queries_el is None:
     root.insert(0, queries_el)
 has_launcher_query = False
 has_view_query = False
+has_view_content_query = False
 for q_intent in queries_el.findall("intent"):
     act_el = q_intent.find("action")
     cat_el = q_intent.find("category")
+    data_el = q_intent.find("data")
     act_name_q = act_el.get(attr("name")) if act_el is not None else ""
     if (
         act_name_q == "android.intent.action.MAIN"
@@ -88,7 +90,10 @@ for q_intent in queries_el.findall("intent"):
     ):
         has_launcher_query = True
     if act_name_q == "android.intent.action.VIEW":
-        has_view_query = True
+        if data_el is not None and data_el.get(attr("scheme")) == "content":
+            has_view_content_query = True
+        else:
+            has_view_query = True
 if not has_launcher_query:
     q_int = ET.SubElement(queries_el, "intent")
     q_act = ET.SubElement(q_int, "action")
@@ -101,6 +106,13 @@ if not has_view_query:
     q_vact.set(attr("name"), "android.intent.action.VIEW")
     q_vdata = ET.SubElement(q_view, "data")
     q_vdata.set(attr("mimeType"), "*/*")
+if not has_view_content_query:
+    q_cview = ET.SubElement(queries_el, "intent")
+    q_cvact = ET.SubElement(q_cview, "action")
+    q_cvact.set(attr("name"), "android.intent.action.VIEW")
+    q_cvdata = ET.SubElement(q_cview, "data")
+    q_cvdata.set(attr("scheme"), "content")
+    q_cvdata.set(attr("mimeType"), "*/*")
 
 app_el = root.find("application")
 if app_el is not None:
