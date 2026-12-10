@@ -11,6 +11,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.graphics.Color
 import android.hardware.Sensor
 import android.hardware.SensorEvent
@@ -20,11 +21,13 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
+import android.os.Process
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
 import android.provider.MediaStore
 import android.system.Os
+import android.util.Base64
 import android.view.Surface
 import android.view.View
 import android.view.ViewGroup
@@ -54,9 +57,19 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
+import java.net.DatagramPacket
+import java.net.DatagramSocket
 import java.net.HttpURLConnection
+import java.net.InetAddress
 import java.net.URL
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.security.MessageDigest
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
+import javax.crypto.Mac
+import javax.crypto.spec.SecretKeySpec
 
 class MainActivity : TauriActivity() {
 
@@ -78,11 +91,31 @@ class MainActivity : TauriActivity() {
     private var gyroRawAngleDeg: Float = 0f
     @Volatile
     private var gyroZeroAngleDeg: Float = 0f
+    @Volatile
+    private var gyroFilteredRelativeDeg: Float = 0f
+    @Volatile
+    private var gyroDisplayRotationCached: Int = Surface.ROTATION_0
+    @Volatile
+    private var gyroLastRotCheckNs: Long = 0L
+    @Volatile
+    private var gyroFilterMinCutoff: Float = 4.5f
+    @Volatile
+    private var gyroFilterBeta: Float = 0.08f
+    private var gyroEuroInitialized: Boolean = false
+    private var gyroEuroLastTsNs: Long = 0L
+    private var gyroEuroPrevRaw: Float = 0f
+    private var gyroEuroPrevFiltered: Float = 0f
+    private var gyroEuroPrevDx: Float = 0f
     private val gyroRotMat = FloatArray(9)
     private val gyroAdjMat = FloatArray(9)
     private val gyroSensorListener = object : SensorEventListener {
         override fun onSensorChanged(event: SensorEvent?) {
             if (!gyroActive || event == null) return
+            val tsNs = event.timestamp
+            if (tsNs - gyroLastRotCheckNs > 250_000_000L || gyroLastRotCheckNs == 0L) {
+                gyroLastRotCheckNs = tsNs
+                gyroDisplayRotationCached = getCurrentDisplayRotation()
+            }
             val angleDeg: Float = when (event.sensor.type) {
                 Sensor.TYPE_GAME_ROTATION_VECTOR,
                 Sensor.TYPE_ROTATION_VECTOR -> {
@@ -91,8 +124,7 @@ class MainActivity : TauriActivity() {
                     } catch (_: Exception) {
                         return
                     }
-                    val rot = getCurrentDisplayRotation()
-                    when (rot) {
+                    when (gyroDisplayRotationCached) {
                         Surface.ROTATION_90 -> SensorManager.remapCoordinateSystem(
                             gyroRotMat, SensorManager.AXIS_Y, SensorManager.AXIS_MINUS_X, gyroAdjMat
                         )
@@ -114,7 +146,7 @@ class MainActivity : TauriActivity() {
                     val ax = event.values[0]
                     val ay = event.values[1]
                     val az = event.values[2]
-                    val (rx, ry) = when (getCurrentDisplayRotation()) {
+                    val (rx, ry) = when (gyroDisplayRotationCached) {
                         Surface.ROTATION_90 -> Pair(-ay, ax)
                         Surface.ROTATION_180 -> Pair(-ax, -ay)
                         Surface.ROTATION_270 -> Pair(ay, -ax)
@@ -125,14 +157,77 @@ class MainActivity : TauriActivity() {
                 }
                 else -> return
             }
-            if (angleDeg.isFinite()) {
-                gyroRawAngleDeg = angleDeg
+            if (!angleDeg.isFinite()) return
+            gyroRawAngleDeg = angleDeg
+
+            var relDeg = angleDeg - gyroZeroAngleDeg
+            while (relDeg > 180f) relDeg -= 360f
+            while (relDeg < -180f) relDeg += 360f
+
+            val minCut = gyroFilterMinCutoff
+            if (minCut <= 0f) {
+                gyroFilteredRelativeDeg = relDeg
+                gyroEuroInitialized = false
+                return
             }
+
+            if (!gyroEuroInitialized || gyroEuroLastTsNs == 0L || tsNs <= gyroEuroLastTsNs) {
+                gyroEuroInitialized = true
+                gyroEuroLastTsNs = tsNs
+                gyroEuroPrevRaw = relDeg
+                gyroEuroPrevFiltered = relDeg
+                gyroEuroPrevDx = 0f
+                gyroFilteredRelativeDeg = relDeg
+                return
+            }
+
+            val dt = ((tsNs - gyroEuroLastTsNs).toDouble() * 1e-9).coerceIn(0.001, 0.1)
+            gyroEuroLastTsNs = tsNs
+
+            // One-Euro adaptive low-pass filter executed directly at native 200-400Hz sensor cadence
+            val dx = (relDeg - gyroEuroPrevRaw) / dt.toFloat()
+            gyroEuroPrevRaw = relDeg
+            val alphaD = oneEuroAlpha(dt, 1.0)
+            val edx = alphaD * dx + (1.0f - alphaD) * gyroEuroPrevDx
+            gyroEuroPrevDx = edx
+
+            val cutoff = minCut.toDouble() + gyroFilterBeta.toDouble() * kotlin.math.abs(edx.toDouble())
+            val alphaX = oneEuroAlpha(dt, cutoff)
+            val filtered = alphaX * relDeg + (1.0f - alphaX) * gyroEuroPrevFiltered
+            gyroEuroPrevFiltered = filtered
+            gyroFilteredRelativeDeg = filtered
         }
 
         override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {
         }
     }
+
+    private fun oneEuroAlpha(dtSec: Double, cutoffHz: Double): Float {
+        val tau = 1.0 / (2.0 * kotlin.math.PI * cutoffHz.coerceAtLeast(0.1))
+        return (1.0 / (1.0 + tau / dtSec)).toFloat()
+    }
+
+    private val udpSessionGen = AtomicInteger(0)
+    private val udpActive = AtomicBoolean(false)
+    private val udpConfirmed = AtomicBoolean(false)
+    private val udpConfirmedHost = AtomicReference<String>("")
+    private val udpTargetAddr = AtomicReference<InetAddress?>(null)
+    private val udpSeq = AtomicInteger(0)
+    @Volatile
+    private var udpLastPongNs: Long = 0L
+    @Volatile
+    private var udpSocket: DatagramSocket? = null
+    @Volatile
+    private var udpKeyBytes: ByteArray? = null
+    @Volatile
+    private var udpPort: Int = 0
+    @Volatile
+    private var udpCandidateIps: List<String> = emptyList()
+    private val udpWakeLock = Object()
+    private var udpPendingGamepadBody: ByteArray? = null
+    private var udpPendingRelease: Boolean = false
+    private var udpSenderThread: Thread? = null
+    private var udpRecvThread: Thread? = null
     private val fullscreenBackCallback = object : OnBackPressedCallback(false) {
         override fun handleOnBackPressed() {
             exitCustomFullscreen()
@@ -367,7 +462,13 @@ class MainActivity : TauriActivity() {
         super.onPause()
     }
 
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        gyroDisplayRotationCached = getCurrentDisplayRotation()
+    }
+
     override fun onDestroy() {
+        stopDirectRemoteUdp()
         stopGyroSteerSensor()
         exitCustomFullscreen()
         super.onDestroy()
@@ -408,12 +509,30 @@ class MainActivity : TauriActivity() {
                 ?: sm.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
                 ?: return false
             sm.unregisterListener(gyroSensorListener)
+            gyroDisplayRotationCached = getCurrentDisplayRotation()
+            gyroLastRotCheckNs = System.nanoTime()
+            gyroEuroInitialized = false
             if (recenter) {
                 gyroRawAngleDeg = 0f
                 gyroZeroAngleDeg = 0f
+                gyroFilteredRelativeDeg = 0f
             }
             gyroActive = true
-            val ok = sm.registerListener(gyroSensorListener, sensor, SensorManager.SENSOR_DELAY_GAME)
+            var ok = try {
+                sm.registerListener(gyroSensorListener, sensor, SensorManager.SENSOR_DELAY_FASTEST)
+            } catch (_: SecurityException) {
+                false
+            }
+            if (!ok) {
+                ok = try {
+                    sm.registerListener(gyroSensorListener, sensor, 5000)
+                } catch (_: SecurityException) {
+                    false
+                }
+            }
+            if (!ok) {
+                ok = sm.registerListener(gyroSensorListener, sensor, SensorManager.SENSOR_DELAY_GAME)
+            }
             if (!ok) {
                 gyroActive = false
             }
@@ -426,6 +545,8 @@ class MainActivity : TauriActivity() {
 
     private fun stopGyroSteerSensor() {
         gyroActive = false
+        gyroEuroInitialized = false
+        gyroFilteredRelativeDeg = 0f
         try {
             gyroSensorManager?.unregisterListener(gyroSensorListener)
         } catch (_: Exception) {
@@ -434,14 +555,248 @@ class MainActivity : TauriActivity() {
 
     private fun recenterGyroSteer() {
         gyroZeroAngleDeg = gyroRawAngleDeg
+        gyroFilteredRelativeDeg = 0f
+        gyroEuroInitialized = false
+    }
+
+    private fun setGyroFilterSmoothing(smoothingNorm: Float) {
+        val clamped = smoothingNorm.coerceIn(0f, 0.75f)
+        if (clamped <= 0.01f) {
+            gyroFilterMinCutoff = 0f
+            gyroFilterBeta = 0f
+        } else {
+            val t = clamped / 0.75f
+            gyroFilterMinCutoff = (12.0f - t * 10.2f).coerceIn(1.5f, 12.0f)
+            gyroFilterBeta = (0.04f + t * 0.08f).coerceIn(0.02f, 0.15f)
+        }
     }
 
     private fun getGyroSteerRelativeDeg(): Float {
         if (!gyroActive) return 0f
+        if (gyroFilterMinCutoff > 0f && gyroEuroInitialized) {
+            return gyroFilteredRelativeDeg
+        }
         var diff = gyroRawAngleDeg - gyroZeroAngleDeg
         while (diff > 180f) diff -= 360f
         while (diff < -180f) diff += 360f
         return diff
+    }
+
+    private fun signUdpPacket(bodyNoTag: ByteArray, keyBytes: ByteArray): ByteArray {
+        val mac = Mac.getInstance("HmacSHA256")
+        mac.init(SecretKeySpec(keyBytes, "HmacSHA256"))
+        val digest = mac.doFinal(bodyNoTag)
+        val out = ByteArray(bodyNoTag.size + 8)
+        System.arraycopy(bodyNoTag, 0, out, 0, bodyNoTag.size)
+        System.arraycopy(digest, 0, out, bodyNoTag.size, 8)
+        return out
+    }
+
+    private fun buildSignedUdpPacket(pktType: Byte, seq: Int, payload: ByteArray?, keyBytes: ByteArray): ByteArray {
+        val payloadLen = payload?.size ?: 0
+        val bb = ByteBuffer.allocate(9 + payloadLen).order(ByteOrder.LITTLE_ENDIAN)
+        bb.put('M'.code.toByte())
+        bb.put('S'.code.toByte())
+        bb.put('G'.code.toByte())
+        bb.put('P'.code.toByte())
+        bb.put(pktType)
+        bb.putInt(seq)
+        if (payload != null && payloadLen > 0) {
+            bb.put(payload)
+        }
+        return signUdpPacket(bb.array(), keyBytes)
+    }
+
+    private fun startDirectRemoteUdp(ipsJson: String, port: Int, keyBase64: String): Boolean {
+        stopDirectRemoteUdp()
+        if (port <= 0 || port > 65535 || keyBase64.isBlank()) return false
+        val keyBytes = try {
+            Base64.decode(keyBase64, Base64.DEFAULT)
+        } catch (_: Exception) {
+            return false
+        }
+        if (keyBytes.size < 16) return false
+        val parsedIps = mutableListOf<String>()
+        try {
+            val arr = JSONArray(ipsJson)
+            for (i in 0 until arr.length().coerceAtMost(8)) {
+                val s = arr.optString(i, "").trim()
+                if (s.isNotEmpty() && !parsedIps.contains(s)) parsedIps.add(s)
+            }
+        } catch (_: Exception) {
+            return false
+        }
+        if (parsedIps.isEmpty()) return false
+
+        val gen = udpSessionGen.incrementAndGet()
+        udpKeyBytes = keyBytes
+        udpPort = port
+        udpCandidateIps = parsedIps
+        udpTargetAddr.set(null)
+        udpConfirmed.set(false)
+        udpConfirmedHost.set("")
+        udpLastPongNs = 0L
+        udpSeq.set(0)
+        synchronized(udpWakeLock) {
+            udpPendingGamepadBody = null
+            udpPendingRelease = false
+        }
+
+        val sock = try {
+            DatagramSocket().apply { soTimeout = 1000 }
+        } catch (_: Exception) {
+            return false
+        }
+        udpSocket = sock
+        udpActive.set(true)
+
+        val recvThread = Thread({
+            try {
+                Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO)
+            } catch (_: Exception) {
+            }
+            val buf = ByteArray(128)
+            while (udpActive.get() && udpSessionGen.get() == gen) {
+                try {
+                    val pkt = DatagramPacket(buf, buf.size)
+                    sock.receive(pkt)
+                    if (pkt.length != 17) continue
+                    if (buf[0] != 'M'.code.toByte() || buf[1] != 'S'.code.toByte() || buf[2] != 'P'.code.toByte() || buf[3] != 'A'.code.toByte()) continue
+                    val mac = Mac.getInstance("HmacSHA256")
+                    mac.init(SecretKeySpec(keyBytes, "HmacSHA256"))
+                    mac.update(buf, 0, 9)
+                    val digest = mac.doFinal()
+                    val gotTag = buf.copyOfRange(9, 17)
+                    val expTag = digest.copyOfRange(0, 8)
+                    if (!MessageDigest.isEqual(gotTag, expTag)) continue
+                    val addr = pkt.address ?: continue
+                    udpTargetAddr.set(addr)
+                    udpConfirmedHost.set(addr.hostAddress ?: "")
+                    udpLastPongNs = System.nanoTime()
+                    udpConfirmed.set(true)
+                } catch (_: java.net.SocketTimeoutException) {
+                    val last = udpLastPongNs
+                    if (udpConfirmed.get() && last > 0L && (System.nanoTime() - last) > 6_000_000_000L) {
+                        udpConfirmed.set(false)
+                    }
+                } catch (_: Exception) {
+                    if (!udpActive.get() || udpSessionGen.get() != gen) break
+                }
+            }
+        }, "MyServerDirectUdpRecv")
+        recvThread.isDaemon = true
+        udpRecvThread = recvThread
+        recvThread.start()
+
+        val sendThread = Thread({
+            try {
+                Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO)
+            } catch (_: Exception) {
+            }
+            val resolvedAddrs = parsedIps.mapNotNull { ipStr ->
+                try { InetAddress.getByName(ipStr) } catch (_: Exception) { null }
+            }
+            if (resolvedAddrs.isEmpty()) {
+                stopDirectRemoteUdp()
+                return@Thread
+            }
+            var lastProbeNs = 0L
+            while (udpActive.get() && udpSessionGen.get() == gen) {
+                var bodyToSend: ByteArray? = null
+                var doRelease = false
+                synchronized(udpWakeLock) {
+                    bodyToSend = udpPendingGamepadBody
+                    udpPendingGamepadBody = null
+                    doRelease = udpPendingRelease
+                    udpPendingRelease = false
+                    if (bodyToSend == null && !doRelease) {
+                        try { udpWakeLock.wait(250) } catch (_: InterruptedException) {}
+                        bodyToSend = udpPendingGamepadBody
+                        udpPendingGamepadBody = null
+                        doRelease = udpPendingRelease
+                        udpPendingRelease = false
+                    }
+                }
+                if (!udpActive.get() || udpSessionGen.get() != gen) break
+
+                val curTarget = udpTargetAddr.get()
+                if (doRelease && curTarget != null) {
+                    val seq = udpSeq.incrementAndGet()
+                    val pktBytes = buildSignedUdpPacket(4.toByte(), seq, null, keyBytes)
+                    try { sock.send(DatagramPacket(pktBytes, pktBytes.size, curTarget, port)) } catch (_: Exception) {}
+                }
+                if (bodyToSend != null && curTarget != null) {
+                    val seq = udpSeq.incrementAndGet()
+                    val pktBytes = buildSignedUdpPacket(2.toByte(), seq, bodyToSend, keyBytes)
+                    try { sock.send(DatagramPacket(pktBytes, pktBytes.size, curTarget, port)) } catch (_: Exception) {}
+                }
+
+                val nowNs = System.nanoTime()
+                val probeIntervalNs = if (udpConfirmed.get()) 2_500_000_000L else 400_000_000L
+                if (nowNs - lastProbeNs >= probeIntervalNs) {
+                    lastProbeNs = nowNs
+                    val targetsToPing = if (udpConfirmed.get() && curTarget != null) listOf(curTarget) else resolvedAddrs
+                    for (tAddr in targetsToPing) {
+                        val seq = udpSeq.incrementAndGet()
+                        val pingPkt = buildSignedUdpPacket(1.toByte(), seq, null, keyBytes)
+                        try { sock.send(DatagramPacket(pingPkt, pingPkt.size, tAddr, port)) } catch (_: Exception) {}
+                    }
+                }
+            }
+        }, "MyServerDirectUdpSend")
+        sendThread.isDaemon = true
+        udpSenderThread = sendThread
+        sendThread.start()
+        return true
+    }
+
+    private fun stopDirectRemoteUdp() {
+        udpSessionGen.incrementAndGet()
+        udpActive.set(false)
+        udpConfirmed.set(false)
+        udpConfirmedHost.set("")
+        udpTargetAddr.set(null)
+        udpLastPongNs = 0L
+        synchronized(udpWakeLock) {
+            udpPendingGamepadBody = null
+            udpPendingRelease = false
+            udpWakeLock.notifyAll()
+        }
+        val s = udpSocket
+        udpSocket = null
+        if (s != null) {
+            try { s.close() } catch (_: Exception) {}
+        }
+        udpRecvThread = null
+        udpSenderThread = null
+    }
+
+    private fun enqueueDirectGamepadUdp(buttons: Int, lt: Int, rt: Int, lx: Int, ly: Int, rx: Int, ry: Int): Boolean {
+        if (!udpActive.get() || !udpConfirmed.get() || udpTargetAddr.get() == null) return false
+        val bb = ByteBuffer.allocate(12).order(ByteOrder.LITTLE_ENDIAN)
+        bb.putShort((buttons and 0xFFFF).toShort())
+        bb.put(lt.coerceIn(0, 255).toByte())
+        bb.put(rt.coerceIn(0, 255).toByte())
+        bb.putShort(lx.coerceIn(-32768, 32767).toShort())
+        bb.putShort(ly.coerceIn(-32768, 32767).toShort())
+        bb.putShort(rx.coerceIn(-32768, 32767).toShort())
+        bb.putShort(ry.coerceIn(-32768, 32767).toShort())
+        val payload = bb.array()
+        synchronized(udpWakeLock) {
+            udpPendingGamepadBody = payload
+            udpWakeLock.notify()
+        }
+        return true
+    }
+
+    private fun enqueueDirectReleaseUdp(): Boolean {
+        if (!udpActive.get() || !udpConfirmed.get() || udpTargetAddr.get() == null) return false
+        synchronized(udpWakeLock) {
+            udpPendingGamepadBody = null
+            udpPendingRelease = true
+            udpWakeLock.notify()
+        }
+        return true
     }
 
     private fun enterCustomFullscreen(view: View, callback: WebChromeClient.CustomViewCallback?) {
@@ -1219,6 +1574,41 @@ class MainActivity : TauriActivity() {
         @JavascriptInterface
         fun getGyroSteerDeg(): Float {
             return activity.getGyroSteerRelativeDeg()
+        }
+
+        @JavascriptInterface
+        fun setGyroFilterParams(smoothingNorm: Float) {
+            activity.setGyroFilterSmoothing(smoothingNorm)
+        }
+
+        @JavascriptInterface
+        fun startDirectRemoteUdp(ipsJson: String, port: Int, keyBase64: String): Boolean {
+            return activity.startDirectRemoteUdp(ipsJson, port, keyBase64)
+        }
+
+        @JavascriptInterface
+        fun stopDirectRemoteUdp() {
+            activity.stopDirectRemoteUdp()
+        }
+
+        @JavascriptInterface
+        fun isDirectRemoteUdpActive(): Boolean {
+            return activity.udpActive.get() && activity.udpConfirmed.get()
+        }
+
+        @JavascriptInterface
+        fun getDirectRemoteUdpHost(): String {
+            return activity.udpConfirmedHost.get() ?: ""
+        }
+
+        @JavascriptInterface
+        fun sendDirectGamepadUdp(buttons: Int, lt: Int, rt: Int, lx: Int, ly: Int, rx: Int, ry: Int): Boolean {
+            return activity.enqueueDirectGamepadUdp(buttons, lt, rt, lx, ly, rx, ry)
+        }
+
+        @JavascriptInterface
+        fun sendDirectReleaseUdp(): Boolean {
+            return activity.enqueueDirectReleaseUdp()
         }
 
         @JavascriptInterface
