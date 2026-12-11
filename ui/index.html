@@ -5330,6 +5330,49 @@
     }
 
     /* --- Remote Control Modal, Layouts & Xbox Wireless Controller --- */
+    #remoteTouchpadModal {
+      padding: 0 !important;
+      align-items: stretch !important;
+    }
+    #remoteTouchpadModal .modal-dialog {
+      width: 100vw !important;
+      max-width: 100vw !important;
+      height: 100vh !important;
+      height: 100dvh !important;
+      max-height: 100vh !important;
+      max-height: 100dvh !important;
+      border-radius: 0 !important;
+      border: 0 !important;
+      margin: 0 !important;
+      display: flex;
+      flex-direction: column;
+    }
+    #remoteTouchpadModal .modal-header {
+      padding: max(10px, env(safe-area-inset-top)) max(14px, env(safe-area-inset-right)) 10px max(14px, env(safe-area-inset-left));
+      flex-shrink: 0;
+    }
+    #remoteTouchpadModal .modal-body {
+      flex: 1 1 auto !important;
+      min-height: 0 !important;
+      padding: 10px max(12px, env(safe-area-inset-right)) max(12px, env(safe-area-inset-bottom)) max(12px, env(safe-area-inset-left));
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    #remoteTouchpadModal #remotePanelControl.is-active {
+      flex: 1 1 auto;
+      min-height: 0;
+      display: flex;
+      flex-direction: column;
+    }
+    #remoteTouchpadModal #remoteControlStage {
+      flex: 1 1 auto;
+      min-height: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
     .rc-seg-tabs {
       display: grid;
       grid-template-columns: 1fr 1fr;
@@ -5365,8 +5408,9 @@
       display: flex;
     }
     .rc-touchpad-surface {
-      height: 200px;
-      min-height: 165px;
+      flex: 1 1 auto;
+      min-height: 180px;
+      height: auto;
       border: 1px solid var(--line-strong);
       border-radius: 12px;
       background: var(--bg-card);
@@ -5381,8 +5425,16 @@
       cursor: crosshair;
     }
     .rc-touchpad-surface.is-tall {
-      height: 290px;
-      min-height: 250px;
+      min-height: 240px;
+      height: auto;
+    }
+    .rc-touchpad-surface.is-compact {
+      min-height: 145px;
+      flex: 1.25 1 165px;
+    }
+    .rc-touchpad-surface.is-dragging {
+      border-color: var(--accent);
+      background: color-mix(in srgb, var(--accent) 8%, var(--bg-card));
     }
     .rc-click-row {
       display: grid;
@@ -5441,10 +5493,13 @@
       display: grid;
       grid-template-columns: 1fr 1.25fr;
       gap: 8px;
+      flex: 0.7 1 auto;
+      min-height: 68px;
     }
     .rc-laser-hold-btn {
       width: 100%;
-      min-height: 62px;
+      flex: 0.45 0 auto;
+      min-height: 58px;
       border-radius: 12px;
       border: 1.5px solid var(--line-strong);
       background: var(--bg-card);
@@ -5557,6 +5612,8 @@
     }
     .xb-shell {
       position: relative;
+      flex: 1 1 auto;
+      min-height: 360px;
       display: flex;
       flex-direction: column;
       gap: 8px;
@@ -22933,7 +22990,7 @@
       { id: 'minimalist', name: 'Minimalist', desc: 'Large touchpad + Gyro Cursor toggle + Left / Right click' },
       { id: 'balanced', name: 'Balanced', desc: 'Touchpad + Gyro Cursor + Media transport + Quick keyboard' },
       { id: 'full', name: 'Full', desc: 'Touchpad + Gyro Cursor + Middle click + Media + Nav & text' },
-      { id: 'presentation', name: 'Presentation', desc: 'Slide navigation, F5 slideshow start, blackout & hold-to-laser' },
+      { id: 'presentation', name: 'Presentation', desc: 'Top touchpad + slide controls, F5 start, blackout & hold-to-laser' },
       { id: 'media', name: 'Media', desc: 'Play/Pause, seek -5s/+5s, track skip, volume & video fullscreen' },
       { id: 'xbox', name: 'Xbox Controller', desc: 'Authentic multi-touch Xbox 360 gamepad with dual sticks' },
     ];
@@ -23247,6 +23304,47 @@
       sendRemoteEvent({ type: 'move', dx, dy });
     }
 
+    function sendRemoteClickEvent(button, action) {
+      const btn = button === 'right' ? 'right' : (button === 'middle' ? 'middle' : 'left');
+      const act = (action === 'down' || action === 'up' || action === 'dblclick') ? action : 'click';
+      try {
+        if (
+          isDirectUdpReady()
+          && window.MyServerNativeAndroid
+          && typeof window.MyServerNativeAndroid.sendDirectClickUdp === 'function'
+        ) {
+          const btnIdx = btn === 'right' ? 1 : (btn === 'middle' ? 2 : 0);
+          const actIdx = act === 'down' ? 1 : (act === 'up' ? 2 : (act === 'dblclick' ? 3 : 0));
+          if (window.MyServerNativeAndroid.sendDirectClickUdp(btnIdx, actIdx)) {
+            return;
+          }
+        }
+      } catch (_) {}
+      sendRemoteEvent({ type: 'click', button: btn, action: act });
+    }
+
+    let rcTouchpadDragging = false;
+    let rcTouchpadLastTapTs = 0;
+
+    function setTouchpadDragVisual(dragging) {
+      const surf = document.getElementById('remoteTouchpadSurface');
+      const title = document.getElementById('remotePadHintTitle');
+      if (surf) surf.classList.toggle('is-dragging', Boolean(dragging));
+      if (title) {
+        title.textContent = dragging
+          ? 'Dragging · Release finger to drop'
+          : (rcGyroCursorEnabled ? 'Air-Mouse Active · Tap to Click' : 'Touchpad Area');
+      }
+    }
+
+    function releaseTouchpadDragIfHeld() {
+      if (!rcTouchpadDragging) return;
+      rcTouchpadDragging = false;
+      flushRemoteBatch();
+      sendRemoteClickEvent('left', 'up');
+      setTouchpadDragVisual(false);
+    }
+
     function flushRemoteBatch() {
       remoteRafScheduled = false;
       const dx = Math.trunc(remoteMoveAccX);
@@ -23466,11 +23564,14 @@
     }
 
     function disconnectRemoteControlSession() {
+      releaseTouchpadDragIfHeld();
+      rcTouchpadLastTapTs = 0;
       stopPresentationLaser();
       stopGyroCursor();
       stopRemoteCtrlPing();
       stopDirectUdpClient();
       setNativeRemoteKeepAwake(false);
+      rcGamepadMountedOnServer = false;
       resetAllGamepadInputs(true);
       remoteGamepadBackendLabel = '';
       if (remoteCtrlWs) {
@@ -23478,6 +23579,26 @@
         remoteCtrlWs = null;
       }
       updateRemoteStatusUi('Disconnected', false);
+    }
+
+    let rcGamepadMountedOnServer = false;
+
+    function syncRemoteXboxLifecycle() {
+      const connected = Boolean(remoteCtrlWs && remoteCtrlWs.readyState === WebSocket.OPEN);
+      if (!connected) {
+        rcGamepadMountedOnServer = false;
+        return;
+      }
+      if (remoteLayoutId === 'xbox') {
+        if (!rcGamepadMountedOnServer) {
+          rcGamepadMountedOnServer = true;
+          sendRemoteEvent({ type: 'gamepad_prepare' });
+        }
+      } else if (rcGamepadMountedOnServer) {
+        rcGamepadMountedOnServer = false;
+        remoteGamepadBackendLabel = '';
+        sendRemoteEvent({ type: 'gamepad_disconnect' });
+      }
     }
 
     function toggleRemoteControlSession() {
@@ -23503,9 +23624,11 @@
         ws.onopen = () => {
           if (remoteCtrlWs !== ws) return;
           remoteDirectProbeDone = false;
+          rcGamepadMountedOnServer = false;
           startRemoteCtrlPing(ws);
           setNativeRemoteKeepAwake(true);
           updateRemoteStatusUi('Connected to Desktop.', true);
+          syncRemoteXboxLifecycle();
         };
         ws.onmessage = (evt) => {
           if (remoteCtrlWs !== ws) return;
@@ -23559,6 +23682,7 @@
           stopRemoteCtrlPing();
           stopDirectUdpClient();
           setNativeRemoteKeepAwake(false);
+          rcGamepadMountedOnServer = false;
           if (remoteCtrlWs === ws) remoteCtrlWs = null;
           resetAllGamepadInputs(false);
           remoteGamepadBackendLabel = '';
@@ -23568,6 +23692,7 @@
           stopRemoteCtrlPing();
           stopDirectUdpClient();
           setNativeRemoteKeepAwake(false);
+          rcGamepadMountedOnServer = false;
           if (remoteCtrlWs === ws) remoteCtrlWs = null;
           resetAllGamepadInputs(false);
           remoteGamepadBackendLabel = '';
@@ -23595,9 +23720,18 @@
         lastX = t.clientX;
         lastY = t.clientY;
         if (e.touches.length === 1) {
-          startTime = Date.now();
+          const now = Date.now();
+          startTime = now;
           movedDist = 0;
           maxFingers = 1;
+          if (!rcTouchpadDragging && (now - rcTouchpadLastTapTs) <= 320) {
+            rcTouchpadLastTapTs = 0;
+            rcTouchpadDragging = true;
+            flushRemoteBatch();
+            sendRemoteClickEvent('left', 'down');
+            remoteHaptic(10);
+            setTouchpadDragVisual(true);
+          }
         }
       }, { passive: false });
 
@@ -23610,9 +23744,15 @@
         lastX = t.clientX;
         lastY = t.clientY;
         movedDist += Math.abs(dxRaw) + Math.abs(dyRaw);
+        if (movedDist >= 12) rcTouchpadLastTapTs = 0;
         const sens = Number(document.getElementById('remoteSensitivitySelect')?.value || 1.4);
-        if (e.touches.length >= 2) {
+        if (rcTouchpadDragging) {
+          remoteMoveAccX += dxRaw * sens;
+          remoteMoveAccY += dyRaw * sens;
+          scheduleRemoteBatch();
+        } else if (e.touches.length >= 2) {
           maxFingers = Math.max(maxFingers, e.touches.length);
+          rcTouchpadLastTapTs = 0;
           remoteScrollAccY += dyRaw * 2.2;
           scheduleRemoteBatch();
         } else {
@@ -23624,9 +23764,22 @@
 
       surf.addEventListener('touchend', (e) => {
         if (e.touches && e.touches.length > 0) return;
-        if (movedDist < 12 && (Date.now() - startTime) < 260) {
-          sendRemoteEvent({ type: 'click', button: maxFingers >= 2 ? 'right' : 'left', action: 'click' });
+        if (rcTouchpadDragging) {
+          releaseTouchpadDragIfHeld();
+          maxFingers = 0;
+          return;
         }
+        if (movedDist < 12 && (Date.now() - startTime) < 260) {
+          const btn = maxFingers >= 2 ? 'right' : 'left';
+          sendRemoteClickEvent(btn, 'click');
+          rcTouchpadLastTapTs = btn === 'left' ? Date.now() : 0;
+        }
+        maxFingers = 0;
+      });
+
+      surf.addEventListener('touchcancel', () => {
+        releaseTouchpadDragIfHeld();
+        rcTouchpadLastTapTs = 0;
         maxFingers = 0;
       });
 
@@ -24608,9 +24761,12 @@
       const stage = document.getElementById('remoteControlStage');
       if (!stage) return;
 
+      releaseTouchpadDragIfHeld();
+      rcTouchpadLastTapTs = 0;
+
       if (remoteLayoutId !== 'xbox') {
         stopXboxGyroLoop(true);
-        resetAllGamepadInputs(true);
+        resetAllGamepadInputs(false);
         if (remoteGamepadFullscreen) setGamepadFullscreen(false);
       }
       if (remoteLayoutId !== 'presentation') {
@@ -24629,17 +24785,17 @@
           <span class="t-meta" id="rcGyroCursorHint" style="text-align:right;min-width:0;">${rcGyroCursorEnabled ? 'Aim phone to move cursor · Tap pad to click' : 'Tilt-free touchpad mode'}</span>
         </div>`;
 
-      const touchpadHtml = (tall) => `
-        <div id="remoteTouchpadSurface" class="rc-touchpad-surface${tall ? ' is-tall' : ''}">
+      const touchpadHtml = (tall, compact) => `
+        <div id="remoteTouchpadSurface" class="rc-touchpad-surface${tall ? ' is-tall' : ''}${compact ? ' is-compact' : ''}">
           <span class="t-body-strong" id="remotePadHintTitle">${rcGyroCursorEnabled ? 'Air-Mouse Active · Tap to Click' : 'Touchpad Area'}</span>
-          <span class="t-meta" style="text-align:center;padding:0 12px;">1 finger: move &amp; tap click · 2 fingers: scroll &amp; tap right-click</span>
+          <span class="t-meta" style="text-align:center;padding:0 12px;">1 finger: move, tap, double-tap drag · 2 fingers: scroll &amp; right-click</span>
         </div>`;
 
       const clicksHtml = (withMiddle) => `
         <div class="rc-click-row${withMiddle ? ' is-three' : ''}">
-          <button type="button" class="btn btn-sec" style="min-height:44px;" onclick="sendRemoteEvent({type:'click',button:'left',action:'click'})">Left Click</button>
-          ${withMiddle ? `<button type="button" class="btn btn-sec" style="min-height:44px;" onclick="sendRemoteEvent({type:'click',button:'middle',action:'click'})">Middle</button>` : ''}
-          <button type="button" class="btn btn-sec" style="min-height:44px;" onclick="sendRemoteEvent({type:'click',button:'right',action:'click'})">Right Click</button>
+          <button type="button" class="btn btn-sec" style="min-height:44px;" onclick="sendRemoteClickEvent('left','click')">Left Click</button>
+          ${withMiddle ? `<button type="button" class="btn btn-sec" style="min-height:44px;" onclick="sendRemoteClickEvent('middle','click')">Middle</button>` : ''}
+          <button type="button" class="btn btn-sec" style="min-height:44px;" onclick="sendRemoteClickEvent('right','click')">Right Click</button>
         </div>`;
 
       const keyboardInputHtml = `
@@ -24702,7 +24858,7 @@
       }
 
       if (remoteLayoutId === 'presentation') {
-        stage.innerHTML = `
+        stage.innerHTML = touchpadHtml(false, true) + `
           <div class="rc-pres-show-grid">
             <button type="button" class="btn btn-sec btn-sm" style="min-height:44px;" onclick="remoteHaptic(10);sendRemoteEvent({type:'media',action:'present_start'})">Start (F5)</button>
             <button type="button" class="btn btn-sec btn-sm" style="min-height:44px;" onclick="remoteHaptic(10);sendRemoteEvent({type:'media',action:'present_current'})">From Slide</button>
@@ -24710,8 +24866,8 @@
             <button type="button" class="btn btn-sec btn-sm" style="min-height:44px;" onclick="remoteHaptic(10);sendRemoteEvent({type:'key',name:'escape'})">End (Esc)</button>
           </div>
           <div class="rc-pres-primary-grid">
-            <button type="button" class="btn btn-sec" style="min-height:72px;font-weight:700;" onclick="remoteHaptic(10);sendRemoteEvent({type:'key',name:'pageup'})">Prev Slide</button>
-            <button type="button" class="btn btn-primary" style="min-height:72px;font-weight:700;" onclick="remoteHaptic(10);sendRemoteEvent({type:'key',name:'pagedown'})">Next Slide</button>
+            <button type="button" class="btn btn-sec" style="min-height:60px;font-weight:700;" onclick="remoteHaptic(10);sendRemoteEvent({type:'key',name:'pageup'})">Prev Slide</button>
+            <button type="button" class="btn btn-primary" style="min-height:60px;font-weight:700;" onclick="remoteHaptic(10);sendRemoteEvent({type:'key',name:'pagedown'})">Next Slide</button>
           </div>
           <button type="button" class="rc-laser-hold-btn" id="rcLaserHoldBtn" aria-label="Hold to turn on red laser pointer">
             <span class="rc-laser-dot-icon" aria-hidden="true"></span>
@@ -24722,6 +24878,7 @@
             <button type="button" class="btn btn-sec" style="min-height:46px;" onclick="sendRemoteEvent({type:'media',action:'mute'})">Mute</button>
             <button type="button" class="btn btn-sec" style="min-height:46px;" onclick="sendRemoteEvent({type:'media',action:'vol_up'})">Vol +</button>
           </div>`;
+        attachTouchpadSurfaceListeners();
         const laserBtn = document.getElementById('rcLaserHoldBtn');
         if (laserBtn) {
           laserBtn.addEventListener('pointerdown', (e) => {
@@ -24939,11 +25096,14 @@
       try { localStorage.setItem('myserver_remote_layout_v1', remoteLayoutId); } catch (_) {}
       renderRemoteLayoutChooser();
       renderRemoteStage();
+      syncRemoteXboxLifecycle();
       switchRemoteModalTab('control');
     }
 
     document.addEventListener('visibilitychange', () => {
       if (document.hidden) {
+        releaseTouchpadDragIfHeld();
+        rcTouchpadLastTapTs = 0;
         stopXboxGyroLoop(true);
         resetAllGamepadInputs(true);
         stopPresentationLaser();
@@ -24954,6 +25114,8 @@
     });
 
     window.addEventListener('blur', () => {
+      releaseTouchpadDragIfHeld();
+      rcTouchpadLastTapTs = 0;
       if (remoteLayoutId === 'xbox') {
         resetAllGamepadInputs(true);
       }
@@ -24974,6 +25136,8 @@
     }
 
     function closeRemoteTouchpadModal() {
+      releaseTouchpadDragIfHeld();
+      rcTouchpadLastTapTs = 0;
       xbEditMode = false;
       xbGyroPopoverOpen = false;
       stopXboxGyroLoop(true);
@@ -25083,7 +25247,7 @@
       } catch (_) {}
     };
 
-    const FALLBACK_ANDROID_APP_VERSION = '0.2.17';
+    const FALLBACK_ANDROID_APP_VERSION = '0.2.18';
     let latestAndroidApkUrl = 'https://github.com/Gibranibang/My-Server-Android/releases/latest';
 
     function getInstalledAndroidAppVersion() {

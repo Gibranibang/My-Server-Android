@@ -231,6 +231,7 @@ class MainActivity : TauriActivity() {
     private var udpPendingRelease: Boolean = false
     private var udpPendingMoveDx: Int = 0
     private var udpPendingMoveDy: Int = 0
+    private val udpPendingPacketQueue = ArrayDeque<Pair<Byte, ByteArray>>(32)
     private val udpPendingLaserQueue = ArrayDeque<Int>(16)
     private var udpPendingLaserDx: Int = 0
     private var udpPendingLaserDy: Int = 0
@@ -262,6 +263,17 @@ class MainActivity : TauriActivity() {
     private var airMouseFracX: Float = 0f
     private var airMouseFracY: Float = 0f
     private var airMouseRotPrevValid: Boolean = false
+    @Volatile
+    private var airMouseUpDevX: Float = 0f
+    @Volatile
+    private var airMouseUpDevY: Float = 0f
+    @Volatile
+    private var airMouseUpDevZ: Float = 1f
+    @Volatile
+    private var airMouseHasOrient: Boolean = false
+    @Volatile
+    private var airMouseHasGyroHardware: Boolean = false
+    private val airMouseGravMat = FloatArray(9)
     private val airMouseRotCurr = FloatArray(9)
     private val airMouseRotPrev = FloatArray(9)
     private val airMouseWsLock = Object()
@@ -666,9 +678,42 @@ class MainActivity : TauriActivity() {
                 airMouseLastRotCheckNs = tsNs
                 airMouseDispRotCached = getCurrentDisplayRotation()
             }
+
+            // Update World-UP direction in device coordinates from fused orientation or accelerometer
+            val stype = event.sensor.type
+            if (stype == Sensor.TYPE_GAME_ROTATION_VECTOR || stype == Sensor.TYPE_ROTATION_VECTOR) {
+                try {
+                    SensorManager.getRotationMatrixFromVector(airMouseGravMat, event.values)
+                    airMouseUpDevX = airMouseGravMat[6]
+                    airMouseUpDevY = airMouseGravMat[7]
+                    airMouseUpDevZ = airMouseGravMat[8]
+                    airMouseHasOrient = true
+                } catch (_: Exception) {
+                    return
+                }
+                if (airMouseHasGyroHardware) {
+                    return
+                }
+            } else if (stype == Sensor.TYPE_ACCELEROMETER) {
+                if (event.values.size >= 3) {
+                    val ax = event.values[0]
+                    val ay = event.values[1]
+                    val az = event.values[2]
+                    val gLen = kotlin.math.hypot(kotlin.math.hypot(ax.toDouble(), ay.toDouble()), az.toDouble()).toFloat()
+                    if (gLen > 1.0f && !airMouseHasOrient) {
+                        airMouseUpDevX = ax / gLen
+                        airMouseUpDevY = ay / gLen
+                        airMouseUpDevZ = az / gLen
+                    }
+                }
+                return
+            } else if (stype != Sensor.TYPE_GYROSCOPE) {
+                return
+            }
+
             if (airMouseLastTsNs == 0L || tsNs <= airMouseLastTsNs) {
                 airMouseLastTsNs = tsNs
-                if (event.sensor.type != Sensor.TYPE_GYROSCOPE && event.values.size >= 3) {
+                if (stype != Sensor.TYPE_GYROSCOPE && event.values.size >= 3) {
                     try {
                         SensorManager.getRotationMatrixFromVector(airMouseRotPrev, event.values)
                         airMouseRotPrevValid = true
@@ -683,21 +728,21 @@ class MainActivity : TauriActivity() {
 
             var wx = 0f
             var wy = 0f
-            if (event.sensor.type == Sensor.TYPE_GYROSCOPE) {
+            var wz = 0f
+            if (stype == Sensor.TYPE_GYROSCOPE) {
                 if (event.values.size < 3) return
                 wx = event.values[0]
                 wy = event.values[1]
+                wz = event.values[2]
             } else {
-                try {
-                    SensorManager.getRotationMatrixFromVector(airMouseRotCurr, event.values)
-                } catch (_: Exception) {
-                    return
-                }
+                System.arraycopy(airMouseGravMat, 0, airMouseRotCurr, 0, 9)
                 if (!airMouseRotPrevValid) {
                     System.arraycopy(airMouseRotCurr, 0, airMouseRotPrev, 0, 9)
                     airMouseRotPrevValid = true
                     return
                 }
+                val d01 = airMouseRotPrev[0] * airMouseRotCurr[1] + airMouseRotPrev[3] * airMouseRotCurr[4] + airMouseRotPrev[6] * airMouseRotCurr[7]
+                val d10 = airMouseRotPrev[1] * airMouseRotCurr[0] + airMouseRotPrev[4] * airMouseRotCurr[3] + airMouseRotPrev[7] * airMouseRotCurr[6]
                 val d02 = airMouseRotPrev[0] * airMouseRotCurr[2] + airMouseRotPrev[3] * airMouseRotCurr[5] + airMouseRotPrev[6] * airMouseRotCurr[8]
                 val d20 = airMouseRotPrev[2] * airMouseRotCurr[0] + airMouseRotPrev[5] * airMouseRotCurr[3] + airMouseRotPrev[8] * airMouseRotCurr[6]
                 val d12 = airMouseRotPrev[1] * airMouseRotCurr[2] + airMouseRotPrev[4] * airMouseRotCurr[5] + airMouseRotPrev[7] * airMouseRotCurr[8]
@@ -705,15 +750,43 @@ class MainActivity : TauriActivity() {
                 val dtF = dt.toFloat()
                 wx = ((d21 - d12) * 0.5f) / dtF
                 wy = ((d02 - d20) * 0.5f) / dtF
+                wz = ((d10 - d01) * 0.5f) / dtF
                 System.arraycopy(airMouseRotCurr, 0, airMouseRotPrev, 0, 9)
             }
-            if (!wx.isFinite() || !wy.isFinite()) return
+            if (!wx.isFinite() || !wy.isFinite() || !wz.isFinite()) return
 
-            val (yawRight, pitchDown) = when (airMouseDispRotCached) {
-                Surface.ROTATION_90 -> Pair(-wx, -wy)
-                Surface.ROTATION_180 -> Pair(wy, -wx)
-                Surface.ROTATION_270 -> Pair(wx, wy)
-                else -> Pair(-wy, wx)
+            // Remap angular velocity and World-UP into screen frame (+X right, +Y top pointing edge, +Z out)
+            val (ox, oy, oz) = when (airMouseDispRotCached) {
+                Surface.ROTATION_90 -> Triple(-wy, wx, wz)
+                Surface.ROTATION_180 -> Triple(-wx, -wy, wz)
+                Surface.ROTATION_270 -> Triple(wy, -wx, wz)
+                else -> Triple(wx, wy, wz)
+            }
+            val (ux, uy, uz) = when (airMouseDispRotCached) {
+                Surface.ROTATION_90 -> Triple(-airMouseUpDevY, airMouseUpDevX, airMouseUpDevZ)
+                Surface.ROTATION_180 -> Triple(-airMouseUpDevX, -airMouseUpDevY, airMouseUpDevZ)
+                Surface.ROTATION_270 -> Triple(airMouseUpDevY, -airMouseUpDevX, airMouseUpDevZ)
+                else -> Triple(airMouseUpDevX, airMouseUpDevY, airMouseUpDevZ)
+            }
+
+            // Compute pointing velocity of top edge (+Y_screen) = omega x (0, 1, 0) = (-oz, 0, ox)
+            // This inherently rejects wrist-roll (oy) around the pointing shaft at any tilt angle.
+            val tipVx = -oz
+            val tipVz = ox
+            val horizLen = kotlin.math.hypot(ux.toDouble(), uz.toDouble()).toFloat()
+            val yawRight: Float
+            val pitchDown: Float
+            if (horizLen >= 0.25f) {
+                val hx = uz / horizLen
+                val hz = -ux / horizLen
+                yawRight = tipVx * hx + tipVz * hz
+                // u_perp = (ux / horizLen, 0, uz / horizLen); pointer UP is positive dot with u_perp,
+                // so Windows screen DOWN (+dy) is negative dot with u_perp.
+                pitchDown = -(tipVx * (ux / horizLen) + tipVz * (uz / horizLen))
+            } else {
+                // Near-vertical phone posture fallback (top edge pointing nearly straight up)
+                yawRight = -(ox * ux + oy * uy + oz * uz)
+                pitchDown = -ox
             }
 
             if (!airMouseEuroInit) {
@@ -737,7 +810,7 @@ class MainActivity : TauriActivity() {
             airMousePrevDy = edy
 
             val speedDeriv = kotlin.math.hypot(edx.toDouble(), edy.toDouble())
-            val cutoff = 3.2 + 0.28 * speedDeriv
+            val cutoff = 1.35 + 0.35 * speedDeriv
             val alphaX = oneEuroAlpha(dt, cutoff)
             val filtX = alphaX * yawRight + (1.0f - alphaX) * airMousePrevFiltX
             val filtY = alphaX * pitchDown + (1.0f - alphaX) * airMousePrevFiltY
@@ -748,13 +821,16 @@ class MainActivity : TauriActivity() {
                 return
             }
             val mag = kotlin.math.hypot(filtX.toDouble(), filtY.toDouble()).toFloat()
-            if (mag < 0.018f) {
+            val tremorGate = 0.024f
+            if (mag < tremorGate) {
                 return
             }
+            // Smooth soft-knee ramp from 0.024 to 0.065 rad/s so micro-aim starts cleanly without stepping
+            val rampScale = ((mag - tremorGate) / 0.041f).coerceIn(0.25f, 1.0f)
 
-            val baseScale = if (mode == 2) 660f else 540f
+            val baseScale = if (mode == 2) 640f else 520f
             val accel = (1.0f + 0.34f * mag.coerceAtMost(3.2f))
-            val gain = baseScale * airMouseSensitivity.coerceIn(0.5f, 3.0f) * accel * dtF
+            val gain = baseScale * airMouseSensitivity.coerceIn(0.5f, 3.0f) * accel * rampScale * dtF
             airMouseFracX += filtX * gain
             airMouseFracY += filtY * gain
             val stepX = airMouseFracX.toInt()
@@ -790,16 +866,23 @@ class MainActivity : TauriActivity() {
         return try {
             val sm = (gyroSensorManager ?: getSystemService(Context.SENSOR_SERVICE) as? SensorManager)
                 ?.also { gyroSensorManager = it } ?: return false
-            val sensor = sm.getDefaultSensor(Sensor.TYPE_GYROSCOPE)
-                ?: sm.getDefaultSensor(Sensor.TYPE_GAME_ROTATION_VECTOR)
+            val gyroSensor = sm.getDefaultSensor(Sensor.TYPE_GYROSCOPE)
+            val orientSensor = sm.getDefaultSensor(Sensor.TYPE_GAME_ROTATION_VECTOR)
                 ?: sm.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR)
-                ?: return false
+            val accelFallback = if (orientSensor == null) sm.getDefaultSensor(Sensor.TYPE_ACCELEROMETER) else null
+            if (gyroSensor == null && orientSensor == null) return false
+
             sm.unregisterListener(airMouseSensorListener)
             airMouseDispRotCached = getCurrentDisplayRotation()
             airMouseLastRotCheckNs = System.nanoTime()
             airMouseLastTsNs = 0L
             airMouseEuroInit = false
             airMouseRotPrevValid = false
+            airMouseHasOrient = false
+            airMouseHasGyroHardware = (gyroSensor != null)
+            airMouseUpDevX = 0f
+            airMouseUpDevY = 0f
+            airMouseUpDevZ = 1f
             airMouseFracX = 0f
             airMouseFracY = 0f
             airMouseFreezeUntilNs = 0L
@@ -808,7 +891,29 @@ class MainActivity : TauriActivity() {
                 airMouseWsDeltaY = 0
             }
             airMouseMode = cleanMode
-            val ok = registerHighRateSensor(sm, airMouseSensorListener, sensor)
+
+            var ok = false
+            if (gyroSensor != null) {
+                ok = registerHighRateSensor(sm, airMouseSensorListener, gyroSensor)
+                if (!ok) {
+                    airMouseHasGyroHardware = false
+                }
+            }
+            val gravSensor = orientSensor ?: accelFallback
+            if (gravSensor != null) {
+                val orientOk = if (airMouseHasGyroHardware) {
+                    try {
+                        sm.registerListener(airMouseSensorListener, gravSensor, SensorManager.SENSOR_DELAY_GAME)
+                    } catch (_: Exception) {
+                        false
+                    }
+                } else {
+                    registerHighRateSensor(sm, airMouseSensorListener, gravSensor)
+                }
+                if (!ok && orientOk) {
+                    ok = true
+                }
+            }
             if (!ok) {
                 airMouseMode = 0
             }
@@ -824,6 +929,8 @@ class MainActivity : TauriActivity() {
         airMouseLastTsNs = 0L
         airMouseEuroInit = false
         airMouseRotPrevValid = false
+        airMouseHasOrient = false
+        airMouseHasGyroHardware = false
         airMouseFracX = 0f
         airMouseFracY = 0f
         synchronized(airMouseWsLock) {
@@ -972,6 +1079,7 @@ class MainActivity : TauriActivity() {
             udpPendingRelease = false
             udpPendingMoveDx = 0
             udpPendingMoveDy = 0
+            udpPendingPacketQueue.clear()
             udpPendingLaserQueue.clear()
             udpPendingLaserDx = 0
             udpPendingLaserDy = 0
@@ -1053,6 +1161,7 @@ class MainActivity : TauriActivity() {
                 var echoBody: ByteArray? = null
                 var moveDx = 0
                 var moveDy = 0
+                var orderedPackets: MutableList<Pair<Byte, ByteArray>>? = null
                 var laserCtrlMode: Int? = null
                 var laserDx = 0
                 var laserDy = 0
@@ -1062,6 +1171,13 @@ class MainActivity : TauriActivity() {
                     udpPendingGamepadBody = null
                     doRelease = udpPendingRelease
                     udpPendingRelease = false
+                    if (!udpPendingPacketQueue.isEmpty()) {
+                        orderedPackets = ArrayList(udpPendingPacketQueue.size)
+                        while (true) {
+                            val pkt = udpPendingPacketQueue.pollFirst() ?: break
+                            orderedPackets!!.add(pkt)
+                        }
+                    }
                     moveDx = udpPendingMoveDx
                     moveDy = udpPendingMoveDy
                     udpPendingMoveDx = 0
@@ -1075,6 +1191,7 @@ class MainActivity : TauriActivity() {
                         eventBody == null
                         && analogBody == null
                         && !doRelease
+                        && orderedPackets == null
                         && moveDx == 0 && moveDy == 0
                         && laserCtrlMode == null
                         && laserDx == 0 && laserDy == 0
@@ -1090,6 +1207,13 @@ class MainActivity : TauriActivity() {
                         udpPendingGamepadBody = null
                         doRelease = udpPendingRelease
                         udpPendingRelease = false
+                        if (!udpPendingPacketQueue.isEmpty()) {
+                            orderedPackets = ArrayList(udpPendingPacketQueue.size)
+                            while (true) {
+                                val pkt = udpPendingPacketQueue.pollFirst() ?: break
+                                orderedPackets!!.add(pkt)
+                            }
+                        }
                         moveDx = udpPendingMoveDx
                         moveDy = udpPendingMoveDy
                         udpPendingMoveDx = 0
@@ -1103,6 +1227,7 @@ class MainActivity : TauriActivity() {
                             eventBody == null
                             && analogBody == null
                             && !doRelease
+                            && orderedPackets == null
                             && moveDx == 0 && moveDy == 0
                             && laserCtrlMode == null
                             && laserDx == 0 && laserDy == 0
@@ -1153,6 +1278,14 @@ class MainActivity : TauriActivity() {
                     val pktBytes = buildSignedUdpPacket(2.toByte(), seq, echoBody, keyBytes, sendMac)
                     try { sock.send(DatagramPacket(pktBytes, pktBytes.size, curTarget, port)) } catch (_: Exception) {}
                     udpLastTxNs = System.nanoTime()
+                }
+                if (orderedPackets != null && curTarget != null) {
+                    for ((pktType, pktBody) in orderedPackets!!) {
+                        val seq = udpSeq.incrementAndGet()
+                        val pktBytes = buildSignedUdpPacket(pktType, seq, pktBody, keyBytes, sendMac)
+                        try { sock.send(DatagramPacket(pktBytes, pktBytes.size, curTarget, port)) } catch (_: Exception) {}
+                        udpLastTxNs = System.nanoTime()
+                    }
                 }
                 if ((moveDx != 0 || moveDy != 0) && curTarget != null) {
                     val bbMove = ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN)
@@ -1216,6 +1349,7 @@ class MainActivity : TauriActivity() {
             udpPendingRelease = false
             udpPendingMoveDx = 0
             udpPendingMoveDy = 0
+            udpPendingPacketQueue.clear()
             udpPendingLaserQueue.clear()
             udpPendingLaserDx = 0
             udpPendingLaserDy = 0
@@ -1288,6 +1422,31 @@ class MainActivity : TauriActivity() {
         synchronized(udpWakeLock) {
             udpPendingMoveDx = (udpPendingMoveDx + dx).coerceIn(-200, 200)
             udpPendingMoveDy = (udpPendingMoveDy + dy).coerceIn(-200, 200)
+            udpWakeLock.notify()
+        }
+        return true
+    }
+
+    private fun enqueueDirectClickUdp(btnIdx: Int, actIdx: Int): Boolean {
+        if (!udpActive.get() || !udpConfirmed.get() || udpTargetAddr.get() == null) return false
+        val cleanBtn = btnIdx.coerceIn(0, 2).toByte()
+        val cleanAct = actIdx.coerceIn(0, 3).toByte()
+        synchronized(udpWakeLock) {
+            if (udpPendingMoveDx != 0 || udpPendingMoveDy != 0) {
+                val bbMove = ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN)
+                bbMove.putShort(udpPendingMoveDx.coerceIn(-200, 200).toShort())
+                bbMove.putShort(udpPendingMoveDy.coerceIn(-200, 200).toShort())
+                udpPendingMoveDx = 0
+                udpPendingMoveDy = 0
+                if (udpPendingPacketQueue.size >= 30) {
+                    udpPendingPacketQueue.pollFirst()
+                }
+                udpPendingPacketQueue.addLast(Pair(3.toByte(), bbMove.array()))
+            }
+            while (udpPendingPacketQueue.size >= 30) {
+                udpPendingPacketQueue.pollFirst()
+            }
+            udpPendingPacketQueue.addLast(Pair(6.toByte(), byteArrayOf(cleanBtn, cleanAct)))
             udpWakeLock.notify()
         }
         return true
@@ -2141,6 +2300,11 @@ class MainActivity : TauriActivity() {
         @JavascriptInterface
         fun sendDirectMouseMoveUdp(dx: Int, dy: Int): Boolean {
             return activity.enqueueDirectMouseMoveUdp(dx, dy)
+        }
+
+        @JavascriptInterface
+        fun sendDirectClickUdp(btnIdx: Int, actIdx: Int): Boolean {
+            return activity.enqueueDirectClickUdp(btnIdx, actIdx)
         }
 
         @JavascriptInterface

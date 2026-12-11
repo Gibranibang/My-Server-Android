@@ -1,6 +1,6 @@
 [package]
 name = "myserver-android"
-version = "0.2.17"
+version = "0.2.18"
 description = "MyServer Native Android Client with Multi-Server & Native Syncthing"
 authors = ["Project Algitha"]
 license = "MIT"
