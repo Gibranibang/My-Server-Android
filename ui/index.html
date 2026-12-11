@@ -9692,6 +9692,13 @@
 
     function resetWorkspaceStateForSwitch() {
       workspaceSessionSeq += 1;
+      if (sseAbortController) {
+        try { sseAbortController.abort(); } catch (e) {}
+        sseAbortController = null;
+      }
+      if (typeof disconnectRemoteControlSession === 'function') {
+        try { disconnectRemoteControlSession(); } catch (e) {}
+      }
       browseSeq += 1;
       searchServerSeq += 1;
       galleryTimelineJumpSeq += 1;
@@ -10125,6 +10132,11 @@
         if (bsRes.ok && bsData.needs_bootstrap) {
           authToken = '';
           clearAccountVault();
+          try {
+            if (window.MyServerNativeAndroid && typeof window.MyServerNativeAndroid.clearClipboardSyncSession === 'function') {
+              window.MyServerNativeAndroid.clearClipboardSyncSession();
+            }
+          } catch (_) {}
           showAuthScreen('bootstrap');
           return;
         }
@@ -10160,6 +10172,11 @@
       authToken = '';
       localStorage.removeItem(TOKEN_STORAGE_KEY);
       syncServiceWorkerActiveUser('');
+      try {
+        if (window.MyServerNativeAndroid && typeof window.MyServerNativeAndroid.clearClipboardSyncSession === 'function') {
+          window.MyServerNativeAndroid.clearClipboardSyncSession();
+        }
+      } catch (_) {}
       showAuthScreen('login');
     }
 
@@ -11030,6 +11047,7 @@
             'Authorization': `Bearer ${authToken}`,
             'Accept': 'text/event-stream'
           },
+          cache: 'no-store',
           signal
         });
         if (!res.ok || !res.body) return;
@@ -15066,7 +15084,7 @@
         return;
       }
       try {
-        const tRes = await authFetch(`${backendOrigin}/api/v1/storage/desktop-targets?include_cross_account=1`);
+        const tRes = await authFetch(`${backendOrigin}/api/v1/storage/desktop-targets?include_cross_account=1`, { cache: 'no-store' });
         if (tRes && tRes.ok) {
           const tData = await tRes.json().catch(() => ({}));
           const ownCount = Array.isArray(tData.own_devices) ? tData.own_devices.length : 0;
@@ -23064,7 +23082,7 @@
       if (!sel) return [];
       sel.innerHTML = '';
       try {
-        const res = await authFetch(`${backendOrigin}/api/v1/remote/targets`);
+        const res = await authFetch(`${backendOrigin}/api/v1/remote/targets`, { cache: 'no-store' });
         if (!res.ok) throw new Error();
         const data = await res.json();
         const targets = Array.isArray(data.targets) ? data.targets : [];
@@ -24680,7 +24698,7 @@
       } catch (_) {}
     };
 
-    const FALLBACK_ANDROID_APP_VERSION = '0.2.15';
+    const FALLBACK_ANDROID_APP_VERSION = '0.2.16';
     let latestAndroidApkUrl = 'https://github.com/Gibranibang/My-Server-Android/releases/latest';
 
     function getInstalledAndroidAppVersion() {
