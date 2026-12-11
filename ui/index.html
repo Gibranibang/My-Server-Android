@@ -5348,17 +5348,49 @@
       flex-direction: column;
     }
     #remoteTouchpadModal .modal-header {
-      padding: max(10px, env(safe-area-inset-top)) max(14px, env(safe-area-inset-right)) 10px max(14px, env(safe-area-inset-left));
+      padding: max(8px, env(safe-area-inset-top)) max(12px, env(safe-area-inset-right)) 8px max(12px, env(safe-area-inset-left));
       flex-shrink: 0;
     }
     #remoteTouchpadModal .modal-body {
       flex: 1 1 auto !important;
       min-height: 0 !important;
-      padding: 10px max(12px, env(safe-area-inset-right)) max(12px, env(safe-area-inset-bottom)) max(12px, env(safe-area-inset-left));
+      padding: 8px max(10px, env(safe-area-inset-right)) max(10px, env(safe-area-inset-bottom)) max(10px, env(safe-area-inset-left));
       overflow-y: auto;
       display: flex;
       flex-direction: column;
-      gap: 10px;
+      gap: 8px;
+    }
+    .rc-conn-bar-row {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: nowrap;
+      min-width: 0;
+    }
+    .rc-conn-bar-row select {
+      flex: 1 1 0;
+      min-width: 0;
+      min-height: 40px;
+      height: 40px;
+      padding-top: 0;
+      padding-bottom: 0;
+    }
+    .rc-conn-icon-btn {
+      width: 40px;
+      min-width: 40px;
+      height: 40px;
+      padding: 0;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+    }
+    .rc-conn-connect-btn {
+      min-height: 40px;
+      height: 40px;
+      padding: 0 14px;
+      white-space: nowrap;
+      flex-shrink: 0;
     }
     #remoteTouchpadModal #remotePanelControl.is-active {
       flex: 1 1 auto;
@@ -5383,7 +5415,7 @@
       flex-shrink: 0;
     }
     .rc-seg-tab {
-      min-height: 40px;
+      min-height: 36px;
       border: 0;
       border-radius: 8px;
       background: transparent;
@@ -5831,11 +5863,11 @@
     }
     #remoteTouchpadModal.is-gamepad-fullscreen .xb-editor-bar.is-visible {
       position: absolute;
-      top: 60%;
+      top: 10px;
       left: 50%;
-      transform: translate(-50%, -50%);
-      width: min(56vw, 420px);
-      max-width: 92vw;
+      transform: translateX(-50%);
+      width: min(82vw, 450px);
+      max-width: calc(100vw - 16px);
       margin: 0;
       padding: 8px 10px;
       gap: 6px;
@@ -5871,21 +5903,51 @@
     }
     .xb-top-strip {
       display: flex;
+      flex-direction: column;
+      align-items: stretch;
+      gap: 6px;
+    }
+    .xb-top-row-main {
+      display: flex;
       align-items: center;
       justify-content: space-between;
       gap: 8px;
-      flex-wrap: wrap;
+      min-width: 0;
+    }
+    .xb-top-row-actions {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      flex-shrink: 0;
+    }
+    .xb-top-row-tools {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      min-width: 0;
+    }
+    .xb-top-row-tools .xb-preset-select {
+      flex: 1 1 0;
+      min-width: 0;
+      max-width: none;
+      height: 34px;
+    }
+    .xb-top-row-tools .xb-editor-btn {
+      height: 34px;
+      min-height: 34px;
+      padding: 0 11px;
     }
     .xb-center-pill {
       display: inline-flex;
       align-items: center;
-      justify-content: center;
+      justify-content: flex-start;
       gap: 6px;
-      padding: 4px 8px;
+      padding: 4px 9px;
       border-radius: 999px;
       border: 1px solid var(--line);
       background: var(--bg-surface);
       min-width: 0;
+      flex: 1 1 auto;
     }
     .xb-orient-badge {
       font-size: 10px;
@@ -5897,6 +5959,7 @@
       background: var(--bg-card);
       border: 1px solid var(--line);
       color: var(--ink-subtle);
+      flex-shrink: 0;
     }
     .xb-status-text {
       font-size: 11px;
@@ -5905,12 +5968,13 @@
       white-space: nowrap;
       overflow: hidden;
       text-overflow: ellipsis;
-      max-width: 110px;
+      min-width: 0;
+      flex: 1 1 auto;
     }
     .xb-fs-btn,
     .xb-edit-btn {
-      width: 32px;
-      height: 32px;
+      width: 34px;
+      height: 34px;
       border-radius: 999px;
       border: 1px solid var(--line);
       background: var(--bg-card);
@@ -5935,6 +5999,8 @@
       border-radius: 12px;
       border: 1px solid var(--accent-border);
       background: var(--bg-surface);
+      position: relative;
+      z-index: 45;
     }
     .xb-editor-bar.is-visible {
       display: flex;
@@ -5943,21 +6009,59 @@
       display: flex;
       align-items: center;
       gap: 6px;
+      flex-wrap: nowrap;
+      min-width: 0;
+    }
+    .xb-editor-row.is-wrap {
       flex-wrap: wrap;
+    }
+    .xb-editor-touch-grid {
+      display: none;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 8px;
+      align-items: center;
+      padding: 4px 2px 2px;
+      border-top: 1px solid var(--line);
+    }
+    .xb-editor-touch-grid.is-visible {
+      display: grid;
+    }
+    .xb-editor-touch-field {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      min-width: 0;
+    }
+    .xb-editor-touch-field-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 10px;
+      font-weight: 700;
+      color: var(--ink-subtle);
+    }
+    .xb-editor-touch-field input[type="range"] {
+      width: 100%;
+      accent-color: var(--accent);
+      min-height: 22px;
+      margin: 0;
     }
     .xb-editor-grip {
       display: inline-flex;
       align-items: center;
-      gap: 5px;
+      justify-content: center;
       cursor: grab;
       touch-action: none;
       user-select: none;
-      padding: 2px 6px 2px 2px;
+      width: 24px;
+      height: 28px;
       border-radius: 6px;
       color: var(--ink-subtle);
+      flex-shrink: 0;
     }
     .xb-editor-grip:active { cursor: grabbing; }
     .xb-preset-select {
+      height: 30px;
       min-height: 30px;
       max-width: 150px;
       padding: 0 8px;
@@ -5967,6 +6071,7 @@
       color: var(--ink);
       font-size: 11px;
       font-weight: 700;
+      min-width: 0;
     }
     .xb-preset-inline-form {
       display: none;
@@ -5989,21 +6094,31 @@
       font-size: 12px;
       font-weight: 700;
       color: var(--ink);
-      min-width: 64px;
+      max-width: 110px;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      flex-shrink: 0;
     }
     .xb-editor-slider-wrap {
       display: flex;
       align-items: center;
       gap: 6px;
-      flex: 1;
-      min-width: 110px;
+      flex: 1 1 0;
+      min-width: 72px;
     }
     .xb-editor-slider-wrap input[type="range"] {
       flex: 1;
+      min-width: 48px;
       accent-color: var(--accent);
       min-height: 28px;
     }
     .xb-editor-btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 4px;
+      height: 30px;
       min-height: 30px;
       padding: 0 9px;
       border-radius: 8px;
@@ -6012,7 +6127,11 @@
       color: var(--ink);
       font-size: 11px;
       font-weight: 700;
+      line-height: 1;
+      white-space: nowrap;
+      flex-shrink: 0;
       cursor: pointer;
+      box-sizing: border-box;
     }
     .xb-editor-btn.is-danger {
       color: var(--danger);
@@ -6023,15 +6142,139 @@
       border-color: var(--accent);
       color: var(--btn-primary-ink);
     }
+    .xb-editor-dropdown {
+      display: none;
+      flex-direction: column;
+      gap: 6px;
+      padding: 8px;
+      border-radius: 10px;
+      border: 1px solid var(--line-strong);
+      background: var(--bg-card);
+      max-height: 195px;
+      overflow-y: auto;
+    }
+    .xb-editor-dropdown.is-open {
+      display: flex;
+    }
+    .xb-add-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 6px;
+    }
+    .xb-add-item-btn {
+      display: flex;
+      flex-direction: column;
+      align-items: flex-start;
+      justify-content: center;
+      gap: 2px;
+      min-height: 38px;
+      padding: 6px 8px;
+      border-radius: 8px;
+      border: 1px solid var(--line-strong);
+      background: var(--bg-surface);
+      color: var(--ink);
+      text-align: left;
+      cursor: pointer;
+    }
+    .xb-add-item-btn.is-touch-zone {
+      border-color: var(--accent-border);
+      background: var(--accent-soft);
+    }
+    .xb-add-item-name {
+      font-size: 11px;
+      font-weight: 700;
+      line-height: 1.2;
+    }
+    .xb-add-item-sub {
+      font-size: 10px;
+      color: var(--ink-subtle);
+      line-height: 1.15;
+    }
     .xb-canvas {
       position: relative;
       width: 100%;
-      flex: 1;
-      min-height: 400px;
+      flex: 1 1 auto;
+      min-height: 320px;
       border-radius: 12px;
       overflow: hidden;
       touch-action: none;
       background: rgba(0, 0, 0, 0.04);
+    }
+    .xb-touch-box-item {
+      z-index: 1;
+    }
+    .xb-touch-area {
+      width: 100%;
+      height: 100%;
+      border-radius: 14px;
+      border: 1.5px dashed var(--line-strong);
+      background: rgba(148, 163, 184, 0.11);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 3px;
+      padding: 8px;
+      position: relative;
+      overflow: hidden;
+      touch-action: none;
+      user-select: none;
+      -webkit-user-select: none;
+      transition: border-color 120ms ease, background-color 120ms ease;
+    }
+    .xb-touch-area.is-active {
+      border-color: var(--accent);
+      background: var(--accent-soft);
+    }
+    .xb-touch-area-lbl {
+      font-size: 11px;
+      font-weight: 700;
+      color: var(--ink);
+      pointer-events: none;
+      text-align: center;
+    }
+    .xb-touch-area-sub {
+      font-size: 10px;
+      color: var(--ink-subtle);
+      pointer-events: none;
+      text-align: center;
+    }
+    .xb-touch-pip {
+      position: absolute;
+      width: 22px;
+      height: 22px;
+      border-radius: 999px;
+      background: var(--accent);
+      opacity: 0;
+      transform: translate(-50%, -50%) scale(0.7);
+      pointer-events: none;
+      transition: opacity 90ms ease;
+    }
+    .xb-touch-area.is-active .xb-touch-pip {
+      opacity: 0.42;
+      transform: translate(-50%, -50%) scale(1);
+    }
+    .xb-resize-handle {
+      display: none;
+      position: absolute;
+      right: -4px;
+      bottom: -4px;
+      width: 24px;
+      height: 24px;
+      border-radius: 999px;
+      background: var(--accent);
+      color: var(--btn-primary-ink);
+      border: 2px solid var(--bg-surface);
+      align-items: center;
+      justify-content: center;
+      cursor: nwse-resize;
+      touch-action: none;
+      z-index: 8;
+      box-shadow: 0 2px 6px rgba(0, 0, 0, 0.25);
+    }
+    .xb-canvas.is-editing .xb-touch-box-item .xb-resize-handle {
+      display: flex;
+      pointer-events: auto !important;
     }
     #remoteTouchpadModal.is-gamepad-fullscreen .xb-canvas {
       flex: 1 1 auto !important;
@@ -8282,13 +8525,15 @@
         </button>
       </div>
       <div class="modal-body" style="display:flex;flex-direction:column;gap:10px;">
-        <div class="rc-conn-bar" style="display:flex;flex-direction:column;gap:8px;">
-          <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
-            <select id="remoteTargetSelect" class="form-input" style="flex:1;min-width:150px;min-height:44px;"></select>
-            <button type="button" class="btn btn-sec btn-sm" style="min-height:44px;" onclick="refreshRemoteTargets()">Refresh</button>
-            <button type="button" class="btn btn-primary btn-sm" id="btnRemoteConnectToggle" style="min-height:44px;" onclick="toggleRemoteControlSession()">Connect</button>
+        <div class="rc-conn-bar" style="display:flex;flex-direction:column;gap:4px;">
+          <div class="rc-conn-bar-row">
+            <select id="remoteTargetSelect" class="form-input"></select>
+            <button type="button" class="btn btn-sec btn-sm rc-conn-icon-btn" aria-label="Refresh target devices" title="Refresh" onclick="refreshRemoteTargets()">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg>
+            </button>
+            <button type="button" class="btn btn-primary btn-sm rc-conn-connect-btn" id="btnRemoteConnectToggle" onclick="toggleRemoteControlSession()">Connect</button>
           </div>
-          <span class="t-meta" id="remoteConnStatus">Disconnected. Turn on Remote Control in Desktop Settings first.</span>
+          <span class="t-meta" id="remoteConnStatus" style="font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">Disconnected. Turn on Remote Control in Desktop Settings first.</span>
         </div>
 
         <div class="rc-seg-tabs" role="tablist" aria-label="Remote Control views">
@@ -23001,7 +23246,9 @@
     let remoteCtrlWs = null;
     let remoteMoveAccX = 0;
     let remoteMoveAccY = 0;
+    let remoteScrollAccX = 0;
     let remoteScrollAccY = 0;
+    let remoteZoomAcc = 0;
     let remoteRafScheduled = false;
     let remoteModalTab = 'control';
     let remoteLayoutId = 'balanced';
@@ -23342,6 +23589,36 @@
       sendRemoteEvent({ type: 'move', dx, dy });
     }
 
+    function sendRemoteScrollDelta(dx, dy) {
+      if (!dx && !dy) return;
+      try {
+        if (
+          isDirectUdpReady()
+          && window.MyServerNativeAndroid
+          && typeof window.MyServerNativeAndroid.sendDirectScrollUdp === 'function'
+          && window.MyServerNativeAndroid.sendDirectScrollUdp(dx, dy)
+        ) {
+          return;
+        }
+      } catch (_) {}
+      sendRemoteEvent({ type: 'scroll', dx, dy });
+    }
+
+    function sendRemoteZoomDelta(delta) {
+      if (!delta) return;
+      try {
+        if (
+          isDirectUdpReady()
+          && window.MyServerNativeAndroid
+          && typeof window.MyServerNativeAndroid.sendDirectZoomUdp === 'function'
+          && window.MyServerNativeAndroid.sendDirectZoomUdp(delta)
+        ) {
+          return;
+        }
+      } catch (_) {}
+      sendRemoteEvent({ type: 'zoom', delta });
+    }
+
     function sendRemoteClickEvent(button, action) {
       const btn = button === 'right' ? 'right' : (button === 'middle' ? 'middle' : 'left');
       const act = (action === 'down' || action === 'up' || action === 'dblclick') ? action : 'click';
@@ -23431,15 +23708,26 @@
       }
       const dx = Math.trunc(remoteMoveAccX);
       const dy = Math.trunc(remoteMoveAccY);
+      const sdx = Math.trunc(remoteScrollAccX);
       const sdy = Math.trunc(remoteScrollAccY);
+      const zm = Math.trunc(remoteZoomAcc);
       remoteMoveAccX -= dx;
       remoteMoveAccY -= dy;
+      remoteScrollAccX -= sdx;
       remoteScrollAccY -= sdy;
+      remoteZoomAcc -= zm;
       if (dx !== 0 || dy !== 0) {
         sendMouseMoveDelta(dx, dy);
         if (!isDirectUdpReady()) rcWsNextSendAtMs = now + 28;
       }
-      if (sdy !== 0) sendRemoteEvent({ type: 'scroll', dx: 0, dy: sdy });
+      if (sdx !== 0 || sdy !== 0) {
+        sendRemoteScrollDelta(sdx, sdy);
+        if (!isDirectUdpReady()) rcWsNextSendAtMs = now + 28;
+      }
+      if (zm !== 0) {
+        sendRemoteZoomDelta(zm);
+        if (!isDirectUdpReady()) rcWsNextSendAtMs = now + 28;
+      }
     }
 
     let rcGyroCursorEnabled = false;
@@ -23869,6 +24157,31 @@
       if (!surf || surf.dataset.bound === '1') return;
       surf.dataset.bound = '1';
       let lastX = 0, lastY = 0, startTime = 0, movedDist = 0, maxFingers = 0, activeTouchId = null;
+      let twoFingerMode = '', twoLastMidX = 0, twoLastMidY = 0, twoLastSpan = 0;
+      let twoInitMidX = 0, twoInitMidY = 0, twoInitSpan = 0;
+
+      const getTwoFingerMetrics = (list) => {
+        if (!list || list.length < 2) return null;
+        const a = list[0];
+        const b = list[1];
+        return {
+          midX: (a.clientX + b.clientX) * 0.5,
+          midY: (a.clientY + b.clientY) * 0.5,
+          span: Math.hypot(b.clientX - a.clientX, b.clientY - a.clientY),
+        };
+      };
+
+      const resetTwoFingerTracking = (list) => {
+        twoFingerMode = '';
+        const m = getTwoFingerMetrics(list);
+        if (!m) {
+          twoInitSpan = 0;
+          return;
+        }
+        twoLastMidX = twoInitMidX = m.midX;
+        twoLastMidY = twoInitMidY = m.midY;
+        twoLastSpan = twoInitSpan = m.span;
+      };
 
       const findTargetTouch = (list, prefId) => {
         if (!list || !list.length) return null;
@@ -23917,6 +24230,7 @@
             lastX = tracked.clientX;
             lastY = tracked.clientY;
           }
+          resetTwoFingerTracking(tt);
         }
       }, { passive: false });
 
@@ -23924,6 +24238,41 @@
         const tt = e.targetTouches;
         if (!tt || !tt.length) return;
         e.preventDefault();
+        if (tt.length >= 2 && !rcTouchpadDragging && !rcTapDragCandidate) {
+          maxFingers = Math.max(maxFingers, tt.length);
+          cancelPendingTouchpadTap();
+          const m = getTwoFingerMetrics(tt);
+          if (!m) return;
+          if (!twoInitSpan) {
+            twoLastMidX = twoInitMidX = m.midX;
+            twoLastMidY = twoInitMidY = m.midY;
+            twoLastSpan = twoInitSpan = m.span;
+            return;
+          }
+          const mdx = m.midX - twoLastMidX;
+          const mdy = m.midY - twoLastMidY;
+          const dSpan = m.span - twoLastSpan;
+          twoLastMidX = m.midX;
+          twoLastMidY = m.midY;
+          twoLastSpan = m.span;
+          movedDist += Math.hypot(mdx, mdy) + Math.abs(dSpan) * 0.5;
+          if (!twoFingerMode) {
+            const spanShift = Math.abs(m.span - twoInitSpan);
+            const panShift = Math.hypot(m.midX - twoInitMidX, m.midY - twoInitMidY);
+            if (spanShift >= 10 || panShift >= 8) {
+              twoFingerMode = (spanShift > panShift * 1.15 && spanShift >= 10) ? 'pinch' : 'scroll';
+            }
+          }
+          if (twoFingerMode === 'pinch') {
+            remoteZoomAcc += dSpan * 1.85;
+            scheduleRemoteBatch();
+          } else if (twoFingerMode === 'scroll') {
+            remoteScrollAccX += mdx * 3.0;
+            remoteScrollAccY += mdy * 3.2;
+            scheduleRemoteBatch();
+          }
+          return;
+        }
         const t = findTargetTouch(tt, activeTouchId);
         if (!t) return;
         if (t.identifier !== activeTouchId) {
@@ -23945,14 +24294,7 @@
           remoteMoveAccX += dxRaw * sens;
           remoteMoveAccY += dyRaw * sens;
           scheduleRemoteBatch();
-        } else if (rcTapDragCandidate) {
-          // Wait for <4px micro-jitter threshold before committing either drag or dblclick
-        } else if (tt.length >= 2) {
-          maxFingers = Math.max(maxFingers, tt.length);
-          cancelPendingTouchpadTap();
-          remoteScrollAccY += dyRaw * 2.2;
-          scheduleRemoteBatch();
-        } else {
+        } else if (!rcTapDragCandidate) {
           remoteMoveAccX += dxRaw * sens;
           remoteMoveAccY += dyRaw * sens;
           scheduleRemoteBatch();
@@ -23962,6 +24304,8 @@
       surf.addEventListener('touchend', (e) => {
         const tt = e.targetTouches;
         if (tt && tt.length > 0) {
+          if (tt.length < 2) resetTwoFingerTracking(null);
+          else resetTwoFingerTracking(tt);
           const remaining = findTargetTouch(tt, activeTouchId);
           if (remaining) {
             activeTouchId = remaining.identifier;
@@ -23970,6 +24314,7 @@
           }
           return;
         }
+        resetTwoFingerTracking(null);
         activeTouchId = null;
         if (rcTapDragCandidate) {
           // Second tap lifted quickly (<85ms) without swiping -> perform clean native double-click
@@ -24001,6 +24346,7 @@
       });
 
       surf.addEventListener('touchcancel', () => {
+        resetTwoFingerTracking(null);
         activeTouchId = null;
         releaseTouchpadDragIfHeld();
         cancelPendingTouchpadTap();
@@ -24065,7 +24411,14 @@
       rs: 'Right Stick', r3: 'R3',
       btn_y: 'Button Y', btn_x: 'Button X', btn_b: 'Button B', btn_a: 'Button A',
       view: 'View', guide: 'Xbox Guide', menu: 'Menu',
+      touch_rs: 'RS Touch Aim',
+      touch_ls: 'LS Touch Move',
     };
+    const XB_CTRL_DESCS = {
+      touch_rs: 'Movable camera swipe box (right stick)',
+      touch_ls: 'Movable movement swipe box (left stick)',
+    };
+    const XB_TOUCH_BOX_IDS = new Set(['touch_rs', 'touch_ls']);
     const XB_DEFAULT_LAYOUTS = {
       landscape: {
         lt: { x: 8, y: 11, s: 1.04 },
@@ -24084,36 +24437,42 @@
         btn_a: { x: 83, y: 57, s: 1.06 },
         rs: { x: 73, y: 76, s: 1.08 },
         r3: { x: 60, y: 85, s: 1.0 },
+        touch_rs: { x: 70, y: 48, s: 1.0, w: 34, h: 48, sens: 1.35, hidden: true },
+        touch_ls: { x: 26, y: 48, s: 1.0, w: 32, h: 48, sens: 1.35, hidden: true },
       },
       portrait: {
-        lt: { x: 12, y: 8, s: 0.95 },
-        lb: { x: 30, y: 8, s: 0.95 },
-        rb: { x: 70, y: 8, s: 0.95 },
-        rt: { x: 88, y: 8, s: 0.95 },
-        guide: { x: 50, y: 12, s: 0.95 },
-        view: { x: 39, y: 21, s: 0.95 },
-        menu: { x: 61, y: 21, s: 0.95 },
-        ls: { x: 22, y: 42, s: 0.95 },
-        l3: { x: 38, y: 53, s: 0.95 },
-        btn_y: { x: 78, y: 31, s: 0.95 },
-        btn_x: { x: 67, y: 42, s: 0.95 },
-        btn_b: { x: 89, y: 42, s: 0.95 },
-        btn_a: { x: 78, y: 53, s: 0.95 },
-        dpad: { x: 24, y: 77, s: 0.95 },
-        rs: { x: 76, y: 77, s: 0.95 },
-        r3: { x: 59, y: 86, s: 0.95 },
+        lt: { x: 12, y: 9, s: 0.92 },
+        lb: { x: 30, y: 9, s: 0.92 },
+        rb: { x: 70, y: 9, s: 0.92 },
+        rt: { x: 88, y: 9, s: 0.92 },
+        guide: { x: 50, y: 12, s: 0.90 },
+        view: { x: 38, y: 22, s: 0.92 },
+        menu: { x: 62, y: 22, s: 0.92 },
+        ls: { x: 22, y: 42, s: 0.92 },
+        l3: { x: 38, y: 54, s: 0.90 },
+        btn_y: { x: 78, y: 31, s: 0.92 },
+        btn_x: { x: 67, y: 42, s: 0.92 },
+        btn_b: { x: 89, y: 42, s: 0.92 },
+        btn_a: { x: 78, y: 53, s: 0.92 },
+        dpad: { x: 24, y: 74, s: 0.92 },
+        rs: { x: 76, y: 73, s: 0.92 },
+        r3: { x: 56, y: 84, s: 0.90 },
+        touch_rs: { x: 68, y: 56, s: 1.0, w: 40, h: 34, sens: 1.35, hidden: true },
+        touch_ls: { x: 30, y: 56, s: 1.0, w: 38, h: 34, sens: 1.35, hidden: true },
       },
     };
     let xbEditMode = false;
     let xbSelectedCtrlId = 'btn_a';
     let xbOrientBound = false;
     let xbPresetInlineMode = '';
+    let xbAddMenuOpen = false;
+    let xbToolsMenuOpen = false;
 
     function cloneDefaultXboxLayout(orientKey) {
       const defaults = XB_DEFAULT_LAYOUTS[orientKey] || XB_DEFAULT_LAYOUTS.portrait;
       const out = {};
       Object.keys(defaults).forEach((k) => {
-        out[k] = { ...defaults[k] };
+        out[k] = { ...defaults[k], hidden: Boolean(defaults[k].hidden) };
       });
       return out;
     }
@@ -24124,12 +24483,22 @@
       if (parsed && typeof parsed === 'object') {
         Object.keys(defaults).forEach((k) => {
           if (parsed[k] && typeof parsed[k] === 'object') {
-            const x = Number(parsed[k].x);
-            const y = Number(parsed[k].y);
-            const s = Number(parsed[k].s);
+            const raw = parsed[k];
+            const x = Number(raw.x);
+            const y = Number(raw.y);
+            const s = Number(raw.s);
             if (Number.isFinite(x)) out[k].x = Math.max(4, Math.min(96, x));
             if (Number.isFinite(y)) out[k].y = Math.max(6, Math.min(94, y));
             if (Number.isFinite(s)) out[k].s = Math.max(0.6, Math.min(1.6, s));
+            if (typeof raw.hidden === 'boolean') out[k].hidden = raw.hidden;
+            if (XB_TOUCH_BOX_IDS.has(k)) {
+              const w = Number(raw.w);
+              const h = Number(raw.h);
+              const sens = Number(raw.sens);
+              if (Number.isFinite(w)) out[k].w = Math.max(14, Math.min(78, Math.round(w * 10) / 10));
+              if (Number.isFinite(h)) out[k].h = Math.max(14, Math.min(82, Math.round(h * 10) / 10));
+              if (Number.isFinite(sens)) out[k].sens = Math.max(0.5, Math.min(3.0, Math.round(sens * 20) / 20));
+            }
           }
         });
       }
@@ -24592,13 +24961,55 @@
       const badge = document.getElementById('xbOrientBadge');
       if (badge) badge.textContent = orientKey === 'landscape' ? 'Landscape' : 'Portrait';
       const selEl = document.getElementById('xbEditorSelLabel');
+      const scaleWrap = document.getElementById('xbEditorScaleWrap');
       const slider = document.getElementById('xbEditorSizeRange');
       const sizeVal = document.getElementById('xbEditorSizeVal');
-      const cfg = layout[xbSelectedCtrlId] || { s: 1.0 };
-      if (selEl) selEl.textContent = XB_CTRL_LABELS[xbSelectedCtrlId] || xbSelectedCtrlId;
-      const pct = Math.round((cfg.s || 1.0) * 100);
-      if (slider) slider.value = String(pct);
-      if (sizeVal) sizeVal.textContent = `${pct}%`;
+      const touchGrid = document.getElementById('xbEditorTouchGrid');
+      const wRange = document.getElementById('xbTouchWRange');
+      const hRange = document.getElementById('xbTouchHRange');
+      const sensRange = document.getElementById('xbTouchSensRange');
+      const wVal = document.getElementById('xbTouchWVal');
+      const hVal = document.getElementById('xbTouchHVal');
+      const sensVal = document.getElementById('xbTouchSensVal');
+      const hideBtn = document.getElementById('xbEditorHideBtn');
+
+      if (!layout[xbSelectedCtrlId] || layout[xbSelectedCtrlId].hidden) {
+        const firstVis = Object.keys(layout).find((k) => !layout[k].hidden);
+        if (firstVis) xbSelectedCtrlId = firstVis;
+      }
+      const cfg = layout[xbSelectedCtrlId] || null;
+      const hasVisibleSel = Boolean(cfg && !cfg.hidden);
+      const isTouchBox = hasVisibleSel && XB_TOUCH_BOX_IDS.has(xbSelectedCtrlId);
+
+      if (selEl) selEl.textContent = hasVisibleSel ? (XB_CTRL_LABELS[xbSelectedCtrlId] || xbSelectedCtrlId) : 'No control';
+      if (hideBtn) hideBtn.disabled = !hasVisibleSel;
+      if (scaleWrap) scaleWrap.style.display = isTouchBox ? 'none' : 'flex';
+      if (touchGrid) touchGrid.classList.toggle('is-visible', isTouchBox);
+
+      if (!isTouchBox) {
+        const pct = Math.round(((cfg && cfg.s) || 1.0) * 100);
+        if (slider) { slider.value = String(pct); slider.disabled = !hasVisibleSel; }
+        if (sizeVal) sizeVal.textContent = `${pct}%`;
+      } else {
+        const w = Math.round(cfg.w || 34);
+        const h = Math.round(cfg.h || 42);
+        const sens = Number(cfg.sens || 1.35);
+        if (wRange) wRange.value = String(w);
+        if (wVal) wVal.textContent = `${w}%`;
+        if (hRange) hRange.value = String(h);
+        if (hVal) hVal.textContent = `${h}%`;
+        if (sensRange) sensRange.value = String(sens);
+        if (sensVal) sensVal.textContent = `${sens.toFixed(2)}x`;
+      }
+
+      const subRs = document.getElementById('xbTouchSubRs');
+      if (subRs && layout.touch_rs) {
+        subRs.textContent = `Swipe to look · ${Number(layout.touch_rs.sens || 1.35).toFixed(2)}x`;
+      }
+      const subLs = document.getElementById('xbTouchSubLs');
+      if (subLs && layout.touch_ls) {
+        subLs.textContent = `Swipe to steer · ${Number(layout.touch_ls.sens || 1.35).toFixed(2)}x`;
+      }
 
       [document.querySelector('#xbTopPresetSelect'), document.querySelector('#xbEditorPresetSelect')].forEach((sel) => {
         if (!sel) return;
@@ -24616,7 +25027,88 @@
       const canEditMeta = Boolean(activePreset && !activePreset.builtin);
       if (renBtn) renBtn.style.display = canEditMeta ? 'inline-flex' : 'none';
       if (delBtn) delBtn.style.display = canEditMeta ? 'inline-flex' : 'none';
+      renderXboxAddControlMenu(layout);
       if (typeof syncXboxGyroUi === 'function') syncXboxGyroUi();
+    }
+
+    function renderXboxAddControlMenu(layout) {
+      const box = document.getElementById('xbAddCtrlMenu');
+      if (!box) return;
+      const hiddenIds = Object.keys(XB_CTRL_LABELS).filter((id) => layout[id] && layout[id].hidden);
+      if (!hiddenIds.length) {
+        box.innerHTML = '<div class="t-meta" style="padding:4px 2px;">All buttons &amp; touch areas are active. Select a control and tap Remove to hide it.</div>';
+        return;
+      }
+      hiddenIds.sort((a, b) => {
+        const ta = XB_TOUCH_BOX_IDS.has(a) ? 0 : 1;
+        const tb = XB_TOUCH_BOX_IDS.has(b) ? 0 : 1;
+        return ta - tb;
+      });
+      box.innerHTML = `<div class="xb-add-grid">${hiddenIds.map((id) => {
+        const isTouch = XB_TOUCH_BOX_IDS.has(id);
+        const sub = XB_CTRL_DESCS[id] || 'Restore button to layout';
+        return `<button type="button" class="xb-add-item-btn${isTouch ? ' is-touch-zone' : ''}" onclick="addXboxControl('${id}')">
+          <span class="xb-add-item-name">+ ${XB_CTRL_LABELS[id] || id}</span>
+          <span class="xb-add-item-sub">${sub}</span>
+        </button>`;
+      }).join('')}</div>`;
+    }
+
+    function toggleXboxAddMenu(forceOpen) {
+      xbAddMenuOpen = typeof forceOpen === 'boolean' ? forceOpen : !xbAddMenuOpen;
+      if (xbAddMenuOpen) xbToolsMenuOpen = false;
+      const box = document.getElementById('xbAddCtrlMenu');
+      const tools = document.getElementById('xbEditorToolsMenu');
+      if (box) box.classList.toggle('is-open', xbAddMenuOpen);
+      if (tools) tools.classList.toggle('is-open', xbToolsMenuOpen);
+    }
+
+    function toggleXboxToolsMenu(forceOpen) {
+      xbToolsMenuOpen = typeof forceOpen === 'boolean' ? forceOpen : !xbToolsMenuOpen;
+      if (xbToolsMenuOpen) xbAddMenuOpen = false;
+      const tools = document.getElementById('xbEditorToolsMenu');
+      const box = document.getElementById('xbAddCtrlMenu');
+      if (tools) tools.classList.toggle('is-open', xbToolsMenuOpen);
+      if (box) box.classList.toggle('is-open', xbAddMenuOpen);
+    }
+
+    function addXboxControl(ctrlId) {
+      const orientKey = getXboxOrientationKey();
+      const layout = loadXboxLayout(orientKey);
+      if (!layout[ctrlId]) return;
+      layout[ctrlId].hidden = false;
+      xbSelectedCtrlId = ctrlId;
+      saveXboxLayout(orientKey, layout);
+      xbAddMenuOpen = false;
+      const box = document.getElementById('xbAddCtrlMenu');
+      if (box) box.classList.remove('is-open');
+      applyXboxLayoutToDom();
+    }
+
+    function hideSelectedXboxControl() {
+      const orientKey = getXboxOrientationKey();
+      const layout = loadXboxLayout(orientKey);
+      if (!layout[xbSelectedCtrlId] || layout[xbSelectedCtrlId].hidden) return;
+      layout[xbSelectedCtrlId].hidden = true;
+      const nextVis = Object.keys(layout).find((k) => !layout[k].hidden);
+      xbSelectedCtrlId = nextVis || '';
+      saveXboxLayout(orientKey, layout);
+      applyXboxLayoutToDom();
+    }
+
+    function updateSelectedXboxTouchParam(field, rawVal) {
+      if (!XB_TOUCH_BOX_IDS.has(xbSelectedCtrlId)) return;
+      const orientKey = getXboxOrientationKey();
+      const layout = loadXboxLayout(orientKey);
+      const cfg = layout[xbSelectedCtrlId];
+      if (!cfg) return;
+      const num = Number(rawVal);
+      if (!Number.isFinite(num)) return;
+      if (field === 'w') cfg.w = Math.max(14, Math.min(78, Math.round(num)));
+      else if (field === 'h') cfg.h = Math.max(14, Math.min(82, Math.round(num)));
+      else if (field === 'sens') cfg.sens = Math.max(0.5, Math.min(3.0, Math.round(num * 20) / 20));
+      saveXboxLayout(orientKey, layout);
+      applyXboxLayoutToDom();
     }
 
     function applyXboxLayoutToDom() {
@@ -24628,9 +25120,16 @@
         const id = el.getAttribute('data-xb-ctrl');
         const cfg = layout[id];
         if (!cfg) return;
+        el.style.display = cfg.hidden ? 'none' : '';
         el.style.left = `${cfg.x}%`;
         el.style.top = `${cfg.y}%`;
-        el.style.transform = `translate(-50%, -50%) scale(${cfg.s})`;
+        if (XB_TOUCH_BOX_IDS.has(id)) {
+          el.style.width = `${cfg.w || 34}%`;
+          el.style.height = `${cfg.h || 42}%`;
+          el.style.transform = 'translate(-50%, -50%)';
+        } else {
+          el.style.transform = `translate(-50%, -50%) scale(${cfg.s})`;
+        }
         el.classList.toggle('is-selected', xbEditMode && id === xbSelectedCtrlId);
       });
       syncXboxEditorControls();
@@ -24638,7 +25137,16 @@
 
     function toggleXboxEditMode(forceState) {
       xbEditMode = typeof forceState === 'boolean' ? forceState : !xbEditMode;
-      if (xbEditMode) resetAllGamepadInputs(true);
+      if (!xbEditMode) {
+        xbAddMenuOpen = false;
+        xbToolsMenuOpen = false;
+        const addBox = document.getElementById('xbAddCtrlMenu');
+        const toolsBox = document.getElementById('xbEditorToolsMenu');
+        if (addBox) addBox.classList.remove('is-open');
+        if (toolsBox) toolsBox.classList.remove('is-open');
+      } else {
+        resetAllGamepadInputs(true);
+      }
       const shell = document.getElementById('xbControllerShell');
       const canvas = document.getElementById('xbControllerCanvas');
       const bar = document.getElementById('xbEditorBar');
@@ -24748,6 +25256,7 @@
         canvas.querySelectorAll('.xb-ctrl-item[data-xb-ctrl]').forEach((itemEl) => {
           itemEl.addEventListener('pointerdown', (e) => {
             if (!xbEditMode) return;
+            if (e.target && e.target.closest && e.target.closest('[data-xb-resize]')) return;
             e.preventDefault();
             e.stopPropagation();
             dragPtr = e.pointerId;
@@ -24784,6 +25293,53 @@
           itemEl.addEventListener('pointerup', endDrag);
           itemEl.addEventListener('pointercancel', endDrag);
           itemEl.addEventListener('lostpointercapture', endDrag);
+        });
+
+        canvas.querySelectorAll('[data-xb-resize]').forEach((handleEl) => {
+          let rPtr = null;
+          let rStartX = 0, rStartY = 0, rOrigW = 34, rOrigH = 42;
+          const ctrlId = handleEl.getAttribute('data-xb-resize');
+          handleEl.addEventListener('pointerdown', (e) => {
+            if (!xbEditMode || !ctrlId) return;
+            e.preventDefault();
+            e.stopPropagation();
+            xbSelectedCtrlId = ctrlId;
+            const layout = loadXboxLayout(getXboxOrientationKey());
+            const cfg = layout[ctrlId];
+            if (!cfg) return;
+            rPtr = e.pointerId;
+            rStartX = e.clientX;
+            rStartY = e.clientY;
+            rOrigW = Number(cfg.w || 34);
+            rOrigH = Number(cfg.h || 42);
+            shell.classList.add('is-dragging-ctrl');
+            try { handleEl.setPointerCapture(e.pointerId); } catch (_) {}
+            applyXboxLayoutToDom();
+          });
+          handleEl.addEventListener('pointermove', (e) => {
+            if (!xbEditMode || rPtr !== e.pointerId || !ctrlId) return;
+            e.preventDefault();
+            const rect = canvas.getBoundingClientRect();
+            if (rect.width <= 0 || rect.height <= 0) return;
+            const dwPct = ((e.clientX - rStartX) / rect.width) * 100 * 2;
+            const dhPct = ((e.clientY - rStartY) / rect.height) * 100 * 2;
+            const orientKey = getXboxOrientationKey();
+            const layout = loadXboxLayout(orientKey);
+            if (!layout[ctrlId]) return;
+            layout[ctrlId].w = Math.max(14, Math.min(78, Math.round(rOrigW + dwPct)));
+            layout[ctrlId].h = Math.max(14, Math.min(82, Math.round(rOrigH + dhPct)));
+            saveXboxLayout(orientKey, layout);
+            applyXboxLayoutToDom();
+          });
+          const endResize = (e) => {
+            if (rPtr === e.pointerId) {
+              rPtr = null;
+              shell.classList.remove('is-dragging-ctrl');
+            }
+          };
+          handleEl.addEventListener('pointerup', endResize);
+          handleEl.addEventListener('pointercancel', endResize);
+          handleEl.addEventListener('lostpointercapture', endResize);
         });
       }
 
@@ -24895,6 +25451,106 @@
 
       setupStick('xbLeftStick', 'left');
       setupStick('xbRightStick', 'right');
+
+      function setupTouchStickArea(areaId, axis, ctrlId) {
+        const area = document.getElementById(areaId);
+        if (!area) return;
+        const pip = area.querySelector('.xb-touch-pip');
+        let activePtr = null;
+        let lastX = 0;
+        let lastY = 0;
+        let lastTs = 0;
+        let smoothNx = 0;
+        let smoothNy = 0;
+        let idleTimer = null;
+
+        const clearIdleTimer = () => {
+          if (idleTimer) {
+            clearTimeout(idleTimer);
+            idleTimer = null;
+          }
+        };
+
+        const zeroTouchAxis = () => {
+          clearIdleTimer();
+          smoothNx = 0;
+          smoothNy = 0;
+          if (axis === 'left') { xbState.lx = 0; xbState.ly = 0; }
+          else { xbState.rx = 0; xbState.ry = 0; }
+          sendGamepadStateNow(true);
+        };
+
+        const resetArea = () => {
+          activePtr = null;
+          if (axis === 'left') xbState.touchLeftActive = false;
+          area.classList.remove('is-active');
+          zeroTouchAxis();
+        };
+
+        const movePip = (clientX, clientY) => {
+          if (!pip) return;
+          const rect = area.getBoundingClientRect();
+          pip.style.left = `${Math.max(8, Math.min(rect.width - 8, clientX - rect.left))}px`;
+          pip.style.top = `${Math.max(8, Math.min(rect.height - 8, clientY - rect.top))}px`;
+        };
+
+        area.addEventListener('pointerdown', (e) => {
+          if (xbEditMode) return;
+          e.preventDefault();
+          e.stopPropagation();
+          activePtr = e.pointerId;
+          lastX = e.clientX;
+          lastY = e.clientY;
+          lastTs = performance.now ? performance.now() : Date.now();
+          smoothNx = 0;
+          smoothNy = 0;
+          if (axis === 'left') xbState.touchLeftActive = true;
+          area.classList.add('is-active');
+          movePip(e.clientX, e.clientY);
+          try { area.setPointerCapture(e.pointerId); } catch (_) {}
+        });
+
+        area.addEventListener('pointermove', (e) => {
+          if (activePtr !== e.pointerId || xbEditMode) return;
+          e.preventDefault();
+          const now = performance.now ? performance.now() : Date.now();
+          const dtSec = Math.max(0.004, Math.min(0.08, (now - lastTs) / 1000));
+          const dx = e.clientX - lastX;
+          const dy = e.clientY - lastY;
+          lastX = e.clientX;
+          lastY = e.clientY;
+          lastTs = now;
+          movePip(e.clientX, e.clientY);
+
+          const layout = loadXboxLayout(getXboxOrientationKey());
+          const sens = Number((layout[ctrlId] && layout[ctrlId].sens) || 1.35);
+          const rawNx = Math.max(-1, Math.min(1, ((dx / dtSec) * sens) / 1150));
+          const rawNy = Math.max(-1, Math.min(1, ((-dy / dtSec) * sens) / 1150));
+          smoothNx = smoothNx * 0.52 + rawNx * 0.48;
+          smoothNy = smoothNy * 0.52 + rawNy * 0.48;
+
+          const ax = Math.max(-32768, Math.min(32767, Math.round(smoothNx * 32767)));
+          const ay = Math.max(-32768, Math.min(32767, Math.round(smoothNy * 32767)));
+          if (axis === 'left') { xbState.lx = ax; xbState.ly = ay; }
+          else { xbState.rx = ax; xbState.ry = ay; }
+          scheduleGamepadAxisSend();
+
+          clearIdleTimer();
+          idleTimer = setTimeout(() => {
+            if (activePtr !== null) zeroTouchAxis();
+          }, 48);
+        });
+
+        const endArea = (e) => {
+          if (activePtr === e.pointerId) resetArea();
+        };
+        area.addEventListener('pointerup', endArea);
+        area.addEventListener('pointercancel', endArea);
+        area.addEventListener('lostpointercapture', endArea);
+      }
+
+      setupTouchStickArea('xbTouchAreaRs', 'right', 'touch_rs');
+      setupTouchStickArea('xbTouchAreaLs', 'left', 'touch_ls');
 
       const dpad = document.getElementById('xbDpadPad');
       if (dpad) {
@@ -25013,7 +25669,7 @@
       const touchpadHtml = (tall, compact) => `
         <div id="remoteTouchpadSurface" class="rc-touchpad-surface${tall ? ' is-tall' : ''}${compact ? ' is-compact' : ''}">
           <span class="t-body-strong" id="remotePadHintTitle">${rcGyroCursorEnabled ? 'Air-Mouse Active · Tap to Click' : 'Touchpad Area'}</span>
-          <span class="t-meta" style="text-align:center;padding:0 12px;">1 finger: move, tap, double-tap drag · 2 fingers: scroll &amp; right-click</span>
+          <span class="t-meta" style="text-align:center;padding:0 12px;">1 finger: move, tap, double-tap drag · 2 fingers: scroll, pinch zoom &amp; right-click</span>
         </div>`;
 
       const clicksHtml = (withMiddle) => `
@@ -25166,21 +25822,25 @@
             <span class="xb-gyro-mini-track"><span class="xb-gyro-mini-dot" id="xbFsGyroDot"></span></span>
           </button>
           <div class="xb-top-strip">
-            <div class="xb-center-pill">
-              <span class="dtp-online-dot" id="xbStatusDot" style="background:${isOnline ? 'var(--ok-ink)' : 'var(--danger)'};"></span>
-              <span class="xb-status-text" id="xbStatusText">${isOnline ? (remoteGamepadBackendLabel || 'Connected') : 'Offline'}</span>
-              <span class="xb-orient-badge" id="xbOrientBadge">Portrait</span>
+            <div class="xb-top-row-main">
+              <div class="xb-center-pill">
+                <span class="dtp-online-dot" id="xbStatusDot" style="background:${isOnline ? 'var(--ok-ink)' : 'var(--danger)'};"></span>
+                <span class="xb-status-text" id="xbStatusText">${isOnline ? (remoteGamepadBackendLabel || 'Connected') : 'Offline'}</span>
+                <span class="xb-orient-badge" id="xbOrientBadge">Portrait</span>
+              </div>
+              <div class="xb-top-row-actions">
+                <button type="button" class="xb-edit-btn${xbEditMode ? ' is-active' : ''}" id="xbEditLayoutBtn" aria-label="Edit Xbox button layout" title="Customize Layout" onclick="toggleXboxEditMode()">
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>
+                </button>
+                <button type="button" class="xb-fs-btn" aria-label="Toggle controller fullscreen" title="Fullscreen Landscape" onclick="setGamepadFullscreen(!remoteGamepadFullscreen)">
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"/></svg>
+                </button>
+              </div>
             </div>
-            <div style="display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap;">
+            <div class="xb-top-row-tools">
               <select class="xb-preset-select" id="xbTopPresetSelect" aria-label="Xbox Controller Preset" onchange="selectXboxPreset(this.value)"></select>
               <button type="button" class="xb-editor-btn xb-gyro-btn" id="xbGyroToggleBtn" aria-pressed="false" title="Toggle Gyro Wheel Steer" onclick="toggleXboxGyroEnabled()">Gyro</button>
               <button type="button" class="xb-editor-btn" id="xbGyroCalBtn" title="Gyro Calibration" onclick="toggleXboxGyroPopover()">Cal</button>
-              <button type="button" class="xb-edit-btn${xbEditMode ? ' is-active' : ''}" id="xbEditLayoutBtn" aria-label="Edit Xbox button layout" title="Customize Layout" onclick="toggleXboxEditMode()">
-                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>
-              </button>
-              <button type="button" class="xb-fs-btn" aria-label="Toggle controller fullscreen" title="Fullscreen Landscape" onclick="setGamepadFullscreen(!remoteGamepadFullscreen)">
-                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"/></svg>
-              </button>
             </div>
           </div>
 
@@ -25210,22 +25870,44 @@
                 <svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="9" cy="6" r="1.6"/><circle cx="15" cy="6" r="1.6"/><circle cx="9" cy="12" r="1.6"/><circle cx="15" cy="12" r="1.6"/><circle cx="9" cy="18" r="1.6"/><circle cx="15" cy="18" r="1.6"/></svg>
               </span>
               <span class="xb-editor-sel" id="xbEditorSelLabel">Button A</span>
-              <div class="xb-editor-slider-wrap">
+              <div class="xb-editor-slider-wrap" id="xbEditorScaleWrap">
                 <input type="range" id="xbEditorSizeRange" min="60" max="160" step="5" value="100" oninput="updateSelectedXboxButtonScale(this.value)">
                 <span class="t-meta" id="xbEditorSizeVal" style="font-size:11px;min-width:34px;text-align:right;">100%</span>
               </div>
+              <button type="button" class="xb-editor-btn" onclick="toggleXboxAddMenu()">+ Add</button>
+              <button type="button" class="xb-editor-btn is-danger" id="xbEditorHideBtn" onclick="hideSelectedXboxControl()">Remove</button>
               <button type="button" class="xb-editor-btn is-primary" onclick="toggleXboxEditMode(false)">Done</button>
             </div>
-            <div class="xb-editor-row">
-              <select class="xb-preset-select" id="xbEditorPresetSelect" aria-label="Controller Preset" onchange="selectXboxPreset(this.value)"></select>
+            <div class="xb-editor-touch-grid" id="xbEditorTouchGrid">
+              <label class="xb-editor-touch-field">
+                <span class="xb-editor-touch-field-head"><span>Width</span><span id="xbTouchWVal">34%</span></span>
+                <input type="range" id="xbTouchWRange" min="14" max="78" step="1" value="34" oninput="updateSelectedXboxTouchParam('w', this.value)">
+              </label>
+              <label class="xb-editor-touch-field">
+                <span class="xb-editor-touch-field-head"><span>Height</span><span id="xbTouchHVal">42%</span></span>
+                <input type="range" id="xbTouchHRange" min="14" max="82" step="1" value="42" oninput="updateSelectedXboxTouchParam('h', this.value)">
+              </label>
+              <label class="xb-editor-touch-field">
+                <span class="xb-editor-touch-field-head"><span>Sens</span><span id="xbTouchSensVal">1.35x</span></span>
+                <input type="range" id="xbTouchSensRange" min="0.5" max="3.0" step="0.05" value="1.35" oninput="updateSelectedXboxTouchParam('sens', this.value)">
+              </label>
+            </div>
+            <div class="xb-editor-row is-wrap">
+              <select class="xb-preset-select" id="xbEditorPresetSelect" style="flex:1 1 88px;max-width:none;" aria-label="Controller Preset" onchange="selectXboxPreset(this.value)"></select>
               <button type="button" class="xb-editor-btn" onclick="openXboxPresetNamePrompt('new')">+ Preset</button>
               <button type="button" class="xb-editor-btn" id="xbPresetRenameBtn" style="display:none;" onclick="openXboxPresetNamePrompt('rename')">Rename</button>
               <button type="button" class="xb-editor-btn is-danger" id="xbPresetDeleteBtn" style="display:none;" onclick="deleteActiveXboxPreset()">Del</button>
-              <button type="button" class="xb-editor-btn" onclick="toggleXboxGyroPopover()">Gyro</button>
-              <button type="button" class="xb-editor-btn js-xb-fs-toggle" onclick="setGamepadFullscreen(!remoteGamepadFullscreen)">${remoteGamepadFullscreen ? 'Exit FS' : 'Landscape'}</button>
-              <button type="button" class="xb-editor-btn" onclick="resetSelectedXboxButton()">Reset Btn</button>
-              <button type="button" class="xb-editor-btn" onclick="resetAllXboxLayout()">Reset All</button>
+              <button type="button" class="xb-editor-btn" onclick="toggleXboxToolsMenu()">Tools</button>
             </div>
+            <div class="xb-editor-dropdown" id="xbEditorToolsMenu">
+              <div class="xb-editor-row is-wrap">
+                <button type="button" class="xb-editor-btn" onclick="toggleXboxToolsMenu(false);toggleXboxGyroPopover()">Gyro</button>
+                <button type="button" class="xb-editor-btn js-xb-fs-toggle" onclick="toggleXboxToolsMenu(false);setGamepadFullscreen(!remoteGamepadFullscreen)">${remoteGamepadFullscreen ? 'Exit FS' : 'Landscape'}</button>
+                <button type="button" class="xb-editor-btn" onclick="resetSelectedXboxButton()">Reset Btn</button>
+                <button type="button" class="xb-editor-btn is-danger" onclick="resetAllXboxLayout()">Reset All</button>
+              </div>
+            </div>
+            <div class="xb-editor-dropdown" id="xbAddCtrlMenu"></div>
             <div class="xb-preset-inline-form" id="xbPresetInlineForm">
               <input type="text" id="xbPresetNameInput" maxlength="28" placeholder="Preset name" onkeydown="if(event.key==='Enter'){event.preventDefault();commitXboxPresetNamePrompt();}else if(event.key==='Escape'){cancelXboxPresetNamePrompt();}">
               <button type="button" class="xb-editor-btn is-primary" onclick="commitXboxPresetNamePrompt()">Save</button>
@@ -25303,6 +25985,26 @@
             </div>
             <div class="xb-ctrl-item" data-xb-ctrl="r3">
               <button type="button" class="xb-thumb-click" data-xb-bit="${XB_BTN.R3}">R3</button>
+            </div>
+            <div class="xb-ctrl-item xb-touch-box-item" data-xb-ctrl="touch_rs">
+              <div class="xb-touch-area" id="xbTouchAreaRs" data-xb-touch-stick="right">
+                <span class="xb-touch-pip"></span>
+                <span class="xb-touch-area-lbl">RS Touch Aim</span>
+                <span class="xb-touch-area-sub" id="xbTouchSubRs">Swipe to look · 1.35x</span>
+              </div>
+              <div class="xb-resize-handle" data-xb-resize="touch_rs" title="Drag corner to resize">
+                <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M11 3v8H3"/></svg>
+              </div>
+            </div>
+            <div class="xb-ctrl-item xb-touch-box-item" data-xb-ctrl="touch_ls">
+              <div class="xb-touch-area" id="xbTouchAreaLs" data-xb-touch-stick="left">
+                <span class="xb-touch-pip"></span>
+                <span class="xb-touch-area-lbl">LS Touch Move</span>
+                <span class="xb-touch-area-sub" id="xbTouchSubLs">Swipe to steer · 1.35x</span>
+              </div>
+              <div class="xb-resize-handle" data-xb-resize="touch_ls" title="Drag corner to resize">
+                <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M11 3v8H3"/></svg>
+              </div>
             </div>
           </div>
         </div>`;
@@ -25484,7 +26186,7 @@
       } catch (_) {}
     };
 
-    const FALLBACK_ANDROID_APP_VERSION = '0.2.20';
+    const FALLBACK_ANDROID_APP_VERSION = '0.2.21';
     let latestAndroidApkUrl = 'https://github.com/Gibranibang/My-Server-Android/releases/latest';
 
     function getInstalledAndroidAppVersion() {

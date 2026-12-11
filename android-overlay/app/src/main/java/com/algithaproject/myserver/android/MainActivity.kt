@@ -231,6 +231,9 @@ class MainActivity : TauriActivity() {
     private var udpPendingRelease: Boolean = false
     private var udpPendingMoveDx: Int = 0
     private var udpPendingMoveDy: Int = 0
+    private var udpPendingScrollDx: Int = 0
+    private var udpPendingScrollDy: Int = 0
+    private var udpPendingZoomDelta: Int = 0
     private val udpPendingPacketQueue = ArrayDeque<Pair<Byte, ByteArray>>(32)
     private val udpPendingLaserQueue = ArrayDeque<Int>(16)
     private var udpPendingLaserDx: Int = 0
@@ -1079,6 +1082,9 @@ class MainActivity : TauriActivity() {
             udpPendingRelease = false
             udpPendingMoveDx = 0
             udpPendingMoveDy = 0
+            udpPendingScrollDx = 0
+            udpPendingScrollDy = 0
+            udpPendingZoomDelta = 0
             udpPendingPacketQueue.clear()
             udpPendingLaserQueue.clear()
             udpPendingLaserDx = 0
@@ -1161,6 +1167,9 @@ class MainActivity : TauriActivity() {
                 var echoBody: ByteArray? = null
                 var moveDx = 0
                 var moveDy = 0
+                var scrollDx = 0
+                var scrollDy = 0
+                var zoomDelta = 0
                 var orderedPackets: MutableList<Pair<Byte, ByteArray>>? = null
                 var laserCtrlMode: Int? = null
                 var laserDx = 0
@@ -1182,6 +1191,12 @@ class MainActivity : TauriActivity() {
                     moveDy = udpPendingMoveDy
                     udpPendingMoveDx = 0
                     udpPendingMoveDy = 0
+                    scrollDx = udpPendingScrollDx
+                    scrollDy = udpPendingScrollDy
+                    udpPendingScrollDx = 0
+                    udpPendingScrollDy = 0
+                    zoomDelta = udpPendingZoomDelta
+                    udpPendingZoomDelta = 0
                     laserCtrlMode = udpPendingLaserQueue.pollFirst()
                     laserDx = udpPendingLaserDx
                     laserDy = udpPendingLaserDy
@@ -1193,6 +1208,8 @@ class MainActivity : TauriActivity() {
                         && !doRelease
                         && orderedPackets == null
                         && moveDx == 0 && moveDy == 0
+                        && scrollDx == 0 && scrollDy == 0
+                        && zoomDelta == 0
                         && laserCtrlMode == null
                         && laserDx == 0 && laserDy == 0
                     ) {
@@ -1218,6 +1235,12 @@ class MainActivity : TauriActivity() {
                         moveDy = udpPendingMoveDy
                         udpPendingMoveDx = 0
                         udpPendingMoveDy = 0
+                        scrollDx = udpPendingScrollDx
+                        scrollDy = udpPendingScrollDy
+                        udpPendingScrollDx = 0
+                        udpPendingScrollDy = 0
+                        zoomDelta = udpPendingZoomDelta
+                        udpPendingZoomDelta = 0
                         laserCtrlMode = udpPendingLaserQueue.pollFirst()
                         laserDx = udpPendingLaserDx
                         laserDy = udpPendingLaserDy
@@ -1229,6 +1252,8 @@ class MainActivity : TauriActivity() {
                             && !doRelease
                             && orderedPackets == null
                             && moveDx == 0 && moveDy == 0
+                            && scrollDx == 0 && scrollDy == 0
+                            && zoomDelta == 0
                             && laserCtrlMode == null
                             && laserDx == 0 && laserDy == 0
                         ) {
@@ -1296,6 +1321,23 @@ class MainActivity : TauriActivity() {
                     try { sock.send(DatagramPacket(pktBytes, pktBytes.size, curTarget, port)) } catch (_: Exception) {}
                     udpLastTxNs = System.nanoTime()
                 }
+                if ((scrollDx != 0 || scrollDy != 0) && curTarget != null) {
+                    val bbScroll = ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN)
+                    bbScroll.putShort(scrollDx.coerceIn(-240, 240).toShort())
+                    bbScroll.putShort(scrollDy.coerceIn(-240, 240).toShort())
+                    val seq = udpSeq.incrementAndGet()
+                    val pktBytes = buildSignedUdpPacket(8.toByte(), seq, bbScroll.array(), keyBytes, sendMac)
+                    try { sock.send(DatagramPacket(pktBytes, pktBytes.size, curTarget, port)) } catch (_: Exception) {}
+                    udpLastTxNs = System.nanoTime()
+                }
+                if (zoomDelta != 0 && curTarget != null) {
+                    val bbZoom = ByteBuffer.allocate(2).order(ByteOrder.LITTLE_ENDIAN)
+                    bbZoom.putShort(zoomDelta.coerceIn(-240, 240).toShort())
+                    val seq = udpSeq.incrementAndGet()
+                    val pktBytes = buildSignedUdpPacket(7.toByte(), seq, bbZoom.array(), keyBytes, sendMac)
+                    try { sock.send(DatagramPacket(pktBytes, pktBytes.size, curTarget, port)) } catch (_: Exception) {}
+                    udpLastTxNs = System.nanoTime()
+                }
                 if (laserCtrlMode != null && curTarget != null) {
                     val bbLaser = ByteBuffer.allocate(5).order(ByteOrder.LITTLE_ENDIAN)
                     bbLaser.put(laserCtrlMode!!.coerceIn(0, 4).toByte())
@@ -1349,6 +1391,9 @@ class MainActivity : TauriActivity() {
             udpPendingRelease = false
             udpPendingMoveDx = 0
             udpPendingMoveDy = 0
+            udpPendingScrollDx = 0
+            udpPendingScrollDy = 0
+            udpPendingZoomDelta = 0
             udpPendingPacketQueue.clear()
             udpPendingLaserQueue.clear()
             udpPendingLaserDx = 0
@@ -1422,6 +1467,27 @@ class MainActivity : TauriActivity() {
         synchronized(udpWakeLock) {
             udpPendingMoveDx = (udpPendingMoveDx + dx).coerceIn(-200, 200)
             udpPendingMoveDy = (udpPendingMoveDy + dy).coerceIn(-200, 200)
+            udpWakeLock.notify()
+        }
+        return true
+    }
+
+    private fun enqueueDirectScrollUdp(dx: Int, dy: Int): Boolean {
+        if (!udpActive.get() || !udpConfirmed.get() || udpTargetAddr.get() == null) return false
+        if (dx == 0 && dy == 0) return true
+        synchronized(udpWakeLock) {
+            udpPendingScrollDx = (udpPendingScrollDx + dx).coerceIn(-240, 240)
+            udpPendingScrollDy = (udpPendingScrollDy + dy).coerceIn(-240, 240)
+            udpWakeLock.notify()
+        }
+        return true
+    }
+
+    private fun enqueueDirectZoomUdp(delta: Int): Boolean {
+        if (!udpActive.get() || !udpConfirmed.get() || udpTargetAddr.get() == null) return false
+        if (delta == 0) return true
+        synchronized(udpWakeLock) {
+            udpPendingZoomDelta = (udpPendingZoomDelta + delta).coerceIn(-240, 240)
             udpWakeLock.notify()
         }
         return true
@@ -2309,6 +2375,16 @@ class MainActivity : TauriActivity() {
         @JavascriptInterface
         fun sendDirectMouseMoveUdp(dx: Int, dy: Int): Boolean {
             return activity.enqueueDirectMouseMoveUdp(dx, dy)
+        }
+
+        @JavascriptInterface
+        fun sendDirectScrollUdp(dx: Int, dy: Int): Boolean {
+            return activity.enqueueDirectScrollUdp(dx, dy)
+        }
+
+        @JavascriptInterface
+        fun sendDirectZoomUdp(delta: Int): Boolean {
+            return activity.enqueueDirectZoomUdp(delta)
         }
 
         @JavascriptInterface
