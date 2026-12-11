@@ -46,6 +46,7 @@ class ClipboardSyncService : Service() {
 
     companion object {
         const val ACTION_START = "com.algithaproject.myserver.android.CLIP_SYNC_START"
+        const val ACTION_RECONNECT = "com.algithaproject.myserver.android.CLIP_SYNC_RECONNECT"
         const val ACTION_STOP = "com.algithaproject.myserver.android.CLIP_SYNC_STOP"
         const val ACTION_PAUSE_ACCESS = "com.algithaproject.myserver.android.CLIP_PAUSE_ACCESS"
         const val ACTION_RESUME_SYNC = "com.algithaproject.myserver.android.CLIP_RESUME_SYNC"
@@ -217,6 +218,19 @@ class ClipboardSyncService : Service() {
         }
 
         if (action == ACTION_REFRESH_NOTIFICATION) {
+            refreshForegroundNotification()
+            return START_NOT_STICKY
+        }
+
+        if (action == ACTION_RECONNECT) {
+            serviceStartSec = System.currentTimeMillis() / 1000L
+            lastClipId = ClipboardSyncClient.getLastClipId(this)
+            sseConnected.set(false)
+            isSseConnected = false
+            try { currentSseConn?.disconnect() } catch (_: Exception) {}
+            currentSseConn = null
+            sseThread?.interrupt()
+            pollThread?.interrupt()
             refreshForegroundNotification()
             return START_NOT_STICKY
         }
@@ -421,6 +435,11 @@ class ClipboardSyncService : Service() {
                         backoffMs = 4000L
                         var eventType = ""
                         while (running.get()) {
+                            if (ClipboardSyncClient.getAuthToken(this) != token ||
+                                ClipboardSyncClient.getBackendUrl(this) != baseUrl
+                            ) {
+                                break
+                            }
                             if (!ClipboardSyncClient.isReceiveTextEnabled(this) &&
                                 !ClipboardSyncClient.isReceiveImageEnabled(this)
                             ) {
@@ -435,9 +454,16 @@ class ClipboardSyncService : Service() {
                                 try {
                                     val obj = JSONObject(rawJson)
                                     val dataObj = obj.optJSONObject("data")
-                                    val item = dataObj?.optJSONObject("item") ?: obj.optJSONObject("item")
-                                    if (item != null) {
-                                        handleIncomingItem(baseUrl, token, item)
+                                    val evUser = (dataObj?.optString("user", "") ?: obj.optString("user", ""))
+                                        .trim().lowercase()
+                                    val activeUser = ClipboardSyncClient.getActiveUsername(this)
+                                    if (evUser.isNotEmpty() && activeUser.isNotEmpty() && evUser != activeUser) {
+                                        ClipboardSyncClient.logDebug("SSE", "drop_cross_account evUser=$evUser active=$activeUser")
+                                    } else {
+                                        val item = dataObj?.optJSONObject("item") ?: obj.optJSONObject("item")
+                                        if (item != null) {
+                                            handleIncomingItem(baseUrl, token, item)
+                                        }
                                     }
                                 } catch (_: Exception) {
                                 }

@@ -9873,6 +9873,11 @@
       if (failedUid) removeAccountFromVault(failedUid);
       localStorage.removeItem(TOKEN_STORAGE_KEY);
       syncServiceWorkerActiveUser('');
+      try {
+        if (window.MyServerNativeAndroid && typeof window.MyServerNativeAndroid.clearClipboardSyncSession === 'function') {
+          window.MyServerNativeAndroid.clearClipboardSyncSession();
+        }
+      } catch (_) {}
       if (window.location.hash && window.location.hash.startsWith('#view=')) {
         try { window.history.replaceState(null, '', window.location.pathname + window.location.search); } catch (e) {}
       }
@@ -9957,12 +9962,18 @@
 
     function applyAuthSession(data) {
       authToken = (data && data.access_token) || authToken;
+      currentUserId = Number((data && data.user_id) || currentUserId || 0);
+      currentUser = (data && data.username) || '';
       if (authToken) {
         localStorage.setItem(TOKEN_STORAGE_KEY, authToken);
         if (typeof syncBackgroundClipboardConfig === 'function') syncBackgroundClipboardConfig();
+      } else {
+        try {
+          if (window.MyServerNativeAndroid && typeof window.MyServerNativeAndroid.clearClipboardSyncSession === 'function') {
+            window.MyServerNativeAndroid.clearClipboardSyncSession();
+          }
+        } catch (_) {}
       }
-      currentUserId = Number((data && data.user_id) || currentUserId || 0);
-      currentUser = (data && data.username) || '';
       const rawRole = String((data && data.role) || 'user').toLowerCase();
       currentUserRole = (rawRole === 'admin' || rawRole === 'root') ? rawRole : 'user';
       currentUserIsAdmin = Boolean((data && data.is_admin) || currentUserRole === 'admin' || currentUserRole === 'root');
@@ -24624,8 +24635,15 @@
         if (window.MyServerNativeAndroid && typeof window.MyServerNativeAndroid.setSecondaryBackendUrl === 'function') {
           window.MyServerNativeAndroid.setSecondaryBackendUrl(altUrl);
         }
-        if (realUrl && tok && window.MyServerNativeAndroid) {
-          if (typeof window.MyServerNativeAndroid.configureClipboardSyncV2 === 'function') {
+        if (!tok && window.MyServerNativeAndroid && typeof window.MyServerNativeAndroid.clearClipboardSyncSession === 'function') {
+          window.MyServerNativeAndroid.clearClipboardSyncSession();
+        } else if (realUrl && tok && window.MyServerNativeAndroid) {
+          const activeUsername = (typeof currentUser === 'string' && currentUser) ? currentUser.trim() : '';
+          if (typeof window.MyServerNativeAndroid.configureClipboardSyncV3 === 'function') {
+            window.MyServerNativeAndroid.configureClipboardSyncV3(
+              realUrl, tok, activeUsername, prefs.send_text, prefs.receive_text, prefs.send_image, prefs.receive_image
+            );
+          } else if (typeof window.MyServerNativeAndroid.configureClipboardSyncV2 === 'function') {
             window.MyServerNativeAndroid.configureClipboardSyncV2(
               realUrl, tok, prefs.send_text, prefs.receive_text, prefs.send_image, prefs.receive_image
             );
@@ -24662,7 +24680,7 @@
       } catch (_) {}
     };
 
-    const FALLBACK_ANDROID_APP_VERSION = '0.2.13';
+    const FALLBACK_ANDROID_APP_VERSION = '0.2.15';
     let latestAndroidApkUrl = 'https://github.com/Gibranibang/My-Server-Android/releases/latest';
 
     function getInstalledAndroidAppVersion() {

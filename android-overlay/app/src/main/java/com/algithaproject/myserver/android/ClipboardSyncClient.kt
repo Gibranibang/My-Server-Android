@@ -35,6 +35,7 @@ object ClipboardSyncClient {
     private const val KEY_BACKEND_URL = "backend_url"
     private const val KEY_SECONDARY_BACKEND_URL = "secondary_backend_url"
     private const val KEY_AUTH_TOKEN = "auth_token"
+    private const val KEY_ACTIVE_USERNAME = "active_username"
     private const val KEY_DEVICE_ID = "device_id"
     private const val KEY_SEND_TEXT = "send_text"
     private const val KEY_RECEIVE_TEXT = "receive_text"
@@ -157,30 +158,63 @@ object ClipboardSyncClient {
         sendText: Boolean,
         receiveText: Boolean,
         sendImage: Boolean,
-        receiveImage: Boolean
+        receiveImage: Boolean,
+        username: String = ""
     ): Boolean {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val cleanUrl = backendUrl.trim().trimEnd('/')
         val cleanTok = authToken.trim()
+        val cleanUser = username.trim().lowercase()
+        val prevUrl = prefs.getString(KEY_BACKEND_URL, "") ?: ""
+        val prevTok = prefs.getString(KEY_AUTH_TOKEN, "") ?: ""
+        val prevUser = prefs.getString(KEY_ACTIVE_USERNAME, "") ?: ""
+        val identityChanged = prevUrl != cleanUrl || prevTok != cleanTok || (cleanUser.isNotEmpty() && prevUser != cleanUser)
         val changed =
-            prefs.getString(KEY_BACKEND_URL, "") != cleanUrl ||
-                prefs.getString(KEY_AUTH_TOKEN, "") != cleanTok ||
+            identityChanged ||
                 prefs.getBoolean(KEY_SEND_TEXT, true) != sendText ||
                 prefs.getBoolean(KEY_RECEIVE_TEXT, true) != receiveText ||
                 prefs.getBoolean(KEY_SEND_IMAGE, true) != sendImage ||
                 prefs.getBoolean(KEY_RECEIVE_IMAGE, true) != receiveImage
 
         if (changed) {
-            prefs.edit()
+            val ed = prefs.edit()
                 .putString(KEY_BACKEND_URL, cleanUrl)
                 .putString(KEY_AUTH_TOKEN, cleanTok)
                 .putBoolean(KEY_SEND_TEXT, sendText)
                 .putBoolean(KEY_RECEIVE_TEXT, receiveText)
                 .putBoolean(KEY_SEND_IMAGE, sendImage)
                 .putBoolean(KEY_RECEIVE_IMAGE, receiveImage)
-                .apply()
+            if (cleanUser.isNotEmpty()) {
+                ed.putString(KEY_ACTIVE_USERNAME, cleanUser)
+            } else if (cleanTok.isEmpty()) {
+                ed.remove(KEY_ACTIVE_USERNAME)
+            }
+            if (identityChanged) {
+                ed.putString(KEY_LAST_CLIP_ID, "")
+                ed.putString(KEY_LAST_SENT_TEXT, "")
+                ed.putString(KEY_LAST_SENT_TEXT_HASH, "")
+                ed.putString(KEY_LAST_RECEIVED_TEXT, "")
+            }
+            ed.apply()
         }
         return changed
+    }
+
+    fun getActiveUsername(context: Context): String =
+        (context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getString(KEY_ACTIVE_USERNAME, "") ?: "").trim().lowercase()
+
+    fun clearAuthSession(context: Context) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
+            .remove(KEY_AUTH_TOKEN)
+            .remove(KEY_ACTIVE_USERNAME)
+            .remove(KEY_LAST_CLIP_ID)
+            .remove(KEY_LAST_SENT_TEXT)
+            .remove(KEY_LAST_SENT_TEXT_HASH)
+            .remove(KEY_LAST_RECEIVED_TEXT)
+            .remove(KEY_LAST_SENT_IMAGE_HASH)
+            .remove(KEY_LAST_RECEIVED_IMAGE_HASH)
+            .apply()
     }
 
     fun getBackendUrl(context: Context): String =

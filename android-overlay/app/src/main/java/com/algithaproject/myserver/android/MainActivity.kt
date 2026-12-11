@@ -1665,9 +1665,10 @@ class MainActivity : TauriActivity() {
             autoScreenshot: Boolean,
             autoText: Boolean
         ) {
-            configureClipboardSyncV2(
+            configureClipboardSyncV3(
                 backendUrl,
                 authToken,
+                username = "",
                 sendText = autoText,
                 receiveText = autoText,
                 sendImage = autoScreenshot,
@@ -1684,6 +1685,31 @@ class MainActivity : TauriActivity() {
             sendImage: Boolean,
             receiveImage: Boolean
         ) {
+            configureClipboardSyncV3(
+                backendUrl,
+                authToken,
+                username = "",
+                sendText = sendText,
+                receiveText = receiveText,
+                sendImage = sendImage,
+                receiveImage = receiveImage
+            )
+        }
+
+        @JavascriptInterface
+        fun configureClipboardSyncV3(
+            backendUrl: String,
+            authToken: String,
+            username: String,
+            sendText: Boolean,
+            receiveText: Boolean,
+            sendImage: Boolean,
+            receiveImage: Boolean
+        ) {
+            if (authToken.trim().isEmpty()) {
+                clearClipboardSyncSession()
+                return
+            }
             val changed = ClipboardSyncClient.saveGranularConfig(
                 activity,
                 backendUrl,
@@ -1691,22 +1717,46 @@ class MainActivity : TauriActivity() {
                 sendText,
                 receiveText,
                 sendImage,
-                receiveImage
+                receiveImage,
+                username = username
             )
             val shouldRun = sendText || receiveText || sendImage || receiveImage
-            if (shouldRun && (!ClipboardSyncService.isRunning || changed)) {
+            if (shouldRun) {
+                val targetAction = if (!ClipboardSyncService.isRunning) {
+                    ClipboardSyncService.ACTION_START
+                } else if (changed) {
+                    ClipboardSyncService.ACTION_RECONNECT
+                } else {
+                    ""
+                }
+                if (targetAction.isNotEmpty()) {
+                    val svcIntent = Intent(activity, ClipboardSyncService::class.java).apply {
+                        action = targetAction
+                    }
+                    try {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && targetAction == ClipboardSyncService.ACTION_START) {
+                            activity.startForegroundService(svcIntent)
+                        } else {
+                            activity.startService(svcIntent)
+                        }
+                    } catch (_: Exception) {
+                    }
+                }
+            } else if (ClipboardSyncService.isRunning) {
                 val svcIntent = Intent(activity, ClipboardSyncService::class.java).apply {
-                    action = ClipboardSyncService.ACTION_START
+                    action = ClipboardSyncService.ACTION_STOP
                 }
                 try {
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                        activity.startForegroundService(svcIntent)
-                    } else {
-                        activity.startService(svcIntent)
-                    }
+                    activity.startService(svcIntent)
                 } catch (_: Exception) {
                 }
-            } else if (!shouldRun && ClipboardSyncService.isRunning) {
+            }
+        }
+
+        @JavascriptInterface
+        fun clearClipboardSyncSession() {
+            ClipboardSyncClient.clearAuthSession(activity)
+            if (ClipboardSyncService.isRunning) {
                 val svcIntent = Intent(activity, ClipboardSyncService::class.java).apply {
                     action = ClipboardSyncService.ACTION_STOP
                 }
