@@ -310,6 +310,9 @@ class MainActivity : TauriActivity() {
     override fun onResume() {
         super.onResume()
         activeWebView?.let { ensureFullscreenChromeClient(it) }
+        if (remoteKeepAwakeActive || udpActive.get()) {
+            acquireRemotePowerLocks()
+        }
         if (!ClipboardSyncService.isRunning &&
             ClipboardSyncClient.isAnySyncEnabled(this) &&
             ClipboardSyncClient.getBackendUrl(this).isNotEmpty() &&
@@ -501,13 +504,6 @@ class MainActivity : TauriActivity() {
         stopAirMouseSensor()
         releaseRemotePowerLocks()
         super.onPause()
-    }
-
-    override fun onResume() {
-        super.onResume()
-        if (remoteKeepAwakeActive || udpActive.get()) {
-            acquireRemotePowerLocks()
-        }
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
