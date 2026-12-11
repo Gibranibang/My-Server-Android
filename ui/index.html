@@ -23325,6 +23325,33 @@
 
     let rcTouchpadDragging = false;
     let rcTouchpadLastTapTs = 0;
+    let rcPendingTapTimer = null;
+    let rcTapDragCandidate = false;
+    let rcTapDragArmTimer = null;
+
+    function clearTapDragCandidate() {
+      if (rcTapDragArmTimer) {
+        clearTimeout(rcTapDragArmTimer);
+        rcTapDragArmTimer = null;
+      }
+      rcTapDragCandidate = false;
+    }
+
+    function cancelPendingTouchpadTap() {
+      if (rcPendingTapTimer) {
+        clearTimeout(rcPendingTapTimer);
+        rcPendingTapTimer = null;
+      }
+      rcTouchpadLastTapTs = 0;
+    }
+
+    function flushPendingTouchpadTap() {
+      if (!rcPendingTapTimer) return;
+      clearTimeout(rcPendingTapTimer);
+      rcPendingTapTimer = null;
+      rcTouchpadLastTapTs = 0;
+      sendRemoteClickEvent('left', 'click');
+    }
 
     function setTouchpadDragVisual(dragging) {
       const surf = document.getElementById('remoteTouchpadSurface');
@@ -23337,7 +23364,18 @@
       }
     }
 
+    function promoteTapCandidateToDrag() {
+      if (!rcTapDragCandidate || rcTouchpadDragging) return;
+      clearTapDragCandidate();
+      rcTouchpadDragging = true;
+      flushRemoteBatch();
+      sendRemoteClickEvent('left', 'down');
+      remoteHaptic(10);
+      setTouchpadDragVisual(true);
+    }
+
     function releaseTouchpadDragIfHeld() {
+      clearTapDragCandidate();
       if (!rcTouchpadDragging) return;
       rcTouchpadDragging = false;
       flushRemoteBatch();
@@ -23565,7 +23603,7 @@
 
     function disconnectRemoteControlSession() {
       releaseTouchpadDragIfHeld();
-      rcTouchpadLastTapTs = 0;
+      flushPendingTouchpadTap();
       stopPresentationLaser();
       stopGyroCursor();
       stopRemoteCtrlPing();
@@ -23724,13 +23762,19 @@
           startTime = now;
           movedDist = 0;
           maxFingers = 1;
-          if (!rcTouchpadDragging && (now - rcTouchpadLastTapTs) <= 320) {
-            rcTouchpadLastTapTs = 0;
-            rcTouchpadDragging = true;
-            flushRemoteBatch();
-            sendRemoteClickEvent('left', 'down');
-            remoteHaptic(10);
-            setTouchpadDragVisual(true);
+          if (!rcTouchpadDragging && (rcPendingTapTimer || (rcTouchpadLastTapTs && (now - rcTouchpadLastTapTs) <= 230))) {
+            // Second touch arrived within double-tap window: hold off click #1 so Windows never sees WM_NCLBUTTONDBLCLK on titlebars
+            cancelPendingTouchpadTap();
+            clearTapDragCandidate();
+            rcTapDragCandidate = true;
+            rcTapDragArmTimer = setTimeout(() => {
+              if (rcTapDragCandidate) promoteTapCandidateToDrag();
+            }, 85);
+          }
+        } else {
+          // Multi-finger touch commits any deferred single tap first, unless already dragging
+          if (!rcTouchpadDragging && !rcTapDragCandidate) {
+            flushPendingTouchpadTap();
           }
         }
       }, { passive: false });
@@ -23744,15 +23788,19 @@
         lastX = t.clientX;
         lastY = t.clientY;
         movedDist += Math.abs(dxRaw) + Math.abs(dyRaw);
-        if (movedDist >= 12) rcTouchpadLastTapTs = 0;
+        if (rcTapDragCandidate && movedDist >= 4) {
+          promoteTapCandidateToDrag();
+        }
         const sens = Number(document.getElementById('remoteSensitivitySelect')?.value || 1.4);
         if (rcTouchpadDragging) {
           remoteMoveAccX += dxRaw * sens;
           remoteMoveAccY += dyRaw * sens;
           scheduleRemoteBatch();
+        } else if (rcTapDragCandidate) {
+          // Wait for <4px micro-jitter threshold before committing either drag or dblclick
         } else if (e.touches.length >= 2) {
           maxFingers = Math.max(maxFingers, e.touches.length);
-          rcTouchpadLastTapTs = 0;
+          cancelPendingTouchpadTap();
           remoteScrollAccY += dyRaw * 2.2;
           scheduleRemoteBatch();
         } else {
@@ -23764,22 +23812,38 @@
 
       surf.addEventListener('touchend', (e) => {
         if (e.touches && e.touches.length > 0) return;
+        if (rcTapDragCandidate) {
+          // Second tap lifted quickly (<85ms) without swiping -> perform clean native double-click
+          clearTapDragCandidate();
+          sendRemoteClickEvent('left', 'dblclick');
+          maxFingers = 0;
+          return;
+        }
         if (rcTouchpadDragging) {
           releaseTouchpadDragIfHeld();
           maxFingers = 0;
           return;
         }
         if (movedDist < 12 && (Date.now() - startTime) < 260) {
-          const btn = maxFingers >= 2 ? 'right' : 'left';
-          sendRemoteClickEvent(btn, 'click');
-          rcTouchpadLastTapTs = btn === 'left' ? Date.now() : 0;
+          if (maxFingers >= 2) {
+            cancelPendingTouchpadTap();
+            sendRemoteClickEvent('right', 'click');
+          } else {
+            cancelPendingTouchpadTap();
+            rcTouchpadLastTapTs = Date.now();
+            rcPendingTapTimer = setTimeout(() => {
+              rcPendingTapTimer = null;
+              rcTouchpadLastTapTs = 0;
+              sendRemoteClickEvent('left', 'click');
+            }, 230);
+          }
         }
         maxFingers = 0;
       });
 
       surf.addEventListener('touchcancel', () => {
         releaseTouchpadDragIfHeld();
-        rcTouchpadLastTapTs = 0;
+        cancelPendingTouchpadTap();
         maxFingers = 0;
       });
 
@@ -24762,7 +24826,7 @@
       if (!stage) return;
 
       releaseTouchpadDragIfHeld();
-      rcTouchpadLastTapTs = 0;
+      cancelPendingTouchpadTap();
 
       if (remoteLayoutId !== 'xbox') {
         stopXboxGyroLoop(true);
@@ -25115,7 +25179,7 @@
 
     window.addEventListener('blur', () => {
       releaseTouchpadDragIfHeld();
-      rcTouchpadLastTapTs = 0;
+      cancelPendingTouchpadTap();
       if (remoteLayoutId === 'xbox') {
         resetAllGamepadInputs(true);
       }
@@ -25137,7 +25201,7 @@
 
     function closeRemoteTouchpadModal() {
       releaseTouchpadDragIfHeld();
-      rcTouchpadLastTapTs = 0;
+      cancelPendingTouchpadTap();
       xbEditMode = false;
       xbGyroPopoverOpen = false;
       stopXboxGyroLoop(true);
@@ -25247,7 +25311,7 @@
       } catch (_) {}
     };
 
-    const FALLBACK_ANDROID_APP_VERSION = '0.2.18';
+    const FALLBACK_ANDROID_APP_VERSION = '0.2.19';
     let latestAndroidApkUrl = 'https://github.com/Gibranibang/My-Server-Android/releases/latest';
 
     function getInstalledAndroidAppVersion() {
