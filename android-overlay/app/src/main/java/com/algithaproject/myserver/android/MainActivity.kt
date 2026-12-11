@@ -1298,7 +1298,7 @@ class MainActivity : TauriActivity() {
                 }
                 if (laserCtrlMode != null && curTarget != null) {
                     val bbLaser = ByteBuffer.allocate(5).order(ByteOrder.LITTLE_ENDIAN)
-                    bbLaser.put(laserCtrlMode!!.coerceIn(0, 2).toByte())
+                    bbLaser.put(laserCtrlMode!!.coerceIn(0, 4).toByte())
                     bbLaser.putShort(0.toShort())
                     bbLaser.putShort(0.toShort())
                     val seq = udpSeq.incrementAndGet()
@@ -1452,20 +1452,29 @@ class MainActivity : TauriActivity() {
         return true
     }
 
-    private fun enqueueDirectLaserStateUdp(active: Boolean): Boolean {
+    private fun enqueueDirectLaserModeUdp(mode: Int): Boolean {
         if (!udpActive.get() || !udpConfirmed.get() || udpTargetAddr.get() == null) return false
+        val cleanMode = mode.coerceIn(0, 4)
         synchronized(udpWakeLock) {
             while (udpPendingLaserQueue.size >= 12) {
                 udpPendingLaserQueue.pollFirst()
             }
-            if (!active) {
+            if (cleanMode == 0) {
                 udpPendingLaserDx = 0
                 udpPendingLaserDy = 0
             }
-            udpPendingLaserQueue.addLast(if (active) 1 else 0)
+            udpPendingLaserQueue.addLast(cleanMode)
             udpWakeLock.notify()
         }
         return true
+    }
+
+    private fun enqueueDirectLaserStateUdp(active: Boolean): Boolean {
+        return enqueueDirectLaserModeUdp(if (active) 1 else 0)
+    }
+
+    private fun enqueueDirectLaserScopeUdp(allDisplays: Boolean): Boolean {
+        return enqueueDirectLaserModeUdp(if (allDisplays) 4 else 3)
     }
 
     private fun enqueueDirectLaserMoveUdp(dx: Int, dy: Int): Boolean {
@@ -2310,6 +2319,11 @@ class MainActivity : TauriActivity() {
         @JavascriptInterface
         fun sendDirectLaserStateUdp(active: Boolean): Boolean {
             return activity.enqueueDirectLaserStateUdp(active)
+        }
+
+        @JavascriptInterface
+        fun sendDirectLaserScopeUdp(allDisplays: Boolean): Boolean {
+            return activity.enqueueDirectLaserScopeUdp(allDisplays)
         }
 
         @JavascriptInterface

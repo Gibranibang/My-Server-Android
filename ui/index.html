@@ -5444,6 +5444,44 @@
     .rc-click-row.is-three {
       grid-template-columns: 1fr 0.72fr 1fr;
     }
+    .rc-hold-click-btn {
+      touch-action: none;
+      user-select: none;
+      -webkit-user-select: none;
+      transition: background-color 90ms ease, border-color 90ms ease;
+    }
+    .rc-hold-click-btn.is-held {
+      border-color: var(--accent);
+      background: color-mix(in srgb, var(--accent) 16%, var(--bg-card));
+      color: var(--ink);
+    }
+    .rc-laser-row {
+      display: grid;
+      grid-template-columns: 1fr auto;
+      gap: 8px;
+      align-items: stretch;
+    }
+    .rc-laser-scope-btn {
+      min-height: 58px;
+      min-width: 98px;
+      padding: 0 12px;
+      border-radius: 12px;
+      border: 1.5px solid var(--line-strong);
+      background: var(--bg-card);
+      color: var(--ink);
+      font-size: 12px;
+      font-weight: 700;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 2px;
+      cursor: pointer;
+    }
+    .rc-laser-scope-btn.is-multi {
+      border-color: var(--accent);
+      background: color-mix(in srgb, var(--accent) 12%, var(--bg-card));
+    }
     .rc-btn-row {
       display: flex;
       gap: 6px;
@@ -23385,19 +23423,99 @@
 
     function flushRemoteBatch() {
       remoteRafScheduled = false;
+      const now = performance.now ? performance.now() : Date.now();
+      if (!isDirectUdpReady() && now < rcWsNextSendAtMs) {
+        remoteRafScheduled = true;
+        setTimeout(() => requestAnimationFrame(flushRemoteBatch), Math.max(4, Math.ceil(rcWsNextSendAtMs - now)));
+        return;
+      }
       const dx = Math.trunc(remoteMoveAccX);
       const dy = Math.trunc(remoteMoveAccY);
       const sdy = Math.trunc(remoteScrollAccY);
       remoteMoveAccX -= dx;
       remoteMoveAccY -= dy;
       remoteScrollAccY -= sdy;
-      if (dx !== 0 || dy !== 0) sendMouseMoveDelta(dx, dy);
+      if (dx !== 0 || dy !== 0) {
+        sendMouseMoveDelta(dx, dy);
+        if (!isDirectUdpReady()) rcWsNextSendAtMs = now + 28;
+      }
       if (sdy !== 0) sendRemoteEvent({ type: 'scroll', dx: 0, dy: sdy });
     }
 
     let rcGyroCursorEnabled = false;
     let rcLaserHeld = false;
+    let rcLaserAllDisplays = false;
+    try { rcLaserAllDisplays = localStorage.getItem('myserver_laser_all_displays_v1') === '1'; } catch (_) {}
     let rcAirMouseWsRaf = null;
+    let rcWsNextSendAtMs = 0;
+    let rcHeldClickBtns = new Set();
+
+    function releaseAllHeldClickButtons() {
+      if (rcHeldClickBtns.size) {
+        rcHeldClickBtns.forEach((btnName) => sendRemoteClickEvent(btnName, 'up'));
+        rcHeldClickBtns.clear();
+      }
+      document.querySelectorAll('.rc-hold-click-btn.is-held').forEach((el) => el.classList.remove('is-held'));
+    }
+
+    function bindRemoteHoldClickButtons() {
+      document.querySelectorAll('.rc-hold-click-btn[data-rc-click]').forEach((btnEl) => {
+        if (btnEl.dataset.boundHold === '1') return;
+        btnEl.dataset.boundHold = '1';
+        const btnName = String(btnEl.getAttribute('data-rc-click') || 'left');
+        const activePtrs = new Set();
+        btnEl.addEventListener('pointerdown', (e) => {
+          e.preventDefault();
+          activePtrs.add(e.pointerId);
+          try { btnEl.setPointerCapture(e.pointerId); } catch (_) {}
+          if (!rcHeldClickBtns.has(btnName)) {
+            rcHeldClickBtns.add(btnName);
+            btnEl.classList.add('is-held');
+            remoteHaptic(8);
+            sendRemoteClickEvent(btnName, 'down');
+          }
+        });
+        const releasePtr = (e) => {
+          activePtrs.delete(e.pointerId);
+          if (activePtrs.size === 0 && rcHeldClickBtns.has(btnName)) {
+            rcHeldClickBtns.delete(btnName);
+            btnEl.classList.remove('is-held');
+            sendRemoteClickEvent(btnName, 'up');
+          }
+        };
+        btnEl.addEventListener('pointerup', releasePtr);
+        btnEl.addEventListener('pointercancel', releasePtr);
+        btnEl.addEventListener('lostpointercapture', releasePtr);
+      });
+    }
+
+    function syncLaserScopeToDesktop() {
+      let sentUdp = false;
+      try {
+        if (isDirectUdpReady() && window.MyServerNativeAndroid && typeof window.MyServerNativeAndroid.sendDirectLaserScopeUdp === 'function') {
+          sentUdp = window.MyServerNativeAndroid.sendDirectLaserScopeUdp(rcLaserAllDisplays);
+        }
+      } catch (_) {}
+      if (!sentUdp) {
+        sendRemoteEvent({ type: 'laser', action: rcLaserAllDisplays ? 'scope_all' : 'scope_active', dx: 0, dy: 0 });
+      }
+    }
+
+    function toggleLaserDisplayScope() {
+      rcLaserAllDisplays = !rcLaserAllDisplays;
+      try { localStorage.setItem('myserver_laser_all_displays_v1', rcLaserAllDisplays ? '1' : '0'); } catch (_) {}
+      const btn = document.getElementById('rcLaserScopeBtn');
+      const lbl = document.getElementById('rcLaserScopeLabel');
+      const sub = document.getElementById('rcLaserScopeSub');
+      if (btn) {
+        btn.classList.toggle('is-multi', rcLaserAllDisplays);
+        btn.setAttribute('aria-pressed', String(rcLaserAllDisplays));
+      }
+      if (lbl) lbl.textContent = rcLaserAllDisplays ? 'All Screens' : '1 Screen';
+      if (sub) sub.textContent = rcLaserAllDisplays ? 'Multi-monitor' : 'Locked';
+      remoteHaptic(10);
+      syncLaserScopeToDesktop();
+    }
 
     function getRemoteCursorSensVal() {
       return Number(document.getElementById('remoteSensitivitySelect')?.value || 1.4) || 1.4;
@@ -23406,7 +23524,8 @@
     function stepAirMouseWsFallback() {
       rcAirMouseWsRaf = null;
       if ((!rcGyroCursorEnabled && !rcLaserHeld) || document.hidden) return;
-      if (!isDirectUdpReady() && window.MyServerNativeAndroid && typeof window.MyServerNativeAndroid.consumeAirMouseDelta === 'function') {
+      const now = performance.now ? performance.now() : Date.now();
+      if (!isDirectUdpReady() && now >= rcWsNextSendAtMs && window.MyServerNativeAndroid && typeof window.MyServerNativeAndroid.consumeAirMouseDelta === 'function') {
         try {
           const raw = String(window.MyServerNativeAndroid.consumeAirMouseDelta() || '');
           const parts = raw.split(',');
@@ -23414,6 +23533,7 @@
             const dx = parseInt(parts[0], 10) || 0;
             const dy = parseInt(parts[1], 10) || 0;
             if (dx !== 0 || dy !== 0) {
+              rcWsNextSendAtMs = now + 28;
               if (rcLaserHeld) {
                 sendRemoteEvent({ type: 'laser', action: 'move', dx, dy });
               } else if (rcGyroCursorEnabled) {
@@ -23509,6 +23629,7 @@
       const lbl = document.getElementById('rcLaserHoldLabel');
       if (btn) btn.classList.add('is-active');
       if (lbl) lbl.textContent = 'Laser Active · Aim Phone';
+      syncLaserScopeToDesktop();
       let sentUdp = false;
       try {
         if (isDirectUdpReady() && typeof window.MyServerNativeAndroid.sendDirectLaserStateUdp === 'function') {
@@ -23602,6 +23723,7 @@
     }
 
     function disconnectRemoteControlSession() {
+      releaseAllHeldClickButtons();
       releaseTouchpadDragIfHeld();
       flushPendingTouchpadTap();
       stopPresentationLaser();
@@ -23667,6 +23789,7 @@
           setNativeRemoteKeepAwake(true);
           updateRemoteStatusUi('Connected to Desktop.', true);
           syncRemoteXboxLifecycle();
+          syncLaserScopeToDesktop();
         };
         ws.onmessage = (evt) => {
           if (remoteCtrlWs !== ws) return;
@@ -23745,19 +23868,31 @@
       const surf = document.getElementById('remoteTouchpadSurface');
       if (!surf || surf.dataset.bound === '1') return;
       surf.dataset.bound = '1';
-      let lastX = 0, lastY = 0, startTime = 0, movedDist = 0, maxFingers = 0;
+      let lastX = 0, lastY = 0, startTime = 0, movedDist = 0, maxFingers = 0, activeTouchId = null;
+
+      const findTargetTouch = (list, prefId) => {
+        if (!list || !list.length) return null;
+        if (prefId !== null) {
+          for (let i = 0; i < list.length; i++) {
+            if (list[i].identifier === prefId) return list[i];
+          }
+        }
+        return list[0];
+      };
 
       surf.addEventListener('touchstart', (e) => {
-        if (!e.touches || !e.touches.length) return;
+        const tt = e.targetTouches;
+        if (!tt || !tt.length) return;
         e.preventDefault();
         if (rcGyroCursorEnabled && window.MyServerNativeAndroid && typeof window.MyServerNativeAndroid.freezeAirMouseMs === 'function') {
           try { window.MyServerNativeAndroid.freezeAirMouseMs(115); } catch (_) {}
         }
-        maxFingers = Math.max(maxFingers, e.touches.length);
-        const t = e.touches[0];
-        lastX = t.clientX;
-        lastY = t.clientY;
-        if (e.touches.length === 1) {
+        maxFingers = Math.max(maxFingers, tt.length);
+        if (tt.length === 1) {
+          const t = tt[0];
+          activeTouchId = t.identifier;
+          lastX = t.clientX;
+          lastY = t.clientY;
           const now = Date.now();
           startTime = now;
           movedDist = 0;
@@ -23772,17 +23907,31 @@
             }, 85);
           }
         } else {
-          // Multi-finger touch commits any deferred single tap first, unless already dragging
+          // Multi-finger touch on touchpad commits any deferred single tap first, unless already dragging
           if (!rcTouchpadDragging && !rcTapDragCandidate) {
             flushPendingTouchpadTap();
+          }
+          const tracked = findTargetTouch(tt, activeTouchId);
+          if (tracked) {
+            activeTouchId = tracked.identifier;
+            lastX = tracked.clientX;
+            lastY = tracked.clientY;
           }
         }
       }, { passive: false });
 
       surf.addEventListener('touchmove', (e) => {
-        if (!e.touches || !e.touches.length) return;
+        const tt = e.targetTouches;
+        if (!tt || !tt.length) return;
         e.preventDefault();
-        const t = e.touches[0];
+        const t = findTargetTouch(tt, activeTouchId);
+        if (!t) return;
+        if (t.identifier !== activeTouchId) {
+          activeTouchId = t.identifier;
+          lastX = t.clientX;
+          lastY = t.clientY;
+          return;
+        }
         const dxRaw = t.clientX - lastX;
         const dyRaw = t.clientY - lastY;
         lastX = t.clientX;
@@ -23798,8 +23947,8 @@
           scheduleRemoteBatch();
         } else if (rcTapDragCandidate) {
           // Wait for <4px micro-jitter threshold before committing either drag or dblclick
-        } else if (e.touches.length >= 2) {
-          maxFingers = Math.max(maxFingers, e.touches.length);
+        } else if (tt.length >= 2) {
+          maxFingers = Math.max(maxFingers, tt.length);
           cancelPendingTouchpadTap();
           remoteScrollAccY += dyRaw * 2.2;
           scheduleRemoteBatch();
@@ -23811,7 +23960,17 @@
       }, { passive: false });
 
       surf.addEventListener('touchend', (e) => {
-        if (e.touches && e.touches.length > 0) return;
+        const tt = e.targetTouches;
+        if (tt && tt.length > 0) {
+          const remaining = findTargetTouch(tt, activeTouchId);
+          if (remaining) {
+            activeTouchId = remaining.identifier;
+            lastX = remaining.clientX;
+            lastY = remaining.clientY;
+          }
+          return;
+        }
+        activeTouchId = null;
         if (rcTapDragCandidate) {
           // Second tap lifted quickly (<85ms) without swiping -> perform clean native double-click
           clearTapDragCandidate();
@@ -23842,6 +24001,7 @@
       });
 
       surf.addEventListener('touchcancel', () => {
+        activeTouchId = null;
         releaseTouchpadDragIfHeld();
         cancelPendingTouchpadTap();
         maxFingers = 0;
@@ -24825,6 +24985,7 @@
       const stage = document.getElementById('remoteControlStage');
       if (!stage) return;
 
+      releaseAllHeldClickButtons();
       releaseTouchpadDragIfHeld();
       cancelPendingTouchpadTap();
 
@@ -24857,9 +25018,9 @@
 
       const clicksHtml = (withMiddle) => `
         <div class="rc-click-row${withMiddle ? ' is-three' : ''}">
-          <button type="button" class="btn btn-sec" style="min-height:44px;" onclick="sendRemoteClickEvent('left','click')">Left Click</button>
-          ${withMiddle ? `<button type="button" class="btn btn-sec" style="min-height:44px;" onclick="sendRemoteClickEvent('middle','click')">Middle</button>` : ''}
-          <button type="button" class="btn btn-sec" style="min-height:44px;" onclick="sendRemoteClickEvent('right','click')">Right Click</button>
+          <button type="button" class="btn btn-sec rc-hold-click-btn" data-rc-click="left" style="min-height:44px;">Left Click</button>
+          ${withMiddle ? `<button type="button" class="btn btn-sec rc-hold-click-btn" data-rc-click="middle" style="min-height:44px;">Middle</button>` : ''}
+          <button type="button" class="btn btn-sec rc-hold-click-btn" data-rc-click="right" style="min-height:44px;">Right Click</button>
         </div>`;
 
       const keyboardInputHtml = `
@@ -24871,6 +25032,7 @@
       if (remoteLayoutId === 'minimalist') {
         stage.innerHTML = gyroBarHtml() + touchpadHtml(true) + clicksHtml(false);
         attachTouchpadSurfaceListeners();
+        bindRemoteHoldClickButtons();
         return;
       }
 
@@ -24887,6 +25049,7 @@
             <button type="button" class="btn btn-sec btn-sm" style="min-height:44px;flex:1;" onclick="sendRemoteEvent({type:'media',action:'vol_up'})">Vol +</button>
           </div>` + keyboardInputHtml;
         attachTouchpadSurfaceListeners();
+        bindRemoteHoldClickButtons();
         return;
       }
 
@@ -24918,6 +25081,7 @@
             <button type="button" class="btn btn-sec btn-sm" style="min-height:42px;flex:1;" onclick="sendRemoteEvent({type:'key',name:'right'})">Right</button>
           </div>`;
         attachTouchpadSurfaceListeners();
+        bindRemoteHoldClickButtons();
         return;
       }
 
@@ -24933,16 +25097,23 @@
             <button type="button" class="btn btn-sec" style="min-height:60px;font-weight:700;" onclick="remoteHaptic(10);sendRemoteEvent({type:'key',name:'pageup'})">Prev Slide</button>
             <button type="button" class="btn btn-primary" style="min-height:60px;font-weight:700;" onclick="remoteHaptic(10);sendRemoteEvent({type:'key',name:'pagedown'})">Next Slide</button>
           </div>
-          <button type="button" class="rc-laser-hold-btn" id="rcLaserHoldBtn" aria-label="Hold to turn on red laser pointer">
-            <span class="rc-laser-dot-icon" aria-hidden="true"></span>
-            <span id="rcLaserHoldLabel">Hold for Red Laser</span>
-          </button>
+          <div class="rc-laser-row">
+            <button type="button" class="rc-laser-hold-btn" id="rcLaserHoldBtn" aria-label="Hold to turn on red laser pointer">
+              <span class="rc-laser-dot-icon" aria-hidden="true"></span>
+              <span id="rcLaserHoldLabel">Hold for Red Laser</span>
+            </button>
+            <button type="button" class="rc-laser-scope-btn${rcLaserAllDisplays ? ' is-multi' : ''}" id="rcLaserScopeBtn" aria-pressed="${rcLaserAllDisplays}" onclick="toggleLaserDisplayScope()" title="Switch laser between 1 presentation screen and all monitors">
+              <span id="rcLaserScopeLabel">${rcLaserAllDisplays ? 'All Screens' : '1 Screen'}</span>
+              <span class="t-nano" id="rcLaserScopeSub" style="opacity:0.78;">${rcLaserAllDisplays ? 'Multi-monitor' : 'Locked'}</span>
+            </button>
+          </div>
           <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px;">
             <button type="button" class="btn btn-sec" style="min-height:46px;" onclick="sendRemoteEvent({type:'media',action:'vol_down'})">Vol -</button>
             <button type="button" class="btn btn-sec" style="min-height:46px;" onclick="sendRemoteEvent({type:'media',action:'mute'})">Mute</button>
             <button type="button" class="btn btn-sec" style="min-height:46px;" onclick="sendRemoteEvent({type:'media',action:'vol_up'})">Vol +</button>
           </div>`;
         attachTouchpadSurfaceListeners();
+        syncLaserScopeToDesktop();
         const laserBtn = document.getElementById('rcLaserHoldBtn');
         if (laserBtn) {
           laserBtn.addEventListener('pointerdown', (e) => {
@@ -25178,6 +25349,7 @@
     });
 
     window.addEventListener('blur', () => {
+      releaseAllHeldClickButtons();
       releaseTouchpadDragIfHeld();
       cancelPendingTouchpadTap();
       if (remoteLayoutId === 'xbox') {
@@ -25200,6 +25372,7 @@
     }
 
     function closeRemoteTouchpadModal() {
+      releaseAllHeldClickButtons();
       releaseTouchpadDragIfHeld();
       cancelPendingTouchpadTap();
       xbEditMode = false;
@@ -25311,7 +25484,7 @@
       } catch (_) {}
     };
 
-    const FALLBACK_ANDROID_APP_VERSION = '0.2.19';
+    const FALLBACK_ANDROID_APP_VERSION = '0.2.20';
     let latestAndroidApkUrl = 'https://github.com/Gibranibang/My-Server-Android/releases/latest';
 
     function getInstalledAndroidAppVersion() {
