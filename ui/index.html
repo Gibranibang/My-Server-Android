@@ -5397,6 +5397,85 @@
       gap: 6px;
       flex-wrap: wrap;
     }
+    .rc-gyro-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 6px 10px;
+      border-radius: 10px;
+      border: 1px solid var(--line);
+      background: var(--bg-surface);
+    }
+    .rc-gyro-toggle {
+      min-height: 44px;
+      padding: 0 12px;
+      border-radius: 9px;
+      border: 1px solid var(--line-strong);
+      background: var(--bg-card);
+      color: var(--ink);
+      font-size: 12px;
+      font-weight: 700;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      cursor: pointer;
+      flex-shrink: 0;
+    }
+    .rc-gyro-toggle.is-active {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: var(--btn-primary-ink);
+    }
+    .rc-pres-show-grid {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 6px;
+    }
+    @media (max-width: 380px) {
+      .rc-pres-show-grid {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+      }
+    }
+    .rc-pres-primary-grid {
+      display: grid;
+      grid-template-columns: 1fr 1.25fr;
+      gap: 8px;
+    }
+    .rc-laser-hold-btn {
+      width: 100%;
+      min-height: 62px;
+      border-radius: 12px;
+      border: 1.5px solid var(--line-strong);
+      background: var(--bg-card);
+      color: var(--ink);
+      font-size: 14px;
+      font-weight: 700;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 10px;
+      touch-action: none;
+      user-select: none;
+      -webkit-user-select: none;
+      cursor: pointer;
+      transition: background-color 100ms ease, border-color 100ms ease, color 100ms ease;
+    }
+    .rc-laser-dot-icon {
+      width: 12px;
+      height: 12px;
+      border-radius: 999px;
+      background: var(--danger);
+      flex-shrink: 0;
+    }
+    .rc-laser-hold-btn.is-active {
+      background: var(--danger);
+      border-color: var(--danger);
+      color: #FFFFFF;
+    }
+    .rc-laser-hold-btn.is-active .rc-laser-dot-icon {
+      background: #FFFFFF;
+    }
     .rc-layout-grid {
       display: grid;
       grid-template-columns: 1fr;
@@ -22851,10 +22930,11 @@
     } catch (_) {}
 
     const REMOTE_LAYOUTS = [
-      { id: 'minimalist', name: 'Minimalist', desc: 'Large touchpad surface + Left / Right click' },
-      { id: 'balanced', name: 'Balanced', desc: 'Touchpad + Media transport + Quick keyboard' },
-      { id: 'full', name: 'Full', desc: 'Touchpad + Middle click + Full media + Nav keys & text' },
-      { id: 'media', name: 'Media & Presentation', desc: 'Large Play/Pause, volume, seek, slides & fullscreen' },
+      { id: 'minimalist', name: 'Minimalist', desc: 'Large touchpad + Gyro Cursor toggle + Left / Right click' },
+      { id: 'balanced', name: 'Balanced', desc: 'Touchpad + Gyro Cursor + Media transport + Quick keyboard' },
+      { id: 'full', name: 'Full', desc: 'Touchpad + Gyro Cursor + Middle click + Media + Nav & text' },
+      { id: 'presentation', name: 'Presentation', desc: 'Slide navigation, F5 slideshow start, blackout & hold-to-laser' },
+      { id: 'media', name: 'Media', desc: 'Play/Pause, seek -5s/+5s, track skip, volume & video fullscreen' },
       { id: 'xbox', name: 'Xbox Controller', desc: 'Authentic multi-touch Xbox 360 gamepad with dual sticks' },
     ];
 
@@ -22905,6 +22985,8 @@
     let xbLastStateKey = '';
     let xbLastBtnStateKey = '';
     let xbLastWsSendTs = 0;
+    let xbLastSendPath = '';
+    let xbWsDeferredTimer = null;
 
     function isDirectUdpReady() {
       try {
@@ -22918,9 +23000,12 @@
       }
     }
 
+    let remoteDirectProbeDone = false;
+
     function formatXboxStatusText() {
       const base = remoteGamepadBackendLabel || 'Connected';
-      return isDirectUdpReady() ? `${base} (Direct)` : base;
+      if (isDirectUdpReady()) return `${base} (Direct)`;
+      return remoteDirectProbeDone ? `${base} (Relay)` : base;
     }
 
     function updateRemoteStatusUi(msg, connected) {
@@ -22940,7 +23025,12 @@
     function saveRemoteSensitivityPref() {
       try {
         const sEl = document.getElementById('remoteSensitivitySelect');
-        if (sEl) localStorage.setItem('myserver_remote_sens_v1', sEl.value);
+        if (sEl) {
+          localStorage.setItem('myserver_remote_sens_v1', sEl.value);
+          if (window.MyServerNativeAndroid && typeof window.MyServerNativeAndroid.setAirMouseSensitivity === 'function') {
+            window.MyServerNativeAndroid.setAirMouseSensitivity(Number(sEl.value || 1.4));
+          }
+        }
       } catch (_) {}
     }
 
@@ -22956,27 +23046,47 @@
       const rt = xbState.heldRt.size > 0 ? 255 : 0;
       const btnKey = `${buttons}|${lt}|${rt}`;
       const stateKey = `${btnKey}|${xbState.lx}|${xbState.ly}|${xbState.rx}|${xbState.ry}`;
-      if (!force && stateKey === xbLastStateKey) return;
+      const udpReady = isDirectUdpReady();
+      const targetPath = udpReady ? 'udp' : 'ws';
+      const pathChanged = targetPath !== xbLastSendPath;
+      if (!force && !pathChanged && stateKey === xbLastStateKey) return;
 
       const btnChanged = btnKey !== xbLastBtnStateKey;
       const zeroReset = xbState.lx === 0 && xbState.ly === 0 && xbState.rx === 0 && xbState.ry === 0;
-      if (isDirectUdpReady()) {
+      if (udpReady) {
+        if (xbWsDeferredTimer) {
+          clearTimeout(xbWsDeferredTimer);
+          xbWsDeferredTimer = null;
+        }
         try {
           if (window.MyServerNativeAndroid.sendDirectGamepadUdp(buttons, lt, rt, xbState.lx, xbState.ly, xbState.rx, xbState.ry)) {
             xbLastStateKey = stateKey;
             xbLastBtnStateKey = btnKey;
+            xbLastSendPath = 'udp';
             return;
           }
         } catch (_) {}
       }
 
       const nowMs = typeof performance !== 'undefined' && performance.now ? performance.now() : Date.now();
-      if (!force && !btnChanged && !zeroReset && (nowMs - xbLastWsSendTs) < 15.5) {
+      const elapsed = nowMs - xbLastWsSendTs;
+      if (!force && !btnChanged && !zeroReset && !pathChanged && elapsed < 15.5) {
+        if (!xbWsDeferredTimer) {
+          xbWsDeferredTimer = setTimeout(() => {
+            xbWsDeferredTimer = null;
+            sendGamepadStateNow(false);
+          }, Math.max(2, Math.ceil(16 - elapsed)));
+        }
         return;
+      }
+      if (xbWsDeferredTimer) {
+        clearTimeout(xbWsDeferredTimer);
+        xbWsDeferredTimer = null;
       }
       xbLastStateKey = stateKey;
       xbLastBtnStateKey = btnKey;
       xbLastWsSendTs = nowMs;
+      xbLastSendPath = 'ws';
       if (remoteCtrlWs && remoteCtrlWs.readyState === WebSocket.OPEN) {
         try {
           remoteCtrlWs.send(JSON.stringify({
@@ -23017,6 +23127,11 @@
       xbState.lastSentJson = '';
       xbLastStateKey = '';
       xbLastBtnStateKey = '';
+      xbLastSendPath = '';
+      if (xbWsDeferredTimer) {
+        clearTimeout(xbWsDeferredTimer);
+        xbWsDeferredTimer = null;
+      }
       document.querySelectorAll('.xb-shell .is-pressed').forEach((el) => el.classList.remove('is-pressed'));
       document.querySelectorAll('.xb-stick-knob').forEach((k) => { k.style.transform = 'translate3d(0px,0px,0)'; });
       document.querySelectorAll('.xb-stick-base.is-active').forEach((b) => b.classList.remove('is-active'));
@@ -23063,6 +23178,9 @@
             window.MyServerNativeAndroid.enterGamepadLandscape();
           } else if (!remoteGamepadFullscreen && typeof window.MyServerNativeAndroid.exitGamepadLandscape === 'function') {
             window.MyServerNativeAndroid.exitGamepadLandscape();
+            if (!(remoteCtrlWs && remoteCtrlWs.readyState === WebSocket.OPEN)) {
+              setNativeRemoteKeepAwake(false);
+            }
           }
         }
       } catch (_) {}
@@ -23114,6 +23232,21 @@
       try { remoteCtrlWs.send(JSON.stringify(ev)); } catch (e) {}
     }
 
+    function sendMouseMoveDelta(dx, dy) {
+      if (!dx && !dy) return;
+      try {
+        if (
+          isDirectUdpReady()
+          && window.MyServerNativeAndroid
+          && typeof window.MyServerNativeAndroid.sendDirectMouseMoveUdp === 'function'
+          && window.MyServerNativeAndroid.sendDirectMouseMoveUdp(dx, dy)
+        ) {
+          return;
+        }
+      } catch (_) {}
+      sendRemoteEvent({ type: 'move', dx, dy });
+    }
+
     function flushRemoteBatch() {
       remoteRafScheduled = false;
       const dx = Math.trunc(remoteMoveAccX);
@@ -23122,8 +23255,159 @@
       remoteMoveAccX -= dx;
       remoteMoveAccY -= dy;
       remoteScrollAccY -= sdy;
-      if (dx !== 0 || dy !== 0) sendRemoteEvent({ type: 'move', dx, dy });
+      if (dx !== 0 || dy !== 0) sendMouseMoveDelta(dx, dy);
       if (sdy !== 0) sendRemoteEvent({ type: 'scroll', dx: 0, dy: sdy });
+    }
+
+    let rcGyroCursorEnabled = false;
+    let rcLaserHeld = false;
+    let rcAirMouseWsRaf = null;
+
+    function getRemoteCursorSensVal() {
+      return Number(document.getElementById('remoteSensitivitySelect')?.value || 1.4) || 1.4;
+    }
+
+    function stepAirMouseWsFallback() {
+      rcAirMouseWsRaf = null;
+      if ((!rcGyroCursorEnabled && !rcLaserHeld) || document.hidden) return;
+      if (!isDirectUdpReady() && window.MyServerNativeAndroid && typeof window.MyServerNativeAndroid.consumeAirMouseDelta === 'function') {
+        try {
+          const raw = String(window.MyServerNativeAndroid.consumeAirMouseDelta() || '');
+          const parts = raw.split(',');
+          if (parts.length === 2) {
+            const dx = parseInt(parts[0], 10) || 0;
+            const dy = parseInt(parts[1], 10) || 0;
+            if (dx !== 0 || dy !== 0) {
+              if (rcLaserHeld) {
+                sendRemoteEvent({ type: 'laser', action: 'move', dx, dy });
+              } else if (rcGyroCursorEnabled) {
+                sendRemoteEvent({ type: 'move', dx, dy });
+              }
+            }
+          }
+        } catch (_) {}
+      }
+      rcAirMouseWsRaf = requestAnimationFrame(stepAirMouseWsFallback);
+    }
+
+    function ensureAirMouseWsLoop() {
+      if (!rcAirMouseWsRaf && (rcGyroCursorEnabled || rcLaserHeld)) {
+        rcAirMouseWsRaf = requestAnimationFrame(stepAirMouseWsFallback);
+      }
+    }
+
+    function stopAirMouseWsLoop() {
+      if (rcAirMouseWsRaf) {
+        cancelAnimationFrame(rcAirMouseWsRaf);
+        rcAirMouseWsRaf = null;
+      }
+    }
+
+    function syncGyroCursorBarUi() {
+      const btn = document.getElementById('rcGyroCursorToggle');
+      const hint = document.getElementById('rcGyroCursorHint');
+      const padHint = document.getElementById('remotePadHintTitle');
+      if (btn) {
+        btn.classList.toggle('is-active', rcGyroCursorEnabled);
+        btn.setAttribute('aria-pressed', String(rcGyroCursorEnabled));
+      }
+      if (hint) {
+        hint.textContent = rcGyroCursorEnabled ? 'Aim phone to move cursor · Tap pad to click' : 'Tilt-free touchpad mode';
+      }
+      if (padHint) {
+        padHint.textContent = rcGyroCursorEnabled ? 'Air-Mouse Active · Tap to Click' : 'Touchpad Area';
+      }
+    }
+
+    function stopGyroCursor() {
+      rcGyroCursorEnabled = false;
+      if (!rcLaserHeld) {
+        stopAirMouseWsLoop();
+        try {
+          if (window.MyServerNativeAndroid && typeof window.MyServerNativeAndroid.stopAirMouse === 'function') {
+            window.MyServerNativeAndroid.stopAirMouse();
+          }
+        } catch (_) {}
+      }
+      syncGyroCursorBarUi();
+    }
+
+    function toggleGyroCursor(forceState) {
+      const next = typeof forceState === 'boolean' ? forceState : !rcGyroCursorEnabled;
+      if (!next) {
+        stopGyroCursor();
+        return;
+      }
+      if (!(window.MyServerNativeAndroid && typeof window.MyServerNativeAndroid.startAirMouse === 'function')) {
+        if (typeof showToast === 'function') showToast('Gyro air-mouse requires Android device sensors', 'info');
+        return;
+      }
+      if (typeof window.MyServerNativeAndroid.hasAirMouse === 'function' && !window.MyServerNativeAndroid.hasAirMouse()) {
+        if (typeof showToast === 'function') showToast('No gyroscope hardware detected on this phone', 'info');
+        return;
+      }
+      rcLaserHeld = false;
+      const ok = window.MyServerNativeAndroid.startAirMouse(1, getRemoteCursorSensVal());
+      if (!ok) {
+        if (typeof showToast === 'function') showToast('Could not start gyroscope sensor', 'info');
+        return;
+      }
+      rcGyroCursorEnabled = true;
+      remoteHaptic(12);
+      ensureAirMouseWsLoop();
+      syncGyroCursorBarUi();
+    }
+
+    function startPresentationLaser() {
+      if (rcLaserHeld) return;
+      rcGyroCursorEnabled = false;
+      if (!(window.MyServerNativeAndroid && typeof window.MyServerNativeAndroid.startAirMouse === 'function')) {
+        if (typeof showToast === 'function') showToast('Laser pointer requires Android gyro sensor', 'info');
+        return;
+      }
+      const started = window.MyServerNativeAndroid.startAirMouse(2, getRemoteCursorSensVal());
+      if (!started) return;
+      rcLaserHeld = true;
+      remoteHaptic(14);
+      const btn = document.getElementById('rcLaserHoldBtn');
+      const lbl = document.getElementById('rcLaserHoldLabel');
+      if (btn) btn.classList.add('is-active');
+      if (lbl) lbl.textContent = 'Laser Active · Aim Phone';
+      let sentUdp = false;
+      try {
+        if (isDirectUdpReady() && typeof window.MyServerNativeAndroid.sendDirectLaserStateUdp === 'function') {
+          sentUdp = window.MyServerNativeAndroid.sendDirectLaserStateUdp(true);
+        }
+      } catch (_) {}
+      if (!sentUdp) {
+        sendRemoteEvent({ type: 'laser', action: 'start', dx: 0, dy: 0 });
+      }
+      ensureAirMouseWsLoop();
+    }
+
+    function stopPresentationLaser() {
+      const wasHeld = rcLaserHeld;
+      rcLaserHeld = false;
+      const btn = document.getElementById('rcLaserHoldBtn');
+      const lbl = document.getElementById('rcLaserHoldLabel');
+      if (btn) btn.classList.remove('is-active');
+      if (lbl) lbl.textContent = 'Hold for Red Laser';
+      if (!rcGyroCursorEnabled) {
+        stopAirMouseWsLoop();
+        try {
+          if (window.MyServerNativeAndroid && typeof window.MyServerNativeAndroid.stopAirMouse === 'function') {
+            window.MyServerNativeAndroid.stopAirMouse();
+          }
+        } catch (_) {}
+      }
+      if (wasHeld) {
+        try {
+          if (isDirectUdpReady() && window.MyServerNativeAndroid && typeof window.MyServerNativeAndroid.sendDirectLaserStateUdp === 'function') {
+            window.MyServerNativeAndroid.sendDirectLaserStateUdp(false);
+          }
+        } catch (_) {}
+        sendRemoteEvent({ type: 'laser', action: 'stop', dx: 0, dy: 0 });
+      }
     }
 
     function scheduleRemoteBatch() {
@@ -23140,8 +23424,36 @@
     }
 
     let remoteDirectUdpCheckTimer = null;
+    let remoteCtrlPingTimer = null;
+
+    function stopRemoteCtrlPing() {
+      if (remoteCtrlPingTimer) {
+        clearInterval(remoteCtrlPingTimer);
+        remoteCtrlPingTimer = null;
+      }
+    }
+
+    function startRemoteCtrlPing(ws) {
+      stopRemoteCtrlPing();
+      remoteCtrlPingTimer = setInterval(() => {
+        if (remoteCtrlWs !== ws || ws.readyState !== WebSocket.OPEN) {
+          stopRemoteCtrlPing();
+          return;
+        }
+        try { ws.send(JSON.stringify({ type: 'ping' })); } catch (_) {}
+      }, 20000);
+    }
+
+    function setNativeRemoteKeepAwake(enabled) {
+      try {
+        if (window.MyServerNativeAndroid && typeof window.MyServerNativeAndroid.setRemoteKeepAwake === 'function') {
+          window.MyServerNativeAndroid.setRemoteKeepAwake(Boolean(enabled));
+        }
+      } catch (_) {}
+    }
 
     function stopDirectUdpClient() {
+      remoteDirectProbeDone = false;
       if (remoteDirectUdpCheckTimer) {
         clearTimeout(remoteDirectUdpCheckTimer);
         remoteDirectUdpCheckTimer = null;
@@ -23154,7 +23466,11 @@
     }
 
     function disconnectRemoteControlSession() {
+      stopPresentationLaser();
+      stopGyroCursor();
+      stopRemoteCtrlPing();
       stopDirectUdpClient();
+      setNativeRemoteKeepAwake(false);
       resetAllGamepadInputs(true);
       remoteGamepadBackendLabel = '';
       if (remoteCtrlWs) {
@@ -23186,6 +23502,9 @@
         remoteCtrlWs = ws;
         ws.onopen = () => {
           if (remoteCtrlWs !== ws) return;
+          remoteDirectProbeDone = false;
+          startRemoteCtrlPing(ws);
+          setNativeRemoteKeepAwake(true);
           updateRemoteStatusUi('Connected to Desktop.', true);
         };
         ws.onmessage = (evt) => {
@@ -23201,21 +23520,25 @@
                 ) {
                   window.MyServerNativeAndroid.startDirectRemoteUdp(JSON.stringify(msg.ips), Number(msg.port), String(msg.key));
                   if (remoteDirectUdpCheckTimer) clearTimeout(remoteDirectUdpCheckTimer);
-                  const refreshDirectBadge = () => {
-                    const xbTxt = document.querySelector('#xbStatusText');
-                    if (xbTxt && remoteCtrlWs && remoteCtrlWs.readyState === WebSocket.OPEN) {
-                      xbTxt.textContent = formatXboxStatusText();
-                    }
+                  const refreshDirectBadge = (finalCheck = false) => {
+                    if (remoteCtrlWs !== ws || ws.readyState !== WebSocket.OPEN) return;
                     if (isDirectUdpReady()) {
+                      const xbTxt = document.querySelector('#xbStatusText');
+                      if (xbTxt) xbTxt.textContent = formatXboxStatusText();
                       const host = (typeof window.MyServerNativeAndroid.getDirectRemoteUdpHost === 'function')
                         ? window.MyServerNativeAndroid.getDirectRemoteUdpHost() : '';
                       updateRemoteStatusUi(`Connected Direct LAN (${host || 'UDP'}) - Ultra Low Latency`, true);
+                    } else if (finalCheck) {
+                      remoteDirectProbeDone = true;
+                      const xbTxt = document.querySelector('#xbStatusText');
+                      if (xbTxt) xbTxt.textContent = formatXboxStatusText();
+                      updateRemoteStatusUi('Connected via Relay WS (Direct UDP blocked/different network)', true);
                     }
                   };
                   remoteDirectUdpCheckTimer = setTimeout(() => {
-                    refreshDirectBadge();
+                    refreshDirectBadge(false);
                     if (!isDirectUdpReady()) {
-                      remoteDirectUdpCheckTimer = setTimeout(refreshDirectBadge, 1800);
+                      remoteDirectUdpCheckTimer = setTimeout(() => refreshDirectBadge(true), 1800);
                     }
                   }, 700);
                 }
@@ -23233,14 +23556,18 @@
           } catch (_) {}
         };
         ws.onclose = () => {
+          stopRemoteCtrlPing();
           stopDirectUdpClient();
+          setNativeRemoteKeepAwake(false);
           if (remoteCtrlWs === ws) remoteCtrlWs = null;
           resetAllGamepadInputs(false);
           remoteGamepadBackendLabel = '';
           updateRemoteStatusUi('Disconnected', false);
         };
         ws.onerror = () => {
+          stopRemoteCtrlPing();
           stopDirectUdpClient();
+          setNativeRemoteKeepAwake(false);
           if (remoteCtrlWs === ws) remoteCtrlWs = null;
           resetAllGamepadInputs(false);
           remoteGamepadBackendLabel = '';
@@ -23260,6 +23587,9 @@
       surf.addEventListener('touchstart', (e) => {
         if (!e.touches || !e.touches.length) return;
         e.preventDefault();
+        if (rcGyroCursorEnabled && window.MyServerNativeAndroid && typeof window.MyServerNativeAndroid.freezeAirMouseMs === 'function') {
+          try { window.MyServerNativeAndroid.freezeAirMouseMs(115); } catch (_) {}
+        }
         maxFingers = Math.max(maxFingers, e.touches.length);
         const t = e.touches[0];
         lastX = t.clientX;
@@ -24283,10 +24613,25 @@
         resetAllGamepadInputs(true);
         if (remoteGamepadFullscreen) setGamepadFullscreen(false);
       }
+      if (remoteLayoutId !== 'presentation') {
+        stopPresentationLaser();
+      }
+      if (!['minimalist', 'balanced', 'full'].includes(remoteLayoutId)) {
+        stopGyroCursor();
+      }
+
+      const gyroBarHtml = () => `
+        <div class="rc-gyro-bar">
+          <button type="button" class="rc-gyro-toggle${rcGyroCursorEnabled ? ' is-active' : ''}" id="rcGyroCursorToggle" aria-pressed="${rcGyroCursorEnabled}" onclick="toggleGyroCursor()">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="2.2"/><path d="M12 3v3M12 18v3M3 12h3M18 12h3"/></svg>
+            <span>Gyro Cursor</span>
+          </button>
+          <span class="t-meta" id="rcGyroCursorHint" style="text-align:right;min-width:0;">${rcGyroCursorEnabled ? 'Aim phone to move cursor · Tap pad to click' : 'Tilt-free touchpad mode'}</span>
+        </div>`;
 
       const touchpadHtml = (tall) => `
         <div id="remoteTouchpadSurface" class="rc-touchpad-surface${tall ? ' is-tall' : ''}">
-          <span class="t-body-strong" id="remotePadHintTitle">Touchpad Area</span>
+          <span class="t-body-strong" id="remotePadHintTitle">${rcGyroCursorEnabled ? 'Air-Mouse Active · Tap to Click' : 'Touchpad Area'}</span>
           <span class="t-meta" style="text-align:center;padding:0 12px;">1 finger: move &amp; tap click · 2 fingers: scroll &amp; tap right-click</span>
         </div>`;
 
@@ -24304,13 +24649,13 @@
         </div>`;
 
       if (remoteLayoutId === 'minimalist') {
-        stage.innerHTML = touchpadHtml(true) + clicksHtml(false);
+        stage.innerHTML = gyroBarHtml() + touchpadHtml(true) + clicksHtml(false);
         attachTouchpadSurfaceListeners();
         return;
       }
 
       if (remoteLayoutId === 'balanced') {
-        stage.innerHTML = touchpadHtml(false) + clicksHtml(false) + `
+        stage.innerHTML = gyroBarHtml() + touchpadHtml(false) + clicksHtml(false) + `
           <div class="rc-btn-row">
             <button type="button" class="btn btn-sec btn-sm" style="min-height:44px;flex:1;" onclick="sendRemoteEvent({type:'media',action:'prev'})">Prev</button>
             <button type="button" class="btn btn-primary btn-sm" style="min-height:44px;flex:1.4;" onclick="sendRemoteEvent({type:'media',action:'play_pause'})">Play / Pause</button>
@@ -24326,7 +24671,7 @@
       }
 
       if (remoteLayoutId === 'full') {
-        stage.innerHTML = touchpadHtml(false) + clicksHtml(true) + `
+        stage.innerHTML = gyroBarHtml() + touchpadHtml(false) + clicksHtml(true) + `
           <div class="rc-btn-row">
             <button type="button" class="btn btn-sec btn-sm" style="min-height:44px;flex:1;" onclick="sendRemoteEvent({type:'media',action:'prev'})">Prev</button>
             <button type="button" class="btn btn-sec btn-sm" style="min-height:44px;flex:1;" onclick="sendRemoteEvent({type:'media',action:'seek_back'})">-5s</button>
@@ -24356,6 +24701,42 @@
         return;
       }
 
+      if (remoteLayoutId === 'presentation') {
+        stage.innerHTML = `
+          <div class="rc-pres-show-grid">
+            <button type="button" class="btn btn-sec btn-sm" style="min-height:44px;" onclick="remoteHaptic(10);sendRemoteEvent({type:'media',action:'present_start'})">Start (F5)</button>
+            <button type="button" class="btn btn-sec btn-sm" style="min-height:44px;" onclick="remoteHaptic(10);sendRemoteEvent({type:'media',action:'present_current'})">From Slide</button>
+            <button type="button" class="btn btn-sec btn-sm" style="min-height:44px;" onclick="remoteHaptic(10);sendRemoteEvent({type:'media',action:'blackout'})">Black (B)</button>
+            <button type="button" class="btn btn-sec btn-sm" style="min-height:44px;" onclick="remoteHaptic(10);sendRemoteEvent({type:'key',name:'escape'})">End (Esc)</button>
+          </div>
+          <div class="rc-pres-primary-grid">
+            <button type="button" class="btn btn-sec" style="min-height:72px;font-weight:700;" onclick="remoteHaptic(10);sendRemoteEvent({type:'key',name:'pageup'})">Prev Slide</button>
+            <button type="button" class="btn btn-primary" style="min-height:72px;font-weight:700;" onclick="remoteHaptic(10);sendRemoteEvent({type:'key',name:'pagedown'})">Next Slide</button>
+          </div>
+          <button type="button" class="rc-laser-hold-btn" id="rcLaserHoldBtn" aria-label="Hold to turn on red laser pointer">
+            <span class="rc-laser-dot-icon" aria-hidden="true"></span>
+            <span id="rcLaserHoldLabel">Hold for Red Laser</span>
+          </button>
+          <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px;">
+            <button type="button" class="btn btn-sec" style="min-height:46px;" onclick="sendRemoteEvent({type:'media',action:'vol_down'})">Vol -</button>
+            <button type="button" class="btn btn-sec" style="min-height:46px;" onclick="sendRemoteEvent({type:'media',action:'mute'})">Mute</button>
+            <button type="button" class="btn btn-sec" style="min-height:46px;" onclick="sendRemoteEvent({type:'media',action:'vol_up'})">Vol +</button>
+          </div>`;
+        const laserBtn = document.getElementById('rcLaserHoldBtn');
+        if (laserBtn) {
+          laserBtn.addEventListener('pointerdown', (e) => {
+            e.preventDefault();
+            try { laserBtn.setPointerCapture(e.pointerId); } catch (_) {}
+            startPresentationLaser();
+          });
+          const endLaser = () => stopPresentationLaser();
+          laserBtn.addEventListener('pointerup', endLaser);
+          laserBtn.addEventListener('pointercancel', endLaser);
+          laserBtn.addEventListener('lostpointercapture', endLaser);
+        }
+        return;
+      }
+
       if (remoteLayoutId === 'media') {
         stage.innerHTML = `
           <div style="display:grid;grid-template-columns:1fr 1.6fr 1fr;gap:8px;">
@@ -24368,18 +24749,13 @@
             <button type="button" class="btn btn-sec" style="min-height:52px;" onclick="sendRemoteEvent({type:'media',action:'seek_fwd'})">Forward +5s</button>
           </div>
           <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px;">
-            <button type="button" class="btn btn-sec" style="min-height:52px;" onclick="sendRemoteEvent({type:'media',action:'vol_down'})">Vol -</button>
-            <button type="button" class="btn btn-sec" style="min-height:52px;" onclick="sendRemoteEvent({type:'media',action:'mute'})">Mute</button>
-            <button type="button" class="btn btn-sec" style="min-height:52px;" onclick="sendRemoteEvent({type:'media',action:'vol_up'})">Vol +</button>
+            <button type="button" class="btn btn-sec" style="min-height:50px;" onclick="sendRemoteEvent({type:'media',action:'vol_down'})">Vol -</button>
+            <button type="button" class="btn btn-sec" style="min-height:50px;" onclick="sendRemoteEvent({type:'media',action:'mute'})">Mute</button>
+            <button type="button" class="btn btn-sec" style="min-height:50px;" onclick="sendRemoteEvent({type:'media',action:'vol_up'})">Vol +</button>
           </div>
           <div class="rc-click-row">
-            <button type="button" class="btn btn-sec" style="min-height:48px;" onclick="sendRemoteEvent({type:'key',name:'pageup'})">Prev Slide</button>
-            <button type="button" class="btn btn-sec" style="min-height:48px;" onclick="sendRemoteEvent({type:'key',name:'pagedown'})">Next Slide</button>
-          </div>
-          <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px;">
-            <button type="button" class="btn btn-sec" style="min-height:44px;" onclick="sendRemoteEvent({type:'media',action:'fullscreen'})">Fullscreen</button>
-            <button type="button" class="btn btn-sec" style="min-height:44px;" onclick="sendRemoteEvent({type:'key',name:'space'})">Space</button>
-            <button type="button" class="btn btn-sec" style="min-height:44px;" onclick="sendRemoteEvent({type:'key',name:'escape'})">Esc</button>
+            <button type="button" class="btn btn-sec" style="min-height:46px;" onclick="sendRemoteEvent({type:'media',action:'fullscreen'})">Video Fullscreen</button>
+            <button type="button" class="btn btn-sec" style="min-height:46px;" onclick="sendRemoteEvent({type:'key',name:'escape'})">Exit / Esc</button>
           </div>`;
         return;
       }
@@ -24570,9 +24946,18 @@
       if (document.hidden) {
         stopXboxGyroLoop(true);
         resetAllGamepadInputs(true);
+        stopPresentationLaser();
+        stopGyroCursor();
       } else {
         syncXboxGyroLifecycle();
       }
+    });
+
+    window.addEventListener('blur', () => {
+      if (remoteLayoutId === 'xbox') {
+        resetAllGamepadInputs(true);
+      }
+      stopPresentationLaser();
     });
 
     async function openRemoteTouchpadModal() {
@@ -24698,7 +25083,7 @@
       } catch (_) {}
     };
 
-    const FALLBACK_ANDROID_APP_VERSION = '0.2.16';
+    const FALLBACK_ANDROID_APP_VERSION = '0.2.17';
     let latestAndroidApkUrl = 'https://github.com/Gibranibang/My-Server-Android/releases/latest';
 
     function getInstalledAndroidAppVersion() {
