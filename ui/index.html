@@ -6201,19 +6201,19 @@
       background: rgba(0, 0, 0, 0.04);
     }
     .xb-touch-box-item {
-      z-index: 1;
+      z-index: 1 !important;
     }
     .xb-touch-area {
       width: 100%;
       height: 100%;
       border-radius: 14px;
-      border: 1.5px dashed var(--line-strong);
-      background: rgba(148, 163, 184, 0.11);
+      border: 1px dashed rgba(148, 163, 184, 0.34);
+      background: rgba(148, 163, 184, 0.05);
       display: flex;
       flex-direction: column;
       align-items: center;
-      justify-content: center;
-      gap: 3px;
+      justify-content: flex-start;
+      gap: 2px;
       padding: 8px;
       position: relative;
       overflow: hidden;
@@ -6222,27 +6222,39 @@
       -webkit-user-select: none;
       transition: border-color 120ms ease, background-color 120ms ease;
     }
+    .xb-canvas.is-editing .xb-touch-area {
+      justify-content: center;
+      border: 1.5px dashed var(--line-strong);
+      background: rgba(148, 163, 184, 0.11);
+    }
     .xb-touch-area.is-active {
       border-color: var(--accent);
       background: var(--accent-soft);
     }
     .xb-touch-area-lbl {
-      font-size: 11px;
+      font-size: 10px;
       font-weight: 700;
       color: var(--ink);
+      opacity: 0.65;
       pointer-events: none;
       text-align: center;
     }
     .xb-touch-area-sub {
-      font-size: 10px;
+      font-size: 9px;
       color: var(--ink-subtle);
+      opacity: 0.65;
       pointer-events: none;
       text-align: center;
     }
+    .xb-canvas.is-editing .xb-touch-area-lbl,
+    .xb-canvas.is-editing .xb-touch-area-sub {
+      opacity: 1;
+      font-size: 11px;
+    }
     .xb-touch-pip {
       position: absolute;
-      width: 22px;
-      height: 22px;
+      width: 24px;
+      height: 24px;
       border-radius: 999px;
       background: var(--accent);
       opacity: 0;
@@ -6257,10 +6269,10 @@
     .xb-resize-handle {
       display: none;
       position: absolute;
-      right: -4px;
-      bottom: -4px;
-      width: 24px;
-      height: 24px;
+      right: 8px;
+      bottom: 8px;
+      width: 26px;
+      height: 26px;
       border-radius: 999px;
       background: var(--accent);
       color: var(--btn-primary-ink);
@@ -6299,7 +6311,7 @@
       transform: translate(-50%, -50%) scale(1);
       transform-origin: center center;
       touch-action: none;
-      z-index: 2;
+      z-index: 3;
     }
     .xb-canvas.is-editing .xb-ctrl-item {
       cursor: grab;
@@ -6307,6 +6319,12 @@
       border-radius: 14px;
       outline: 1.5px dashed rgba(148, 163, 184, 0.7);
       outline-offset: 2px;
+      z-index: 4;
+    }
+    .xb-canvas.is-editing .xb-touch-box-item {
+      padding: 0;
+      outline-offset: -3px;
+      z-index: 1 !important;
     }
     .xb-canvas.is-editing .xb-ctrl-item > * {
       pointer-events: none;
@@ -6314,7 +6332,15 @@
     .xb-canvas.is-editing .xb-ctrl-item.is-selected {
       outline: 2.5px solid var(--accent);
       background: var(--accent-soft);
-      z-index: 5;
+      z-index: 6;
+    }
+    .xb-canvas.is-editing .xb-touch-box-item.is-selected {
+      background: transparent;
+      z-index: 1 !important;
+    }
+    .xb-canvas.is-editing .xb-touch-box-item.is-selected .xb-touch-area {
+      background: var(--accent-soft);
+      border-color: var(--accent);
     }
     .xb-shoulder-btn {
       min-width: 58px;
@@ -24415,8 +24441,8 @@
       touch_ls: 'LS Touch Move',
     };
     const XB_CTRL_DESCS = {
-      touch_rs: 'Movable camera swipe box (right stick)',
-      touch_ls: 'Movable movement swipe box (left stick)',
+      touch_rs: '50% right screen look swipe zone (back layer)',
+      touch_ls: '50% left screen floating move zone (back layer)',
     };
     const XB_TOUCH_BOX_IDS = new Set(['touch_rs', 'touch_ls']);
     const XB_DEFAULT_LAYOUTS = {
@@ -24437,8 +24463,8 @@
         btn_a: { x: 83, y: 57, s: 1.06 },
         rs: { x: 73, y: 76, s: 1.08 },
         r3: { x: 60, y: 85, s: 1.0 },
-        touch_rs: { x: 70, y: 48, s: 1.0, w: 34, h: 48, sens: 1.35, hidden: true },
-        touch_ls: { x: 26, y: 48, s: 1.0, w: 32, h: 48, sens: 1.35, hidden: true },
+        touch_rs: { x: 75, y: 50, s: 1.0, w: 50, h: 100, sens: 2.5, hidden: true },
+        touch_ls: { x: 25, y: 50, s: 1.0, w: 50, h: 100, sens: 2.5, hidden: true },
       },
       portrait: {
         lt: { x: 12, y: 9, s: 0.92 },
@@ -24457,8 +24483,8 @@
         dpad: { x: 24, y: 74, s: 0.92 },
         rs: { x: 76, y: 73, s: 0.92 },
         r3: { x: 56, y: 84, s: 0.90 },
-        touch_rs: { x: 68, y: 56, s: 1.0, w: 40, h: 34, sens: 1.35, hidden: true },
-        touch_ls: { x: 30, y: 56, s: 1.0, w: 38, h: 34, sens: 1.35, hidden: true },
+        touch_rs: { x: 75, y: 50, s: 1.0, w: 50, h: 100, sens: 2.5, hidden: true },
+        touch_ls: { x: 25, y: 50, s: 1.0, w: 50, h: 100, sens: 2.5, hidden: true },
       },
     };
     let xbEditMode = false;
@@ -24495,9 +24521,9 @@
               const w = Number(raw.w);
               const h = Number(raw.h);
               const sens = Number(raw.sens);
-              if (Number.isFinite(w)) out[k].w = Math.max(14, Math.min(78, Math.round(w * 10) / 10));
-              if (Number.isFinite(h)) out[k].h = Math.max(14, Math.min(82, Math.round(h * 10) / 10));
-              if (Number.isFinite(sens)) out[k].sens = Math.max(0.5, Math.min(3.0, Math.round(sens * 20) / 20));
+              if (Number.isFinite(w)) out[k].w = Math.max(14, Math.min(100, Math.round(w * 10) / 10));
+              if (Number.isFinite(h)) out[k].h = Math.max(14, Math.min(100, Math.round(h * 10) / 10));
+              if (Number.isFinite(sens)) out[k].sens = Math.max(0.2, Math.min(10.0, Math.round(sens * 10) / 10));
             }
           }
         });
@@ -24991,24 +25017,24 @@
         if (slider) { slider.value = String(pct); slider.disabled = !hasVisibleSel; }
         if (sizeVal) sizeVal.textContent = `${pct}%`;
       } else {
-        const w = Math.round(cfg.w || 34);
-        const h = Math.round(cfg.h || 42);
-        const sens = Number(cfg.sens || 1.35);
+        const w = Math.round(cfg.w || 50);
+        const h = Math.round(cfg.h || 100);
+        const sens = Number(cfg.sens || 2.5);
         if (wRange) wRange.value = String(w);
         if (wVal) wVal.textContent = `${w}%`;
         if (hRange) hRange.value = String(h);
         if (hVal) hVal.textContent = `${h}%`;
         if (sensRange) sensRange.value = String(sens);
-        if (sensVal) sensVal.textContent = `${sens.toFixed(2)}x`;
+        if (sensVal) sensVal.textContent = `${sens.toFixed(1)}x`;
       }
 
       const subRs = document.getElementById('xbTouchSubRs');
       if (subRs && layout.touch_rs) {
-        subRs.textContent = `Swipe to look · ${Number(layout.touch_rs.sens || 1.35).toFixed(2)}x`;
+        subRs.textContent = `Swipe · ${Number(layout.touch_rs.sens || 2.5).toFixed(1)}x`;
       }
       const subLs = document.getElementById('xbTouchSubLs');
       if (subLs && layout.touch_ls) {
-        subLs.textContent = `Swipe to steer · ${Number(layout.touch_ls.sens || 1.35).toFixed(2)}x`;
+        subLs.textContent = `Floating pad · ${Number(layout.touch_ls.sens || 2.5).toFixed(1)}x`;
       }
 
       [document.querySelector('#xbTopPresetSelect'), document.querySelector('#xbEditorPresetSelect')].forEach((sel) => {
@@ -25076,6 +25102,10 @@
       const orientKey = getXboxOrientationKey();
       const layout = loadXboxLayout(orientKey);
       if (!layout[ctrlId]) return;
+      if (XB_TOUCH_BOX_IDS.has(ctrlId)) {
+        const defMap = XB_DEFAULT_LAYOUTS[orientKey] || XB_DEFAULT_LAYOUTS.portrait;
+        if (defMap[ctrlId]) layout[ctrlId] = { ...defMap[ctrlId], hidden: false };
+      }
       layout[ctrlId].hidden = false;
       xbSelectedCtrlId = ctrlId;
       saveXboxLayout(orientKey, layout);
@@ -25104,9 +25134,9 @@
       if (!cfg) return;
       const num = Number(rawVal);
       if (!Number.isFinite(num)) return;
-      if (field === 'w') cfg.w = Math.max(14, Math.min(78, Math.round(num)));
-      else if (field === 'h') cfg.h = Math.max(14, Math.min(82, Math.round(num)));
-      else if (field === 'sens') cfg.sens = Math.max(0.5, Math.min(3.0, Math.round(num * 20) / 20));
+      if (field === 'w') cfg.w = Math.max(14, Math.min(100, Math.round(num)));
+      else if (field === 'h') cfg.h = Math.max(14, Math.min(100, Math.round(num)));
+      else if (field === 'sens') cfg.sens = Math.max(0.2, Math.min(10.0, Math.round(num * 10) / 10));
       saveXboxLayout(orientKey, layout);
       applyXboxLayoutToDom();
     }
@@ -25124,8 +25154,8 @@
         el.style.left = `${cfg.x}%`;
         el.style.top = `${cfg.y}%`;
         if (XB_TOUCH_BOX_IDS.has(id)) {
-          el.style.width = `${cfg.w || 34}%`;
-          el.style.height = `${cfg.h || 42}%`;
+          el.style.width = `${cfg.w || 50}%`;
+          el.style.height = `${cfg.h || 100}%`;
           el.style.transform = 'translate(-50%, -50%)';
         } else {
           el.style.transform = `translate(-50%, -50%) scale(${cfg.s})`;
@@ -25310,8 +25340,8 @@
             rPtr = e.pointerId;
             rStartX = e.clientX;
             rStartY = e.clientY;
-            rOrigW = Number(cfg.w || 34);
-            rOrigH = Number(cfg.h || 42);
+            rOrigW = Number(cfg.w || 50);
+            rOrigH = Number(cfg.h || 100);
             shell.classList.add('is-dragging-ctrl');
             try { handleEl.setPointerCapture(e.pointerId); } catch (_) {}
             applyXboxLayoutToDom();
@@ -25326,8 +25356,8 @@
             const orientKey = getXboxOrientationKey();
             const layout = loadXboxLayout(orientKey);
             if (!layout[ctrlId]) return;
-            layout[ctrlId].w = Math.max(14, Math.min(78, Math.round(rOrigW + dwPct)));
-            layout[ctrlId].h = Math.max(14, Math.min(82, Math.round(rOrigH + dhPct)));
+            layout[ctrlId].w = Math.max(14, Math.min(100, Math.round(rOrigW + dwPct)));
+            layout[ctrlId].h = Math.max(14, Math.min(100, Math.round(rOrigH + dhPct)));
             saveXboxLayout(orientKey, layout);
             applyXboxLayoutToDom();
           });
@@ -25456,7 +25486,10 @@
         const area = document.getElementById(areaId);
         if (!area) return;
         const pip = area.querySelector('.xb-touch-pip');
+        const isFloatingStick = axis === 'left';
         let activePtr = null;
+        let anchorX = 0;
+        let anchorY = 0;
         let lastX = 0;
         let lastY = 0;
         let lastTs = 0;
@@ -25499,6 +25532,8 @@
           e.preventDefault();
           e.stopPropagation();
           activePtr = e.pointerId;
+          anchorX = e.clientX;
+          anchorY = e.clientY;
           lastX = e.clientX;
           lastY = e.clientY;
           lastTs = performance.now ? performance.now() : Date.now();
@@ -25513,32 +25548,66 @@
         area.addEventListener('pointermove', (e) => {
           if (activePtr !== e.pointerId || xbEditMode) return;
           e.preventDefault();
+          movePip(e.clientX, e.clientY);
+
+          const layout = loadXboxLayout(getXboxOrientationKey());
+          const sens = Math.max(0.2, Math.min(10.0, Number((layout[ctrlId] && layout[ctrlId].sens) || 2.5)));
+
+          if (isFloatingStick) {
+            // Left Touch Move: floating dynamic thumbstick where higher sens shrinks throw radius
+            const radius = Math.max(12, 130 / sens);
+            const followLimit = radius * 1.15;
+            let ox = e.clientX - anchorX;
+            let oy = e.clientY - anchorY;
+            const dist = Math.hypot(ox, oy);
+            if (dist > followLimit) {
+              const pull = (dist - followLimit) / dist;
+              anchorX += ox * pull;
+              anchorY += oy * pull;
+              ox = e.clientX - anchorX;
+              oy = e.clientY - anchorY;
+            }
+            let nx = Math.max(-1, Math.min(1, ox / radius));
+            let ny = Math.max(-1, Math.min(1, -oy / radius));
+            if (Math.hypot(nx, ny) < 0.05) { nx = 0; ny = 0; }
+            xbState.lx = Math.max(-32768, Math.min(32767, Math.round(nx * 32767)));
+            xbState.ly = Math.max(-32768, Math.min(32767, Math.round(ny * 32767)));
+            scheduleGamepadAxisSend();
+            return;
+          }
+
+          // Right Touch Aim: responsive swipe velocity to right stick with zero idle drift
           const now = performance.now ? performance.now() : Date.now();
-          const dtSec = Math.max(0.004, Math.min(0.08, (now - lastTs) / 1000));
+          const dtSec = Math.max(0.006, Math.min(0.08, (now - lastTs) / 1000));
           const dx = e.clientX - lastX;
           const dy = e.clientY - lastY;
           lastX = e.clientX;
           lastY = e.clientY;
           lastTs = now;
-          movePip(e.clientX, e.clientY);
 
-          const layout = loadXboxLayout(getXboxOrientationKey());
-          const sens = Number((layout[ctrlId] && layout[ctrlId].sens) || 1.35);
-          const rawNx = Math.max(-1, Math.min(1, ((dx / dtSec) * sens) / 1150));
-          const rawNy = Math.max(-1, Math.min(1, ((-dy / dtSec) * sens) / 1150));
-          smoothNx = smoothNx * 0.52 + rawNx * 0.48;
-          smoothNy = smoothNy * 0.52 + rawNy * 0.48;
+          let rxRaw = ((dx / dtSec) * sens) / 260;
+          let ryRaw = ((-dy / dtSec) * sens) / 260;
+          const mag = Math.hypot(rxRaw, ryRaw);
+          if (mag > 0.005) {
+            const clampedMag = Math.min(1, Math.pow(Math.min(mag, 1.6), 0.85));
+            const scale = clampedMag / mag;
+            rxRaw *= scale;
+            ryRaw *= scale;
+          } else {
+            rxRaw = 0;
+            ryRaw = 0;
+          }
+          smoothNx = smoothNx * 0.25 + rxRaw * 0.75;
+          smoothNy = smoothNy * 0.25 + ryRaw * 0.75;
 
-          const ax = Math.max(-32768, Math.min(32767, Math.round(smoothNx * 32767)));
-          const ay = Math.max(-32768, Math.min(32767, Math.round(smoothNy * 32767)));
-          if (axis === 'left') { xbState.lx = ax; xbState.ly = ay; }
-          else { xbState.rx = ax; xbState.ry = ay; }
+          xbState.rx = Math.max(-32768, Math.min(32767, Math.round(smoothNx * 32767)));
+          xbState.ry = Math.max(-32768, Math.min(32767, Math.round(smoothNy * 32767)));
           scheduleGamepadAxisSend();
 
           clearIdleTimer();
           idleTimer = setTimeout(() => {
-            if (activePtr !== null) zeroTouchAxis();
-          }, 48);
+            if (activePtr !== null && !xbEditMode) zeroTouchAxis();
+          }, 55);
         });
 
         const endArea = (e) => {
@@ -25880,16 +25949,16 @@
             </div>
             <div class="xb-editor-touch-grid" id="xbEditorTouchGrid">
               <label class="xb-editor-touch-field">
-                <span class="xb-editor-touch-field-head"><span>Width</span><span id="xbTouchWVal">34%</span></span>
-                <input type="range" id="xbTouchWRange" min="14" max="78" step="1" value="34" oninput="updateSelectedXboxTouchParam('w', this.value)">
+                <span class="xb-editor-touch-field-head"><span>Width</span><span id="xbTouchWVal">50%</span></span>
+                <input type="range" id="xbTouchWRange" min="14" max="100" step="1" value="50" oninput="updateSelectedXboxTouchParam('w', this.value)">
               </label>
               <label class="xb-editor-touch-field">
-                <span class="xb-editor-touch-field-head"><span>Height</span><span id="xbTouchHVal">42%</span></span>
-                <input type="range" id="xbTouchHRange" min="14" max="82" step="1" value="42" oninput="updateSelectedXboxTouchParam('h', this.value)">
+                <span class="xb-editor-touch-field-head"><span>Height</span><span id="xbTouchHVal">100%</span></span>
+                <input type="range" id="xbTouchHRange" min="14" max="100" step="1" value="100" oninput="updateSelectedXboxTouchParam('h', this.value)">
               </label>
               <label class="xb-editor-touch-field">
-                <span class="xb-editor-touch-field-head"><span>Sens</span><span id="xbTouchSensVal">1.35x</span></span>
-                <input type="range" id="xbTouchSensRange" min="0.5" max="3.0" step="0.05" value="1.35" oninput="updateSelectedXboxTouchParam('sens', this.value)">
+                <span class="xb-editor-touch-field-head"><span>Sens</span><span id="xbTouchSensVal">2.5x</span></span>
+                <input type="range" id="xbTouchSensRange" min="0.2" max="10.0" step="0.1" value="2.5" oninput="updateSelectedXboxTouchParam('sens', this.value)">
               </label>
             </div>
             <div class="xb-editor-row is-wrap">
@@ -25916,6 +25985,26 @@
           </div>
 
           <div class="xb-canvas${xbEditMode ? ' is-editing' : ''}" id="xbControllerCanvas">
+            <div class="xb-ctrl-item xb-touch-box-item" data-xb-ctrl="touch_ls">
+              <div class="xb-touch-area" id="xbTouchAreaLs" data-xb-touch-stick="left">
+                <span class="xb-touch-pip"></span>
+                <span class="xb-touch-area-lbl">LS Touch Move</span>
+                <span class="xb-touch-area-sub" id="xbTouchSubLs">Floating pad · 2.5x</span>
+              </div>
+              <div class="xb-resize-handle" data-xb-resize="touch_ls" title="Drag corner to resize">
+                <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M11 3v8H3"/></svg>
+              </div>
+            </div>
+            <div class="xb-ctrl-item xb-touch-box-item" data-xb-ctrl="touch_rs">
+              <div class="xb-touch-area" id="xbTouchAreaRs" data-xb-touch-stick="right">
+                <span class="xb-touch-pip"></span>
+                <span class="xb-touch-area-lbl">RS Touch Aim</span>
+                <span class="xb-touch-area-sub" id="xbTouchSubRs">Swipe · 2.5x</span>
+              </div>
+              <div class="xb-resize-handle" data-xb-resize="touch_rs" title="Drag corner to resize">
+                <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M11 3v8H3"/></svg>
+              </div>
+            </div>
             <div class="xb-ctrl-item" data-xb-ctrl="lt">
               <button type="button" class="xb-shoulder-btn is-trigger" data-xb-trig="lt">LT</button>
             </div>
@@ -25985,26 +26074,6 @@
             </div>
             <div class="xb-ctrl-item" data-xb-ctrl="r3">
               <button type="button" class="xb-thumb-click" data-xb-bit="${XB_BTN.R3}">R3</button>
-            </div>
-            <div class="xb-ctrl-item xb-touch-box-item" data-xb-ctrl="touch_rs">
-              <div class="xb-touch-area" id="xbTouchAreaRs" data-xb-touch-stick="right">
-                <span class="xb-touch-pip"></span>
-                <span class="xb-touch-area-lbl">RS Touch Aim</span>
-                <span class="xb-touch-area-sub" id="xbTouchSubRs">Swipe to look · 1.35x</span>
-              </div>
-              <div class="xb-resize-handle" data-xb-resize="touch_rs" title="Drag corner to resize">
-                <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M11 3v8H3"/></svg>
-              </div>
-            </div>
-            <div class="xb-ctrl-item xb-touch-box-item" data-xb-ctrl="touch_ls">
-              <div class="xb-touch-area" id="xbTouchAreaLs" data-xb-touch-stick="left">
-                <span class="xb-touch-pip"></span>
-                <span class="xb-touch-area-lbl">LS Touch Move</span>
-                <span class="xb-touch-area-sub" id="xbTouchSubLs">Swipe to steer · 1.35x</span>
-              </div>
-              <div class="xb-resize-handle" data-xb-resize="touch_ls" title="Drag corner to resize">
-                <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M11 3v8H3"/></svg>
-              </div>
             </div>
           </div>
         </div>`;
@@ -26186,7 +26255,7 @@
       } catch (_) {}
     };
 
-    const FALLBACK_ANDROID_APP_VERSION = '0.2.21';
+    const FALLBACK_ANDROID_APP_VERSION = '0.2.22';
     let latestAndroidApkUrl = 'https://github.com/Gibranibang/My-Server-Android/releases/latest';
 
     function getInstalledAndroidAppVersion() {
