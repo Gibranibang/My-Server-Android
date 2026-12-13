@@ -1014,6 +1014,28 @@
     }
   }
 
+  function _resolveBackupRouteUrls() {
+    const active = getActiveServer();
+    const candidates = [];
+    const pushUrl = (u) => {
+      const s = String(u || '').trim().replace(/\/+$/, '');
+      if ((s.startsWith('http://') || s.startsWith('https://')) && !candidates.includes(s)) {
+        candidates.push(s);
+      }
+    };
+    pushUrl(window.__MYSERVER_ACTIVE_SERVER_URL__);
+    if (active) {
+      pushUrl(active.active_base_url);
+      pushUrl(active.base_url);
+      pushUrl(active.secondary_base_url);
+    }
+    pushUrl(window.__MYSERVER_ALT_SERVER_URL__);
+    return {
+      primary: candidates[0] || '',
+      fallback: candidates[1] || '',
+    };
+  }
+
   async function saveBackupFormOptions() {
     const enabled = Boolean(document.getElementById('chkBkpAutoEnabled')?.checked);
     const intervalMinutes = Number(document.getElementById('selBkpInterval')?.value || 60);
@@ -1022,10 +1044,7 @@
     const preserveStructure = Boolean(document.getElementById('chkBkpPreserveStructure')?.checked);
     const includeVideos = Boolean(document.getElementById('chkBkpIncludeVideos')?.checked);
 
-    const activeUrl = (typeof window.__MYSERVER_ACTIVE_SERVER_URL__ === 'string' && window.__MYSERVER_ACTIVE_SERVER_URL__)
-      ? window.__MYSERVER_ACTIVE_SERVER_URL__.trim() : '';
-    const altUrl = (typeof window.__MYSERVER_ALT_SERVER_URL__ === 'string' && window.__MYSERVER_ALT_SERVER_URL__)
-      ? window.__MYSERVER_ALT_SERVER_URL__.trim() : '';
+    const routes = _resolveBackupRouteUrls();
     const tok = (typeof authToken !== 'undefined' && authToken) || localStorage.getItem('myserver_auth_token') || '';
 
     try {
@@ -1036,8 +1055,8 @@
         chargingOnly,
         preserveStructure,
         includeVideos,
-        serverUrl: activeUrl,
-        fallbackServerUrl: altUrl,
+        serverUrl: routes.primary,
+        fallbackServerUrl: routes.fallback,
         authToken: tok,
       });
       androidState.backupConfig = updated;
@@ -1060,16 +1079,13 @@
       notify('Grant storage access first to back up media and EXIF data.', 'warn');
       return;
     }
-    const activeUrl = (typeof window.__MYSERVER_ACTIVE_SERVER_URL__ === 'string' && window.__MYSERVER_ACTIVE_SERVER_URL__)
-      ? window.__MYSERVER_ACTIVE_SERVER_URL__.trim() : '';
-    const altUrl = (typeof window.__MYSERVER_ALT_SERVER_URL__ === 'string' && window.__MYSERVER_ALT_SERVER_URL__)
-      ? window.__MYSERVER_ALT_SERVER_URL__.trim() : '';
+    const routes = _resolveBackupRouteUrls();
     const tok = (typeof authToken !== 'undefined' && authToken) || localStorage.getItem('myserver_auth_token') || '';
-    if (!activeUrl || !tok) {
+    if (!routes.primary || !tok) {
       notify('Sign in to a MyServer backend first.', 'warn');
       return;
     }
-    const st = await window.MyServerAndroidBridge.backupStartNow(activeUrl, altUrl, tok);
+    const st = await window.MyServerAndroidBridge.backupStartNow(routes.primary, routes.fallback, tok);
     androidState.backupStatus = st;
     renderBackupStatus(st);
   }

@@ -313,6 +313,7 @@ class NativeBackupService : Service() {
     private val scheduler = Executors.newSingleThreadScheduledExecutor()
     private var scheduledFuture: ScheduledFuture<*>? = null
     private val notifMgr by lazy { getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager }
+    private val activeRouteRef = AtomicReference<String>("")
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -610,6 +611,10 @@ class NativeBackupService : Service() {
         startForegroundCompat("Scanning selected folders...", 0, 0)
         appendLog("Starting scan across ${sourceDirs.size} folder(s)")
 
+        val initialRoute = resolveReachableBase(serverUrl, fallbackUrl, token)
+        activeRouteRef.set(initialRoute)
+        appendLog("Using route: $initialRoute")
+
         val preserveStructure = cfg.optBoolean("preserveStructure", true)
         val includeVideos = cfg.optBoolean("includeVideos", true)
         val targetFolder = cfg.optString("targetFolder", defaultTargetFolder()).ifEmpty { defaultTargetFolder() }
@@ -831,6 +836,17 @@ class NativeBackupService : Service() {
         return md.digest().joinToString("") { "%02x".format(it) }
     }
 
+    private fun buildOrderedCandidates(primaryBase: String, fallbackBase: String): List<String> {
+        val out = ArrayList<String>(3)
+        val cur = activeRouteRef.get().trim().trimEnd('/')
+        if (cur.isNotEmpty() && (cur == primaryBase || cur == fallbackBase)) {
+            out.add(cur)
+        }
+        if (primaryBase.isNotEmpty() && !out.contains(primaryBase)) out.add(primaryBase)
+        if (fallbackBase.isNotEmpty() && !out.contains(fallbackBase)) out.add(fallbackBase)
+        return out
+    }
+
     private fun executeJsonRequest(
         primaryBase: String,
         fallbackBase: String,
@@ -839,11 +855,7 @@ class NativeBackupService : Service() {
         path: String,
         bodyJson: JSONObject?
     ): JSONObject {
-        val candidates = if (fallbackBase.isNotEmpty() && fallbackBase != primaryBase) {
-            listOf(primaryBase, fallbackBase)
-        } else {
-            listOf(primaryBase)
-        }
+        val candidates = buildOrderedCandidates(primaryBase, fallbackBase)
         var lastEx: Exception? = null
         for (base in candidates) {
             var conn: HttpURLConnection? = null
@@ -851,7 +863,7 @@ class NativeBackupService : Service() {
                 val url = URL("$base$path")
                 conn = (url.openConnection() as HttpURLConnection).apply {
                     requestMethod = method
-                    connectTimeout = 15000
+                    connectTimeout = 8000
                     readTimeout = 30000
                     setRequestProperty("Authorization", "Bearer $token")
                     setRequestProperty("Accept", "application/json")
@@ -867,13 +879,19 @@ class NativeBackupService : Service() {
                 val code = conn.responseCode
                 val stream = if (code in 200..299) conn.inputStream else conn.errorStream
                 val rawResp = if (stream != null) BufferedReader(InputStreamReader(stream)).use { it.readText() } else ""
+                if (code in listOf(502, 503, 504) && candidates.size > 1) {
+                    lastEx = RuntimeException("HTTP $code: ${rawResp.take(180)}")
+                    continue
+                }
                 if (code !in 200..299) {
                     throw RuntimeException("HTTP $code: ${rawResp.take(180)}")
                 }
+                if (activeRouteRef.get() != base) {
+                    activeRouteRef.set(base)
+                    appendLog("Backup route switched to $base")
+                }
                 return if (rawResp.trim().isEmpty()) JSONObject() else JSONObject(rawResp)
-            } catch (e: ConnectException) {
-                lastEx = e
-            } catch (e: SocketTimeoutException) {
+            } catch (e: java.io.IOException) {
                 lastEx = e
             } catch (e: Exception) {
                 throw e
@@ -894,9 +912,9 @@ class NativeBackupService : Service() {
     ) {
         val devName = (Build.MODEL ?: "Android Phone").trim().ifEmpty { "Android Phone" }
         val appVer = try {
-            packageManager.getPackageInfo(packageName, 0).versionName ?: "0.2.30"
+            packageManager.getPackageInfo(packageName, 0).versionName ?: "0.2.31"
         } catch (_: Exception) {
-            "0.2.30"
+            "0.2.31"
         }
         val devPayload = JSONObject().apply {
             put("device_id", deviceId)
@@ -905,11 +923,12 @@ class NativeBackupService : Service() {
             put("app_version", appVer)
             put("channel", "android_backup")
         }
-        executeJsonRequest(primaryBase, fallbackBase, token, "POST", "/api/v1/devices/register", devPayload)
+        val devResp = executeJsonRequest(primaryBase, fallbackBase, token, "POST", "/api/v1/devices/register", devPayload)
+        val canonicalDeviceId = devResp.optString("device_id", deviceId).trim().ifEmpty { deviceId }
 
         val taskPayload = JSONObject().apply {
             put("task_id", taskId)
-            put("device_id", deviceId)
+            put("device_id", canonicalDeviceId)
             put("task_name", "$devName Backup")
             put("target_folder", targetFolder)
             put("sync_mode", "one_way")
@@ -939,9 +958,21 @@ class NativeBackupService : Service() {
         }
         val resp = executeJsonRequest(primaryBase, fallbackBase, token, "POST", "/api/v1/backup/check-hashes", payload)
         val out = HashSet<String>()
-        val missing = resp.optJSONArray("missing_or_modified") ?: return out
-        for (i in 0 until missing.length()) {
-            out.add(missing.optString(i, ""))
+        val neededArr = resp.optJSONArray("needed_files")
+        if (neededArr != null) {
+            for (i in 0 until neededArr.length()) {
+                val obj = neededArr.optJSONObject(i)
+                val rel = obj?.optString("relative_path", "")?.trim() ?: neededArr.optString(i, "").trim()
+                if (rel.isNotEmpty()) out.add(rel)
+            }
+            return out
+        }
+        val legacyArr = resp.optJSONArray("missing_or_modified")
+        if (legacyArr != null) {
+            for (i in 0 until legacyArr.length()) {
+                val rel = legacyArr.optString(i, "").trim()
+                if (rel.isNotEmpty()) out.add(rel)
+            }
         }
         return out
     }
@@ -973,7 +1004,6 @@ class NativeBackupService : Service() {
             }
         }
 
-        val activeBase = resolveReachableBase(primaryBase, fallbackBase, token)
         val buf = ByteArray(CHUNK_SIZE_BYTES)
         FileInputStream(item.file).use { fis ->
             for (chunkIdx in 0 until totalChunks) {
@@ -995,7 +1025,7 @@ class NativeBackupService : Service() {
                 }
                 val chunkHash = sha256Bytes(buf, offset)
                 val t0 = System.nanoTime()
-                postChunkMultipart(activeBase, token, uploadId, chunkIdx, chunkHash, buf, offset)
+                postChunkMultipart(primaryBase, fallbackBase, token, uploadId, chunkIdx, chunkHash, buf, offset)
                 val elapsedSec = ((System.nanoTime() - t0).coerceAtLeast(1_000_000L)) / 1e9
                 speedBps.set((offset / elapsedSec).toLong())
                 bytesUploaded.addAndGet(offset.toLong())
@@ -1006,7 +1036,7 @@ class NativeBackupService : Service() {
             put("upload_id", uploadId)
             put("modified_time", item.mtimeSec)
         }
-        executeJsonRequest(activeBase, fallbackBase, token, "POST", "/api/v1/backup/commit-file", commitPayload)
+        executeJsonRequest(primaryBase, fallbackBase, token, "POST", "/api/v1/backup/commit-file", commitPayload)
     }
 
     private fun resolveReachableBase(primaryBase: String, fallbackBase: String, token: String): String {
@@ -1028,7 +1058,8 @@ class NativeBackupService : Service() {
     }
 
     private fun postChunkMultipart(
-        baseUrl: String,
+        primaryBase: String,
+        fallbackBase: String,
         token: String,
         uploadId: String,
         chunkIndex: Int,
@@ -1038,43 +1069,61 @@ class NativeBackupService : Service() {
     ) {
         val boundary = "----MyServerBackupBoundary${UUID.randomUUID().toString().replace("-", "")}"
         val crlf = "\r\n"
-        var conn: HttpURLConnection? = null
-        try {
-            val url = URL("$baseUrl/api/v1/backup/upload-chunk")
-            conn = (url.openConnection() as HttpURLConnection).apply {
-                requestMethod = "POST"
-                doOutput = true
-                connectTimeout = 20000
-                readTimeout = 60000
-                setRequestProperty("Authorization", "Bearer $token")
-                setRequestProperty("Content-Type", "multipart/form-data; boundary=$boundary")
-                setChunkedStreamingMode(65536)
-            }
-            DataOutputStream(conn.outputStream).use { dos ->
-                fun writeFormField(name: String, value: String) {
-                    dos.writeBytes("--$boundary$crlf")
-                    dos.writeBytes("Content-Disposition: form-data; name=\"$name\"$crlf$crlf")
-                    dos.writeBytes("$value$crlf")
+        val candidates = buildOrderedCandidates(primaryBase, fallbackBase)
+        var lastEx: Exception? = null
+        for (baseUrl in candidates) {
+            var conn: HttpURLConnection? = null
+            try {
+                val url = URL("$baseUrl/api/v1/backup/upload-chunk")
+                conn = (url.openConnection() as HttpURLConnection).apply {
+                    requestMethod = "POST"
+                    doOutput = true
+                    connectTimeout = 10000
+                    readTimeout = 60000
+                    setRequestProperty("Authorization", "Bearer $token")
+                    setRequestProperty("Content-Type", "multipart/form-data; boundary=$boundary")
+                    setChunkedStreamingMode(65536)
                 }
-                writeFormField("upload_id", uploadId)
-                writeFormField("chunk_index", chunkIndex.toString())
-                writeFormField("chunk_hash", chunkHash)
+                DataOutputStream(conn.outputStream).use { dos ->
+                    fun writeFormField(name: String, value: String) {
+                        dos.writeBytes("--$boundary$crlf")
+                        dos.writeBytes("Content-Disposition: form-data; name=\"$name\"$crlf$crlf")
+                        dos.writeBytes("$value$crlf")
+                    }
+                    writeFormField("upload_id", uploadId)
+                    writeFormField("chunk_index", chunkIndex.toString())
+                    writeFormField("chunk_hash", chunkHash)
 
-                dos.writeBytes("--$boundary$crlf")
-                dos.writeBytes("Content-Disposition: form-data; name=\"file\"; filename=\"chunk_${chunkIndex}.part\"$crlf")
-                dos.writeBytes("Content-Type: application/octet-stream$crlf$crlf")
-                dos.write(data, 0, length)
-                dos.writeBytes("$crlf--$boundary--$crlf")
-                dos.flush()
+                    dos.writeBytes("--$boundary$crlf")
+                    dos.writeBytes("Content-Disposition: form-data; name=\"file\"; filename=\"chunk_${chunkIndex}.part\"$crlf")
+                    dos.writeBytes("Content-Type: application/octet-stream$crlf$crlf")
+                    dos.write(data, 0, length)
+                    dos.writeBytes("$crlf--$boundary--$crlf")
+                    dos.flush()
+                }
+                val code = conn.responseCode
+                val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+                val raw = if (stream != null) BufferedReader(InputStreamReader(stream)).use { it.readText() } else ""
+                if (code in listOf(502, 503, 504) && candidates.size > 1) {
+                    lastEx = RuntimeException("Chunk $chunkIndex HTTP $code: ${raw.take(150)}")
+                    continue
+                }
+                if (code !in 200..299) {
+                    throw RuntimeException("Chunk $chunkIndex HTTP $code: ${raw.take(150)}")
+                }
+                if (activeRouteRef.get() != baseUrl) {
+                    activeRouteRef.set(baseUrl)
+                    appendLog("Chunk upload route switched to $baseUrl")
+                }
+                return
+            } catch (e: java.io.IOException) {
+                lastEx = e
+            } catch (e: Exception) {
+                throw e
+            } finally {
+                conn?.disconnect()
             }
-            val code = conn.responseCode
-            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
-            val raw = if (stream != null) BufferedReader(InputStreamReader(stream)).use { it.readText() } else ""
-            if (code !in 200..299) {
-                throw RuntimeException("Chunk $chunkIndex HTTP $code: ${raw.take(150)}")
-            }
-        } finally {
-            conn?.disconnect()
         }
+        throw lastEx ?: RuntimeException("Chunk $chunkIndex upload failed on all routes")
     }
 }
