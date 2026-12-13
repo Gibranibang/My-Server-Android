@@ -5900,7 +5900,10 @@
       min-height: 0;
     }
     #remoteTouchpadModal.is-gamepad-fullscreen .xb-editor-dropdown {
-      max-height: min(36dvh, 152px);
+      max-height: min(44dvh, 178px);
+    }
+    #remoteTouchpadModal.is-gamepad-fullscreen #xbTabPanelAdd .xb-editor-dropdown {
+      max-height: min(46dvh, 186px);
     }
     @media (max-height: 460px) {
       #remoteTouchpadModal.is-gamepad-fullscreen .xb-editor-bar.is-visible {
@@ -5910,7 +5913,10 @@
         max-height: calc(100dvh - 12px);
       }
       #remoteTouchpadModal.is-gamepad-fullscreen .xb-editor-dropdown {
-        max-height: min(36dvh, 136px);
+        max-height: min(40dvh, 148px);
+      }
+      #remoteTouchpadModal.is-gamepad-fullscreen #xbTabPanelAdd .xb-editor-dropdown {
+        max-height: min(42dvh, 152px);
       }
     }
     #remoteTouchpadModal.is-gamepad-fullscreen .xb-shell.is-dragging-ctrl .xb-editor-bar.is-visible {
@@ -6083,6 +6089,147 @@
       min-width: 44px;
       flex-shrink: 0;
     }
+    #remoteTouchpadModal.is-gamepad-fullscreen .xb-editor-bar.is-visible.is-collapsed,
+    .xb-editor-bar.is-collapsed {
+      display: none !important;
+    }
+    .xb-editor-tabs {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 4px;
+      padding: 3px;
+      border-radius: 10px;
+      background: var(--seg-track);
+      border: 1px solid var(--line);
+    }
+    .xb-editor-tab {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      height: 28px;
+      padding: 0 6px;
+      border-radius: 7px;
+      border: 0;
+      background: transparent;
+      color: var(--ink-subtle);
+      font-size: 11px;
+      font-weight: 700;
+      cursor: pointer;
+      white-space: nowrap;
+      transform: none !important;
+      transition: background-color 110ms ease, color 110ms ease;
+    }
+    .xb-editor-tab:hover {
+      color: var(--ink);
+      background: var(--bg-card);
+    }
+    .xb-editor-tab.is-active {
+      background: var(--accent);
+      color: var(--btn-primary-ink);
+    }
+    .xb-editor-tab-panel {
+      display: none;
+      flex-direction: column;
+      gap: 6px;
+      min-width: 0;
+    }
+    .xb-editor-tab-panel.is-active {
+      display: flex;
+    }
+    #xbTabPanelAdd .xb-editor-dropdown {
+      display: flex;
+      padding: 0;
+      border: 0;
+      background: transparent;
+      max-height: min(46dvh, 210px);
+    }
+    #xbTabPanelTools .xb-editor-dropdown {
+      display: flex;
+      padding: 0;
+      border: 0;
+      background: transparent;
+      max-height: min(46dvh, 210px);
+    }
+    .xb-editor-icon-btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 30px;
+      height: 30px;
+      min-width: 30px;
+      padding: 0;
+      border-radius: 8px;
+      border: 1px solid var(--line-strong);
+      background: var(--bg-card);
+      color: var(--ink-subtle);
+      cursor: pointer;
+      flex-shrink: 0;
+      transform: none !important;
+      transition: border-color 110ms ease, background-color 110ms ease, color 110ms ease;
+    }
+    .xb-editor-icon-btn:hover:not(:disabled) {
+      border-color: var(--accent-border);
+      background: var(--accent-soft);
+      color: var(--ink);
+    }
+    .xb-editor-icon-btn:disabled {
+      opacity: 0.42;
+      cursor: not-allowed;
+    }
+    .xb-editor-icon-btn.is-active,
+    .xb-editor-btn.is-active {
+      border-color: #f59e0b;
+      background: rgba(245, 158, 11, 0.14);
+      color: #d97706;
+    }
+    .xb-editor-edge-tab {
+      display: none;
+      position: absolute;
+      z-index: 46;
+      align-items: center;
+      justify-content: center;
+      gap: 4px;
+      min-width: 38px;
+      min-height: 38px;
+      padding: 6px 8px;
+      border: 1px solid var(--accent-border);
+      background: var(--bg-surface);
+      color: var(--ink);
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.28);
+      cursor: grab;
+      touch-action: none;
+      user-select: none;
+      font-size: 11px;
+      font-weight: 800;
+    }
+    .xb-editor-edge-tab:active { cursor: grabbing; }
+    .xb-shell.is-editing.is-editor-collapsed .xb-editor-edge-tab,
+    .xb-editor-edge-tab.is-visible {
+      display: inline-flex;
+    }
+    .xb-editor-edge-tab[data-edge="left"] {
+      border-left: 0;
+      border-radius: 0 999px 999px 0;
+    }
+    .xb-editor-edge-tab[data-edge="right"] {
+      border-right: 0;
+      border-radius: 999px 0 0 999px;
+    }
+    .xb-editor-edge-tab[data-edge="top"] {
+      border-top: 0;
+      border-radius: 0 0 999px 999px;
+    }
+    .xb-editor-edge-tab[data-edge="bottom"] {
+      border-bottom: 0;
+      border-radius: 999px 999px 0 0;
+    }
+    .xb-editor-edge-tab svg {
+      transition: transform 140ms ease;
+    }
+    .xb-editor-edge-tab[data-edge="left"] svg { transform: rotate(0deg); }
+    .xb-editor-edge-tab[data-edge="right"] svg { transform: rotate(180deg); }
+    .xb-editor-edge-tab[data-edge="top"] svg { transform: rotate(90deg); }
+    .xb-editor-edge-tab[data-edge="bottom"] svg { transform: rotate(-90deg); }
     .xb-confirm-panel {
       display: none;
       flex-direction: column;
@@ -6582,6 +6729,14 @@
     .xb-canvas.is-editing .xb-ctrl-item.is-selected {
       outline: 2.5px solid var(--accent);
       background: var(--accent-soft);
+      z-index: 6;
+    }
+    .xb-canvas.is-editing .xb-ctrl-item.is-locked {
+      outline: 1.5px dashed rgba(245, 158, 11, 0.85);
+    }
+    .xb-canvas.is-editing .xb-ctrl-item.is-selected.is-locked {
+      outline: 2.5px solid #f59e0b;
+      background: rgba(245, 158, 11, 0.14);
       z-index: 6;
     }
     .xb-canvas.is-editing .xb-touch-box-item.is-selected {
@@ -25238,6 +25393,7 @@
         out[k] = {
           ...d,
           hidden: Boolean(d.hidden),
+          locked: Boolean(d.locked),
           opacity: typeof d.opacity === 'number' ? d.opacity : (prof.touchIds.has(k) ? 0.78 : 1.0),
           shape: prof.noShapeIds.has(k) ? undefined : (d.shape || prof.defaultShapes[k] || 'circle'),
         };
@@ -25262,6 +25418,7 @@
           if (Number.isFinite(s)) out[k].s = Math.max(0.6, Math.min(1.6, s));
           if (Number.isFinite(op)) out[k].opacity = Math.max(0.2, Math.min(1.0, Math.round(op * 20) / 20));
           if (typeof raw.hidden === 'boolean') out[k].hidden = raw.hidden;
+          if (typeof raw.locked === 'boolean') out[k].locked = raw.locked;
           if (!prof.noShapeIds.has(k) && typeof raw.shape === 'string' && ['circle', 'square', 'rect'].includes(raw.shape)) {
             out[k].shape = raw.shape;
           }
@@ -25298,6 +25455,7 @@
               opacity: Number.isFinite(op) ? Math.max(0.2, Math.min(1.0, Math.round(op * 20) / 20)) : 1.0,
               shape,
               hidden: Boolean(raw.hidden),
+              locked: Boolean(raw.locked),
             };
             dupCount += 1;
           });
@@ -25975,6 +26133,8 @@
     }
 
     function openXboxPresetNamePrompt(mode) {
+      setXboxEditorCollapsed(false);
+      switchXboxEditorTab('preset');
       xbPresetInlineMode = mode === 'rename' ? 'rename' : 'new';
       const wrap = document.querySelector('#xbPresetInlineForm');
       const inp = document.querySelector('#xbPresetNameInput');
@@ -26082,6 +26242,8 @@
       const sensVal = document.getElementById('xbTouchSensVal');
       const hideBtn = document.getElementById('xbEditorHideBtn');
       const dupBtn = document.getElementById('xbEditorDupBtn');
+      const lockBtn = document.getElementById('xbEditorLockBtn');
+      const lockTextBtn = document.getElementById('xbEditorLockTextBtn');
 
       if (!layout[xbSelectedCtrlId] || layout[xbSelectedCtrlId].hidden) {
         const firstVis = Object.keys(layout).find((k) => !layout[k].hidden);
@@ -26090,11 +26252,26 @@
       const cfg = layout[xbSelectedCtrlId] || null;
       const baseId = getBaseCtrlId(xbSelectedCtrlId);
       const hasVisibleSel = Boolean(cfg && !cfg.hidden);
+      const isLocked = Boolean(hasVisibleSel && cfg && cfg.locked);
       const isTouchBox = hasVisibleSel && prof.touchIds.has(baseId);
       const supportsShape = hasVisibleSel && !prof.noShapeIds.has(baseId);
       const canDup = hasVisibleSel && ctrlType === 'pc' && canDuplicatePcControl(xbSelectedCtrlId);
 
       if (selEl) selEl.textContent = hasVisibleSel ? getCtrlDisplayLabel(ctrlType, xbSelectedCtrlId) : 'No control';
+      if (lockBtn) {
+        lockBtn.disabled = !hasVisibleSel;
+        lockBtn.classList.toggle('is-active', isLocked);
+        lockBtn.setAttribute('aria-pressed', isLocked ? 'true' : 'false');
+        lockBtn.title = isLocked ? 'Unlock button position' : 'Lock button position';
+        lockBtn.innerHTML = isLocked
+          ? '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>'
+          : '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 9.9-1"/></svg>';
+      }
+      if (lockTextBtn) {
+        lockTextBtn.disabled = !hasVisibleSel;
+        lockTextBtn.classList.toggle('is-active', isLocked);
+        lockTextBtn.textContent = isLocked ? 'Unlock Pos' : 'Lock Pos';
+      }
       if (hideBtn) {
         hideBtn.disabled = !hasVisibleSel;
         hideBtn.textContent = (ctrlType === 'pc' && isDuplicateCtrlId(xbSelectedCtrlId)) ? 'Delete Copy' : 'Hide';
@@ -26253,6 +26430,9 @@
     }
 
     let xbPendingConfirmFn = null;
+    let xbActiveEditorTab = 'control';
+    let xbEditorCollapsed = false;
+    let xbEdgeDock = { edge: 'left', pct: 46 };
 
     function closeXboxConfirmDialog() {
       xbPendingConfirmFn = null;
@@ -26261,7 +26441,7 @@
     }
 
     function openXboxConfirmDialog({ title, message, confirmLabel, onConfirm }) {
-      closeEditorSubMenus();
+      setXboxEditorCollapsed(false);
       cancelXboxPresetNamePrompt();
       const panel = document.getElementById('xbConfirmPanel');
       const ttl = document.getElementById('xbConfirmTitle');
@@ -26286,15 +26466,93 @@
       xbAddMenuOpen = false;
       xbToolsMenuOpen = false;
       xbShareMenuOpen = false;
-      ['xbAddCtrlMenu', 'xbEditorToolsMenu', 'xbPresetShareMenu'].forEach((id) => {
-        const el = document.getElementById(id);
-        if (el) el.classList.remove('is-open');
-      });
+      const share = document.getElementById('xbPresetShareMenu');
+      if (share) share.classList.remove('is-open');
       closeXboxConfirmDialog();
     }
 
+    function applyXboxEdgeTabPosition() {
+      const tab = document.getElementById('xbEditorEdgeTab');
+      if (!tab) return;
+      const edge = ['left', 'right', 'top', 'bottom'].includes(xbEdgeDock.edge) ? xbEdgeDock.edge : 'left';
+      const pct = Math.max(12, Math.min(88, Number(xbEdgeDock.pct) || 46));
+      tab.setAttribute('data-edge', edge);
+      tab.classList.toggle('is-visible', Boolean(xbEditMode && xbEditorCollapsed));
+      tab.style.left = '';
+      tab.style.right = '';
+      tab.style.top = '';
+      tab.style.bottom = '';
+      tab.style.transform = '';
+      if (edge === 'left') {
+        tab.style.left = '0px';
+        tab.style.top = `${pct}%`;
+        tab.style.transform = 'translateY(-50%)';
+      } else if (edge === 'right') {
+        tab.style.right = '0px';
+        tab.style.top = `${pct}%`;
+        tab.style.transform = 'translateY(-50%)';
+      } else if (edge === 'top') {
+        tab.style.top = '0px';
+        tab.style.left = `${pct}%`;
+        tab.style.transform = 'translateX(-50%)';
+      } else {
+        tab.style.bottom = '0px';
+        tab.style.left = `${pct}%`;
+        tab.style.transform = 'translateX(-50%)';
+      }
+    }
+
+    function setXboxEditorCollapsed(collapsed) {
+      xbEditorCollapsed = Boolean(collapsed && xbEditMode);
+      if (xbEditorCollapsed) closeXboxConfirmDialog();
+      const shell = document.getElementById('xbControllerShell');
+      const bar = document.getElementById('xbEditorBar');
+      if (shell) shell.classList.toggle('is-editor-collapsed', xbEditorCollapsed);
+      if (bar) bar.classList.toggle('is-collapsed', xbEditorCollapsed);
+      applyXboxEdgeTabPosition();
+      if (!xbEditorCollapsed && typeof requestAnimationFrame === 'function') requestAnimationFrame(clampXboxEditorBarInViewport);
+    }
+
+    function switchXboxEditorTab(tabId) {
+      const allowed = ['control', 'add', 'preset', 'tools'];
+      const next = allowed.includes(tabId) ? tabId : 'control';
+      xbActiveEditorTab = next;
+      xbAddMenuOpen = next === 'add';
+      xbToolsMenuOpen = next === 'tools';
+      closeXboxConfirmDialog();
+      const bar = document.getElementById('xbEditorBar');
+      if (bar) {
+        bar.querySelectorAll('.xb-editor-tab[data-xb-tab]').forEach((btn) => {
+          const active = btn.getAttribute('data-xb-tab') === next;
+          btn.classList.toggle('is-active', active);
+          btn.setAttribute('aria-selected', active ? 'true' : 'false');
+        });
+        ['control', 'add', 'preset', 'tools'].forEach((id) => {
+          const cap = id.charAt(0).toUpperCase() + id.slice(1);
+          const panel = document.getElementById(`xbTabPanel${cap}`);
+          if (panel) panel.classList.toggle('is-active', id === next);
+        });
+      }
+      if (next === 'add') syncXboxEditorControls();
+      if (typeof requestAnimationFrame === 'function') requestAnimationFrame(clampXboxEditorBarInViewport);
+    }
+
+    function toggleSelectedCtrlLock() {
+      const ctrlType = getActiveControllerType();
+      const orientKey = getXboxOrientationKey();
+      const layout = loadCtrlLayout(orientKey, ctrlType);
+      const cfg = layout[xbSelectedCtrlId];
+      if (!cfg) return;
+      cfg.locked = !Boolean(cfg.locked);
+      saveCtrlLayout(orientKey, layout, ctrlType);
+      applyXboxLayoutToDom();
+      if (typeof showToast === 'function') {
+        showToast(cfg.locked ? 'Position locked' : 'Position unlocked', 'ok');
+      }
+    }
+
     function clampXboxEditorBarInViewport() {
-      if (!remoteGamepadFullscreen) return;
+      if (!remoteGamepadFullscreen || xbEditorCollapsed) return;
       const bar = document.getElementById('xbEditorBar');
       const shell = document.getElementById('xbControllerShell');
       if (!bar || !shell) return;
@@ -26315,26 +26573,22 @@
     }
 
     function toggleXboxAddMenu(forceOpen) {
-      const next = typeof forceOpen === 'boolean' ? forceOpen : !xbAddMenuOpen;
-      closeEditorSubMenus();
-      xbAddMenuOpen = next;
-      const box = document.getElementById('xbAddCtrlMenu');
-      if (box) box.classList.toggle('is-open', xbAddMenuOpen);
-      if (xbAddMenuOpen && typeof requestAnimationFrame === 'function') requestAnimationFrame(clampXboxEditorBarInViewport);
+      setXboxEditorCollapsed(false);
+      const next = typeof forceOpen === 'boolean' ? forceOpen : xbActiveEditorTab !== 'add';
+      switchXboxEditorTab(next ? 'add' : 'control');
     }
 
     function toggleXboxToolsMenu(forceOpen) {
-      const next = typeof forceOpen === 'boolean' ? forceOpen : !xbToolsMenuOpen;
-      closeEditorSubMenus();
-      xbToolsMenuOpen = next;
-      const tools = document.getElementById('xbEditorToolsMenu');
-      if (tools) tools.classList.toggle('is-open', xbToolsMenuOpen);
-      if (xbToolsMenuOpen && typeof requestAnimationFrame === 'function') requestAnimationFrame(clampXboxEditorBarInViewport);
+      setXboxEditorCollapsed(false);
+      const next = typeof forceOpen === 'boolean' ? forceOpen : xbActiveEditorTab !== 'tools';
+      switchXboxEditorTab(next ? 'tools' : 'control');
     }
 
     function toggleXboxShareMenu(forceOpen) {
+      setXboxEditorCollapsed(false);
+      switchXboxEditorTab('preset');
       const next = typeof forceOpen === 'boolean' ? forceOpen : !xbShareMenuOpen;
-      closeEditorSubMenus();
+      closeXboxConfirmDialog();
       xbShareMenuOpen = next;
       const el = document.getElementById('xbPresetShareMenu');
       if (el) el.classList.toggle('is-open', xbShareMenuOpen);
@@ -26355,6 +26609,7 @@
       xbSelectedCtrlId = ctrlId;
       saveCtrlLayout(orientKey, layout, ctrlType);
       closeEditorSubMenus();
+      switchXboxEditorTab('control');
       applyXboxLayoutToDom();
     }
 
@@ -26493,12 +26748,14 @@
           }
         }
         el.classList.toggle('is-selected', xbEditMode && id === xbSelectedCtrlId);
+        el.classList.toggle('is-locked', xbEditMode && Boolean(cfg.locked));
       });
       syncXboxEditorControls();
     }
 
     function toggleXboxEditMode(forceState) {
       xbEditMode = typeof forceState === 'boolean' ? forceState : !xbEditMode;
+      xbEditorCollapsed = false;
       if (!xbEditMode) {
         closeEditorSubMenus();
         cancelXboxPresetNamePrompt();
@@ -26514,6 +26771,8 @@
       if (canvas) canvas.classList.toggle('is-editing', xbEditMode);
       if (bar) bar.classList.toggle('is-visible', xbEditMode);
       if (btn) btn.classList.toggle('is-active', xbEditMode);
+      setXboxEditorCollapsed(false);
+      if (xbEditMode) switchXboxEditorTab('control');
       applyXboxLayoutToDom();
       if (getActiveControllerType() === 'xbox') syncXboxGyroLifecycle();
     }
@@ -26622,6 +26881,74 @@
         grip.addEventListener('lostpointercapture', endBarDrag);
       }
 
+      const edgeTab = document.getElementById('xbEditorEdgeTab');
+      if (edgeTab && edgeTab.dataset.bound !== '1') {
+        edgeTab.dataset.bound = '1';
+        let edgePtr = null;
+        let edgeMoved = false;
+        let startX = 0;
+        let startY = 0;
+        edgeTab.addEventListener('pointerdown', (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          edgePtr = e.pointerId;
+          edgeMoved = false;
+          startX = e.clientX;
+          startY = e.clientY;
+          try { edgeTab.setPointerCapture(e.pointerId); } catch (_) {}
+        });
+        edgeTab.addEventListener('pointermove', (e) => {
+          if (edgePtr !== e.pointerId) return;
+          const dx = e.clientX - startX;
+          const dy = e.clientY - startY;
+          if (!edgeMoved && Math.hypot(dx, dy) < 6) return;
+          edgeMoved = true;
+          e.preventDefault();
+          const sRect = shell.getBoundingClientRect();
+          if (!sRect.width || !sRect.height) return;
+          const x = Math.max(18, Math.min(sRect.width - 18, e.clientX - sRect.left));
+          const y = Math.max(18, Math.min(sRect.height - 18, e.clientY - sRect.top));
+          edgeTab.style.right = '';
+          edgeTab.style.bottom = '';
+          edgeTab.style.left = `${x}px`;
+          edgeTab.style.top = `${y}px`;
+          edgeTab.style.transform = 'translate(-50%, -50%)';
+        });
+        const finishEdge = (e) => {
+          if (edgePtr !== e.pointerId) return;
+          edgePtr = null;
+          if (!edgeMoved) {
+            setXboxEditorCollapsed(false);
+            return;
+          }
+          const sRect = shell.getBoundingClientRect();
+          if (!sRect.width || !sRect.height) {
+            applyXboxEdgeTabPosition();
+            return;
+          }
+          const rx = Math.max(0, Math.min(sRect.width, e.clientX - sRect.left));
+          const ry = Math.max(0, Math.min(sRect.height, e.clientY - sRect.top));
+          const dLeft = rx;
+          const dRight = sRect.width - rx;
+          const dTop = ry;
+          const dBottom = sRect.height - ry;
+          const m = Math.min(dLeft, dRight, dTop, dBottom);
+          if (m === dLeft) {
+            xbEdgeDock = { edge: 'left', pct: (ry / sRect.height) * 100 };
+          } else if (m === dRight) {
+            xbEdgeDock = { edge: 'right', pct: (ry / sRect.height) * 100 };
+          } else if (m === dTop) {
+            xbEdgeDock = { edge: 'top', pct: (rx / sRect.width) * 100 };
+          } else {
+            xbEdgeDock = { edge: 'bottom', pct: (rx / sRect.width) * 100 };
+          }
+          applyXboxEdgeTabPosition();
+        };
+        edgeTab.addEventListener('pointerup', finishEdge);
+        edgeTab.addEventListener('pointercancel', finishEdge);
+        edgeTab.addEventListener('lostpointercapture', finishEdge);
+      }
+
       const canvas = document.getElementById('xbControllerCanvas');
       if (canvas) {
         let dragPtr = null;
@@ -26633,9 +26960,18 @@
             if (e.target && e.target.closest && e.target.closest('[data-xb-resize]')) return;
             e.preventDefault();
             e.stopPropagation();
+            const targetCtrlId = itemEl.getAttribute('data-xb-ctrl');
+            xbSelectedCtrlId = targetCtrlId || getActiveCtrlProfile().defaultSelected;
+            const ctrlType = getActiveControllerType();
+            const layout = loadCtrlLayout(getXboxOrientationKey(), ctrlType);
+            const curCfg = layout[xbSelectedCtrlId];
+            if (curCfg && curCfg.locked) {
+              applyXboxLayoutToDom();
+              if (typeof showToast === 'function') showToast('Position locked - unlock to move', 'info');
+              return;
+            }
             dragPtr = e.pointerId;
-            dragCtrlId = itemEl.getAttribute('data-xb-ctrl');
-            xbSelectedCtrlId = dragCtrlId || getActiveCtrlProfile().defaultSelected;
+            dragCtrlId = targetCtrlId;
             shell.classList.add('is-dragging-ctrl');
             try { itemEl.setPointerCapture(e.pointerId); } catch (_) {}
             applyXboxLayoutToDom();
@@ -26682,7 +27018,7 @@
             const ctrlType = getActiveControllerType();
             const layout = loadCtrlLayout(getXboxOrientationKey(), ctrlType);
             const cfg = layout[ctrlId];
-            if (!cfg) return;
+            if (!cfg || cfg.locked) return;
             rPtr = e.pointerId;
             rStartX = e.clientX;
             rStartY = e.clientY;
@@ -27754,20 +28090,35 @@
             <div class="xb-gyro-slider-row"><span>Smoothing</span><input type="range" id="xbGyroSmoothRange" min="0" max="75" step="5" value="32" oninput="updateXboxGyroConfig({smoothing:Number(this.value)/100})"><span id="xbGyroSmoothVal">32%</span></div>
           </div>
 
-          <div class="xb-editor-bar${xbEditMode ? ' is-visible' : ''}" id="xbEditorBar">
+          <button type="button" class="xb-editor-edge-tab${xbEditMode && xbEditorCollapsed ? ' is-visible' : ''}" id="xbEditorEdgeTab" data-edge="left" title="Expand Editor">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="9 18 15 12 9 6"/></svg>
+          </button>
+          <div class="xb-editor-bar${xbEditMode ? ' is-visible' : ''}${xbEditorCollapsed ? ' is-collapsed' : ''}" id="xbEditorBar">
             <div class="xb-editor-row">
               <span class="xb-editor-grip" id="xbEditorGrip" title="Drag editor bar">
                 <svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="9" cy="6" r="1.6"/><circle cx="15" cy="6" r="1.6"/><circle cx="9" cy="12" r="1.6"/><circle cx="15" cy="12" r="1.6"/><circle cx="9" cy="18" r="1.6"/><circle cx="15" cy="18" r="1.6"/></svg>
               </span>
               <span class="xb-editor-sel" id="xbEditorSelLabel" style="flex:1 1 auto;min-width:64px;max-width:none;">Button</span>
+              <button type="button" class="xb-editor-icon-btn" id="xbEditorLockBtn" title="Lock button position" aria-pressed="false" onclick="toggleSelectedCtrlLock()">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 9.9-1"/></svg>
+              </button>
+              <button type="button" class="xb-editor-icon-btn" id="xbEditorCollapseBtn" title="Dock editor to screen edge" onclick="setXboxEditorCollapsed(true)">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="4 14 10 14 10 20"/><polyline points="20 10 14 10 14 4"/><line x1="14" y1="10" x2="21" y2="3"/><line x1="3" y1="21" x2="10" y2="14"/></svg>
+              </button>
+              <button type="button" class="xb-editor-btn is-primary" onclick="toggleXboxEditMode(false)">Done</button>
+            </div>
+            <div class="xb-editor-tabs" role="tablist" aria-label="Editor sections">
+              <button type="button" class="xb-editor-tab${xbActiveEditorTab === 'control' ? ' is-active' : ''}" data-xb-tab="control" role="tab" aria-selected="${xbActiveEditorTab === 'control' ? 'true' : 'false'}" onclick="switchXboxEditorTab('control')">Control</button>
+              <button type="button" class="xb-editor-tab${xbActiveEditorTab === 'add' ? ' is-active' : ''}" data-xb-tab="add" role="tab" aria-selected="${xbActiveEditorTab === 'add' ? 'true' : 'false'}" onclick="switchXboxEditorTab('add')">+ Add</button>
+              <button type="button" class="xb-editor-tab${xbActiveEditorTab === 'preset' ? ' is-active' : ''}" data-xb-tab="preset" role="tab" aria-selected="${xbActiveEditorTab === 'preset' ? 'true' : 'false'}" onclick="switchXboxEditorTab('preset')">Preset</button>
+              <button type="button" class="xb-editor-tab${xbActiveEditorTab === 'tools' ? ' is-active' : ''}" data-xb-tab="tools" role="tab" aria-selected="${xbActiveEditorTab === 'tools' ? 'true' : 'false'}" onclick="switchXboxEditorTab('tools')">Tools</button>
+            </div>
+            <div class="xb-editor-tab-panel${xbActiveEditorTab === 'control' ? ' is-active' : ''}" id="xbTabPanelControl" role="tabpanel">
               <div class="xb-editor-slider-wrap" id="xbEditorScaleWrap">
+                <span class="t-meta" style="font-size:10px;font-weight:700;min-width:30px;">Size</span>
                 <input type="range" id="xbEditorSizeRange" min="60" max="160" step="5" value="100" oninput="updateSelectedXboxButtonScale(this.value)">
                 <span class="t-meta" id="xbEditorSizeVal" style="font-size:11px;min-width:34px;text-align:right;">100%</span>
               </div>
-              <button type="button" class="xb-editor-btn" onclick="toggleXboxAddMenu()">+ Add</button>
-              <button type="button" class="xb-editor-btn is-primary" onclick="toggleXboxEditMode(false)">Done</button>
-            </div>
-            <div class="xb-editor-section">
               <div class="xb-editor-style-row" id="xbEditorStyleRow">
                 <div class="xb-shape-seg" id="xbShapeSeg" role="group" aria-label="Button shape">
                   <button type="button" class="xb-shape-btn" data-shape="circle" title="Circle" onclick="updateSelectedCtrlShape('circle')">
@@ -27801,24 +28152,69 @@
                 </label>
               </div>
               <div class="xb-editor-row is-wrap">
-                <span class="xb-editor-tag">Control</span>
+                <button type="button" class="xb-editor-btn" id="xbEditorLockTextBtn" onclick="toggleSelectedCtrlLock()">Lock Pos</button>
                 <button type="button" class="xb-editor-btn" id="xbEditorDupBtn" style="display:none;" onclick="duplicateSelectedPcControl()">Duplicate</button>
                 <button type="button" class="xb-editor-btn" onclick="resetSelectedXboxButton()">Reset</button>
                 <button type="button" class="xb-editor-btn is-danger" id="xbEditorHideBtn" onclick="hideSelectedXboxControl()">Hide</button>
               </div>
             </div>
-            <div class="xb-editor-section">
+            <div class="xb-editor-tab-panel${xbActiveEditorTab === 'add' ? ' is-active' : ''}" id="xbTabPanelAdd" role="tabpanel">
+              <div class="xb-editor-dropdown" id="xbAddCtrlMenu"></div>
+            </div>
+            <div class="xb-editor-tab-panel${xbActiveEditorTab === 'preset' ? ' is-active' : ''}" id="xbTabPanelPreset" role="tabpanel">
               <div class="xb-editor-row is-wrap">
-                <span class="xb-editor-tag">Preset</span>
                 <select class="xb-preset-select" id="xbEditorPresetSelect" style="flex:1 1 88px;max-width:none;" aria-label="Controller Preset" onchange="selectXboxPreset(this.value)"></select>
                 <button type="button" class="xb-editor-btn" onclick="openXboxPresetNamePrompt('new')">+ New</button>
                 <button type="button" class="xb-editor-btn" onclick="toggleXboxShareMenu()">Share</button>
-                <button type="button" class="xb-editor-btn" onclick="toggleXboxToolsMenu()">Tools</button>
               </div>
               <div class="xb-editor-row is-wrap" id="xbPresetCustomActions" style="display:none;">
-                <span class="xb-editor-tag" style="visibility:hidden;">Preset</span>
                 <button type="button" class="xb-editor-btn" id="xbPresetRenameBtn" onclick="openXboxPresetNamePrompt('rename')">Rename</button>
                 <button type="button" class="xb-editor-btn is-danger" id="xbPresetDeleteBtn" onclick="deleteActiveXboxPreset()">Delete Preset</button>
+              </div>
+              <div class="xb-preset-inline-form" id="xbPresetInlineForm">
+                <input type="text" id="xbPresetNameInput" maxlength="28" placeholder="Preset name" onkeydown="if(event.key==='Enter'){event.preventDefault();commitXboxPresetNamePrompt();}else if(event.key==='Escape'){cancelXboxPresetNamePrompt();}">
+                <button type="button" class="xb-editor-btn is-primary" onclick="commitXboxPresetNamePrompt()">Save</button>
+                <button type="button" class="xb-editor-btn" onclick="cancelXboxPresetNamePrompt()">Cancel</button>
+              </div>
+              <div class="xb-editor-dropdown" id="xbPresetShareMenu">
+                <div class="xb-editor-row is-wrap" style="justify-content:space-between;">
+                  <button type="button" class="xb-editor-btn is-primary" onclick="generatePresetShareCode()">Get Share Code</button>
+                  <button type="button" class="xb-editor-btn" onclick="copyPresetJsonExport()">Copy JSON</button>
+                </div>
+                <div class="xb-editor-row" id="xbShareCodeRow" style="display:none;justify-content:space-between;">
+                  <span class="xb-share-code-pill" id="xbShareCodeOutput">MS-XXXXXX</span>
+                  <button type="button" class="xb-editor-btn" onclick="copyPresetShareCode()">Copy Code</button>
+                </div>
+                <div class="xb-editor-row">
+                  <input type="text" id="xbShareImportInput" placeholder="Paste Share Code (MS-...) or JSON" style="flex:1;min-width:0;min-height:30px;padding:0 8px;border-radius:8px;border:1px solid var(--line-strong);background:var(--bg-surface);color:var(--ink);font-size:11px;">
+                  <button type="button" class="xb-editor-btn is-primary" onclick="importPresetFromCodeOrJson()">Import</button>
+                </div>
+              </div>
+            </div>
+            <div class="xb-editor-tab-panel${xbActiveEditorTab === 'tools' ? ' is-active' : ''}" id="xbTabPanelTools" role="tabpanel">
+              <div class="xb-editor-dropdown" id="xbEditorToolsMenu">
+                <div class="xb-editor-row is-wrap">
+                  ${isXbox ? `<button type="button" class="xb-editor-btn" onclick="toggleXboxToolsMenu(false);toggleXboxGyroPopover()">Gyro</button>` : ''}
+                  <button type="button" class="xb-editor-btn js-xb-fs-toggle" onclick="toggleXboxToolsMenu(false);setGamepadFullscreen(!remoteGamepadFullscreen)">${remoteGamepadFullscreen ? 'Exit FS' : 'Landscape'}</button>
+                  <button type="button" class="xb-editor-btn" onclick="resetSelectedXboxButton()">Reset Btn</button>
+                  <button type="button" class="xb-editor-btn is-danger" onclick="resetAllXboxLayout()">Reset All</button>
+                </div>
+                <div class="xb-tools-check-list">
+                  <label class="xb-tools-check-item">
+                    <span>Vibrate on press</span>
+                    <input type="checkbox" id="xbToolVibrateChk" ${prefs.vibrate ? 'checked' : ''} onchange="updateRemoteCtrlPref('vibrate', this.checked)">
+                  </label>
+                  ${!isXbox ? `
+                    <label class="xb-tools-check-item">
+                      <span>Aim while holding LMB</span>
+                      <input type="checkbox" id="xbToolAimLmbChk" ${prefs.aimOnLmb ? 'checked' : ''} onchange="updateRemoteCtrlPref('aimOnLmb', this.checked)">
+                    </label>
+                    <label class="xb-tools-check-item">
+                      <span>Aim while holding RMB</span>
+                      <input type="checkbox" id="xbToolAimRmbChk" ${prefs.aimOnRmb ? 'checked' : ''} onchange="updateRemoteCtrlPref('aimOnRmb', this.checked)">
+                    </label>
+                  ` : ''}
+                </div>
               </div>
             </div>
             <div class="xb-confirm-panel" id="xbConfirmPanel" role="alertdialog" aria-modal="false">
@@ -27828,50 +28224,6 @@
                 <button type="button" class="xb-editor-btn" onclick="closeXboxConfirmDialog()">Cancel</button>
                 <button type="button" class="xb-editor-btn is-danger-solid" id="xbConfirmOkBtn" onclick="commitXboxConfirmDialog()">Confirm</button>
               </div>
-            </div>
-            <div class="xb-editor-dropdown" id="xbPresetShareMenu">
-              <div class="xb-editor-row is-wrap" style="justify-content:space-between;">
-                <button type="button" class="xb-editor-btn is-primary" onclick="generatePresetShareCode()">Get Share Code</button>
-                <button type="button" class="xb-editor-btn" onclick="copyPresetJsonExport()">Copy JSON</button>
-              </div>
-              <div class="xb-editor-row" id="xbShareCodeRow" style="display:none;justify-content:space-between;">
-                <span class="xb-share-code-pill" id="xbShareCodeOutput">MS-XXXXXX</span>
-                <button type="button" class="xb-editor-btn" onclick="copyPresetShareCode()">Copy Code</button>
-              </div>
-              <div class="xb-editor-row">
-                <input type="text" id="xbShareImportInput" placeholder="Paste Share Code (MS-...) or JSON" style="flex:1;min-width:0;min-height:30px;padding:0 8px;border-radius:8px;border:1px solid var(--line-strong);background:var(--bg-surface);color:var(--ink);font-size:11px;">
-                <button type="button" class="xb-editor-btn is-primary" onclick="importPresetFromCodeOrJson()">Import</button>
-              </div>
-            </div>
-            <div class="xb-editor-dropdown" id="xbEditorToolsMenu">
-              <div class="xb-editor-row is-wrap">
-                ${isXbox ? `<button type="button" class="xb-editor-btn" onclick="toggleXboxToolsMenu(false);toggleXboxGyroPopover()">Gyro</button>` : ''}
-                <button type="button" class="xb-editor-btn js-xb-fs-toggle" onclick="toggleXboxToolsMenu(false);setGamepadFullscreen(!remoteGamepadFullscreen)">${remoteGamepadFullscreen ? 'Exit FS' : 'Landscape'}</button>
-                <button type="button" class="xb-editor-btn" onclick="resetSelectedXboxButton()">Reset Btn</button>
-                <button type="button" class="xb-editor-btn is-danger" onclick="resetAllXboxLayout()">Reset All</button>
-              </div>
-              <div class="xb-tools-check-list">
-                <label class="xb-tools-check-item">
-                  <span>Vibrate on press</span>
-                  <input type="checkbox" id="xbToolVibrateChk" ${prefs.vibrate ? 'checked' : ''} onchange="updateRemoteCtrlPref('vibrate', this.checked)">
-                </label>
-                ${!isXbox ? `
-                  <label class="xb-tools-check-item">
-                    <span>Aim while holding LMB</span>
-                    <input type="checkbox" id="xbToolAimLmbChk" ${prefs.aimOnLmb ? 'checked' : ''} onchange="updateRemoteCtrlPref('aimOnLmb', this.checked)">
-                  </label>
-                  <label class="xb-tools-check-item">
-                    <span>Aim while holding RMB</span>
-                    <input type="checkbox" id="xbToolAimRmbChk" ${prefs.aimOnRmb ? 'checked' : ''} onchange="updateRemoteCtrlPref('aimOnRmb', this.checked)">
-                  </label>
-                ` : ''}
-              </div>
-            </div>
-            <div class="xb-editor-dropdown" id="xbAddCtrlMenu"></div>
-            <div class="xb-preset-inline-form" id="xbPresetInlineForm">
-              <input type="text" id="xbPresetNameInput" maxlength="28" placeholder="Preset name" onkeydown="if(event.key==='Enter'){event.preventDefault();commitXboxPresetNamePrompt();}else if(event.key==='Escape'){cancelXboxPresetNamePrompt();}">
-              <button type="button" class="xb-editor-btn is-primary" onclick="commitXboxPresetNamePrompt()">Save</button>
-              <button type="button" class="xb-editor-btn" onclick="cancelXboxPresetNamePrompt()">Cancel</button>
             </div>
           </div>
 
@@ -28059,7 +28411,7 @@
       } catch (_) {}
     };
 
-    const FALLBACK_ANDROID_APP_VERSION = '0.2.28';
+    const FALLBACK_ANDROID_APP_VERSION = '0.2.29';
     let latestAndroidApkUrl = 'https://github.com/Gibranibang/My-Server-Android/releases/latest';
 
     function getInstalledAndroidAppVersion() {
