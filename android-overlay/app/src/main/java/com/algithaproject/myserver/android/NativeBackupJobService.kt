@@ -19,7 +19,7 @@ class NativeBackupJobService : JobService() {
                 return false
             }
             val svcIntent = Intent(applicationContext, NativeBackupService::class.java).apply {
-                action = NativeBackupService.ACTION_START_NOW
+                action = NativeBackupService.ACTION_SCHEDULED_RUN
             }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 applicationContext.startForegroundService(svcIntent)

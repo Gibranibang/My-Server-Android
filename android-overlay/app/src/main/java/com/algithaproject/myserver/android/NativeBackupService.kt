@@ -71,6 +71,7 @@ class NativeBackupService : Service() {
 
     companion object {
         const val ACTION_START_NOW = "com.algithaproject.myserver.BACKUP_START_NOW"
+        const val ACTION_SCHEDULED_RUN = "com.algithaproject.myserver.BACKUP_SCHEDULED_RUN"
         const val ACTION_PAUSE = "com.algithaproject.myserver.BACKUP_PAUSE"
         const val ACTION_RESUME = "com.algithaproject.myserver.BACKUP_RESUME"
         const val ACTION_STOP = "com.algithaproject.myserver.BACKUP_STOP"
@@ -222,7 +223,7 @@ class NativeBackupService : Service() {
             }
         }
 
-        private fun syncPeriodicJobScheduler(ctx: Context) {
+        private fun syncPeriodicJobScheduler(ctx: Context, forceReschedule: Boolean = false) {
             try {
                 val appCtx = ctx.applicationContext
                 val js = appCtx.getSystemService(Context.JOB_SCHEDULER_SERVICE) as? JobScheduler ?: return
@@ -232,15 +233,29 @@ class NativeBackupService : Service() {
                     return
                 }
                 val intervalMin = cfg.optInt("intervalMinutes", 60).coerceIn(15, 1440).toLong()
+                val periodMs = intervalMin * 60_000L
                 val wifiOnly = cfg.optBoolean("wifiOnly", true)
                 val chargingOnly = cfg.optBoolean("chargingOnly", false)
+                val netType = if (wifiOnly) JobInfo.NETWORK_TYPE_UNMETERED else JobInfo.NETWORK_TYPE_ANY
+
+                if (!forceReschedule && Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                    val existing = js.getPendingJob(JOB_ID_PERIODIC)
+                    if (existing != null &&
+                        existing.intervalMillis == periodMs &&
+                        existing.isRequireCharging == chargingOnly &&
+                        existing.networkType == netType
+                    ) {
+                        return
+                    }
+                }
+
                 val builder = JobInfo.Builder(
                     JOB_ID_PERIODIC,
                     ComponentName(appCtx, NativeBackupJobService::class.java)
                 )
-                    .setRequiredNetworkType(if (wifiOnly) JobInfo.NETWORK_TYPE_UNMETERED else JobInfo.NETWORK_TYPE_ANY)
+                    .setRequiredNetworkType(netType)
                     .setRequiresCharging(chargingOnly)
-                    .setPeriodic(intervalMin * 60_000L)
+                    .setPeriodic(periodMs)
                     .setPersisted(true)
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                     builder.setRequiresBatteryNotLow(true)
@@ -544,7 +559,11 @@ class NativeBackupService : Service() {
                 if (tok.isNotEmpty()) storeEncryptedToken(ctx, tok)
             }
             ed.apply()
-            syncPeriodicJobScheduler(ctx)
+            val scheduleChanged = incoming.has("enabled") ||
+                incoming.has("intervalMinutes") ||
+                incoming.has("wifiOnly") ||
+                incoming.has("chargingOnly")
+            syncPeriodicJobScheduler(ctx, forceReschedule = scheduleChanged)
             return getConfigJson(ctx)
         }
 
@@ -757,7 +776,29 @@ class NativeBackupService : Service() {
                 pauseRequested.set(false)
                 startForegroundCompat("Preparing native backup...", 0, 0)
                 triggerBackupRun(manual = true, retryOnlyFailed = false)
-                reschedulePeriodicIfEnabled()
+                return START_STICKY
+            }
+            ACTION_SCHEDULED_RUN -> {
+                val cfg = getConfigJson(this)
+                if (!cfg.optBoolean("enabled", false)) {
+                    syncPeriodicJobScheduler(this)
+                    if (!runActive.get()) stopSelf()
+                    return START_NOT_STICKY
+                }
+                if (runActive.get()) {
+                    return START_STICKY
+                }
+                val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                val intervalMin = cfg.optInt("intervalMinutes", 60).coerceIn(15, 1440).toLong()
+                val cooldownMs = (intervalMin * 60_000L * 8L) / 10L
+                val lastRun = maxOf(lastRunAt, prefs.getLong("lastRunAt", 0L))
+                if (lastRun > 0L && (System.currentTimeMillis() - lastRun) < cooldownMs) {
+                    return START_NOT_STICKY
+                }
+                stopRequested.set(false)
+                pauseRequested.set(false)
+                startForegroundCompat("Preparing scheduled backup...", 0, 0)
+                triggerBackupRun(manual = false, retryOnlyFailed = false)
                 return START_STICKY
             }
             ACTION_RETRY_FAILED -> {
@@ -1616,9 +1657,9 @@ class NativeBackupService : Service() {
     ): String {
         val devName = (Build.MODEL ?: "Android Phone").trim().ifEmpty { "Android Phone" }
         val appVer = try {
-            packageManager.getPackageInfo(packageName, 0).versionName ?: "0.2.35"
+            packageManager.getPackageInfo(packageName, 0).versionName ?: "0.2.36"
         } catch (_: Exception) {
-            "0.2.35"
+            "0.2.36"
         }
         val devPayload = JSONObject().apply {
             put("device_id", deviceId)
