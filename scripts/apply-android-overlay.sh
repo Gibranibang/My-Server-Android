@@ -134,6 +134,13 @@ if app_el is not None:
         svc.set(attr("exported"), "false")
         svc.set(attr("foregroundServiceType"), "dataSync")
 
+    if ".NativeBackupJobService" not in existing_services:
+        svc = ET.SubElement(app_el, "service")
+        svc.set(attr("name"), ".NativeBackupJobService")
+        svc.set(attr("permission"), "android.permission.BIND_JOB_SERVICE")
+        svc.set(attr("enabled"), "true")
+        svc.set(attr("exported"), "false")
+
     if ".ClipboardSyncService" not in existing_services:
         svc = ET.SubElement(app_el, "service")
         svc.set(attr("name"), ".ClipboardSyncService")
@@ -314,15 +321,6 @@ dependencies {
 }
 EOF
     echo "Added AndroidX Media3 1.4.1 dependencies to ${APP_GRADLE}."
-  fi
-  if ! grep -q "androidx.work:work-runtime-ktx" "${APP_GRADLE}"; then
-    cat >> "${APP_GRADLE}" <<'EOF'
-
-dependencies {
-    implementation("androidx.work:work-runtime-ktx:2.9.1")
-}
-EOF
-    echo "Added AndroidX WorkManager 2.9.1 dependency to ${APP_GRADLE}."
   fi
 fi
 

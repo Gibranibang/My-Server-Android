@@ -5,6 +5,9 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.app.job.JobInfo
+import android.app.job.JobScheduler
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
@@ -21,11 +24,6 @@ import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
 import androidx.core.app.NotificationCompat
-import androidx.work.Constraints
-import androidx.work.ExistingPeriodicWorkPolicy
-import androidx.work.NetworkType
-import androidx.work.PeriodicWorkRequestBuilder
-import androidx.work.WorkManager
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedReader
@@ -84,7 +82,7 @@ class NativeBackupService : Service() {
         private const val NOTIF_ID = 4902
         private const val PREFS_NAME = "myserver_native_backup_prefs"
         private const val HASH_CACHE_FILE = "backup_hash_cache.tsv"
-        private const val WORK_NAME_PERIODIC = "myserver_native_backup_periodic"
+        private const val JOB_ID_PERIODIC = 4903
         private const val KEYSTORE_PROVIDER = "AndroidKeyStore"
         private const val KEYSTORE_ALIAS = "myserver_backup_token_key"
         private const val PREF_AUTH_TOKEN_PLAIN = "authToken"
@@ -161,7 +159,7 @@ class NativeBackupService : Service() {
                     .build()
                 kg.init(spec)
                 kg.generateKey()
-            } catch (_: Exception) {
+            } catch (_: Throwable) {
                 null
             }
         }
@@ -187,7 +185,7 @@ class NativeBackupService : Service() {
                             .remove(PREF_AUTH_TOKEN_PLAIN)
                             .apply()
                         return
-                    } catch (_: Exception) {
+                    } catch (_: Throwable) {
                     }
                 }
                 prefs.edit().putString(PREF_AUTH_TOKEN_PLAIN, clean).apply()
@@ -212,7 +210,7 @@ class NativeBackupService : Service() {
                                 if (plain.isNotEmpty()) return plain
                             }
                         }
-                    } catch (_: Exception) {
+                    } catch (_: Throwable) {
                     }
                 }
                 val legacyPlain = prefs.getString(PREF_AUTH_TOKEN_PLAIN, "")?.trim().orEmpty()
@@ -224,31 +222,31 @@ class NativeBackupService : Service() {
             }
         }
 
-        private fun syncPeriodicWorkManager(ctx: Context) {
+        private fun syncPeriodicJobScheduler(ctx: Context) {
             try {
-                val cfg = getConfigJson(ctx)
-                val wm = WorkManager.getInstance(ctx.applicationContext)
+                val appCtx = ctx.applicationContext
+                val js = appCtx.getSystemService(Context.JOB_SCHEDULER_SERVICE) as? JobScheduler ?: return
+                val cfg = getConfigJson(appCtx)
                 if (!cfg.optBoolean("enabled", false)) {
-                    wm.cancelUniqueWork(WORK_NAME_PERIODIC)
+                    js.cancel(JOB_ID_PERIODIC)
                     return
                 }
                 val intervalMin = cfg.optInt("intervalMinutes", 60).coerceIn(15, 1440).toLong()
                 val wifiOnly = cfg.optBoolean("wifiOnly", true)
                 val chargingOnly = cfg.optBoolean("chargingOnly", false)
-                val constraints = Constraints.Builder()
-                    .setRequiredNetworkType(if (wifiOnly) NetworkType.UNMETERED else NetworkType.CONNECTED)
-                    .setRequiresCharging(chargingOnly)
-                    .setRequiresBatteryNotLow(true)
-                    .build()
-                val req = PeriodicWorkRequestBuilder<NativeBackupWorker>(intervalMin, TimeUnit.MINUTES)
-                    .setConstraints(constraints)
-                    .build()
-                wm.enqueueUniquePeriodicWork(
-                    WORK_NAME_PERIODIC,
-                    ExistingPeriodicWorkPolicy.UPDATE,
-                    req
+                val builder = JobInfo.Builder(
+                    JOB_ID_PERIODIC,
+                    ComponentName(appCtx, NativeBackupJobService::class.java)
                 )
-            } catch (_: Exception) {
+                    .setRequiredNetworkType(if (wifiOnly) JobInfo.NETWORK_TYPE_UNMETERED else JobInfo.NETWORK_TYPE_ANY)
+                    .setRequiresCharging(chargingOnly)
+                    .setPeriodic(intervalMin * 60_000L)
+                    .setPersisted(true)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    builder.setRequiresBatteryNotLow(true)
+                }
+                js.schedule(builder.build())
+            } catch (_: Throwable) {
             }
         }
 
@@ -495,7 +493,7 @@ class NativeBackupService : Service() {
             obj.put("deviceId", deviceId)
             obj.put("serverUrl", prefs.getString("serverUrl", "") ?: "")
             obj.put("fallbackServerUrl", prefs.getString("fallbackServerUrl", "") ?: "")
-            obj.put("hasAuthToken", loadDecryptedToken(ctx).isNotEmpty())
+            obj.put("hasAuthToken", !prefs.getString(PREF_AUTH_TOKEN_ENC, "").isNullOrBlank() || !prefs.getString(PREF_AUTH_TOKEN_PLAIN, "").isNullOrBlank())
             obj.put("lastRunAt", prefs.getLong("lastRunAt", 0L))
             obj.put("lastSuccessAt", prefs.getLong("lastSuccessAt", 0L))
             return obj
@@ -546,7 +544,7 @@ class NativeBackupService : Service() {
                 if (tok.isNotEmpty()) storeEncryptedToken(ctx, tok)
             }
             ed.apply()
-            syncPeriodicWorkManager(ctx)
+            syncPeriodicJobScheduler(ctx)
             return getConfigJson(ctx)
         }
 
@@ -873,7 +871,7 @@ class NativeBackupService : Service() {
             scheduledFuture = null
         } catch (_: Exception) {
         }
-        syncPeriodicWorkManager(this)
+        syncPeriodicJobScheduler(this)
     }
 
     private fun isLanHost(baseUrl: String): Boolean {
@@ -1618,9 +1616,9 @@ class NativeBackupService : Service() {
     ): String {
         val devName = (Build.MODEL ?: "Android Phone").trim().ifEmpty { "Android Phone" }
         val appVer = try {
-            packageManager.getPackageInfo(packageName, 0).versionName ?: "0.2.34"
+            packageManager.getPackageInfo(packageName, 0).versionName ?: "0.2.35"
         } catch (_: Exception) {
-            "0.2.34"
+            "0.2.35"
         }
         val devPayload = JSONObject().apply {
             put("device_id", deviceId)
