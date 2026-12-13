@@ -45,6 +45,7 @@ import java.util.ArrayDeque
 import java.util.Date
 import java.util.Locale
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.Executors
 import java.util.concurrent.Future
@@ -120,6 +121,7 @@ class NativeBackupService : Service() {
         private val pauseRequested = AtomicBoolean(false)
         private val stopRequested = AtomicBoolean(false)
         private val runActive = AtomicBoolean(false)
+        private val activeWorkerFiles = ConcurrentHashMap<Int, JSONObject>()
         private val cachedLocalFoldersJson = AtomicReference<String>("[]")
         private val localScanExecutor = Executors.newSingleThreadExecutor()
 
@@ -607,11 +609,17 @@ class NativeBackupService : Service() {
                 val arr = JSONArray()
                 for (l in logsQueue) arr.put(l)
 
+                val activeWorkersArr = JSONArray()
+                activeWorkerFiles.entries.sortedBy { it.key }.forEach { entry ->
+                    activeWorkersArr.put(JSONObject(entry.value.toString()))
+                }
+
                 return JSONObject().apply {
                     put("state", currentState)
                     put("running", runActive.get())
                     put("paused", pauseRequested.get())
                     put("currentFile", currentFile)
+                    put("activeWorkers", activeWorkersArr)
                     put("progressPct", pct)
                     put("filesScanned", filesScanned)
                     put("filesTotal", filesTotal)
@@ -1090,6 +1098,7 @@ class NativeBackupService : Service() {
             speedBps.set(0L)
             lastError = ""
         }
+        activeWorkerFiles.clear()
         startForegroundCompat(
             if (retryOnlyFailed) "Preparing failed files..." else "Scanning selected folders...",
             0,
@@ -1288,6 +1297,12 @@ class NativeBackupService : Service() {
                         currentFile = item.file.name
                         filesUploaded + filesSkipped + 1
                     }
+                    activeWorkerFiles[wIdx] = JSONObject().apply {
+                        put("worker", wIdx)
+                        put("name", item.file.name)
+                        put("pct", 0)
+                        put("state", "uploading")
+                    }
                     updateNotification(
                         "Backing up ($doneCount/$totalUploadItems)",
                         item.file.name,
@@ -1297,7 +1312,7 @@ class NativeBackupService : Service() {
                     )
                     reportLiveProgress(force = false)
                     try {
-                        uploadItemWithRecovery(serverUrl, fallbackUrl, token, taskId, item, activeChunkBytes)
+                        uploadItemWithRecovery(serverUrl, fallbackUrl, token, taskId, item, activeChunkBytes, wIdx)
                         removeFailedItem(this, item.file.absolutePath)
                         synchronized(statusLock) { filesUploaded++ }
                         appendLog("Uploaded: ${item.relativePath}")
@@ -1350,6 +1365,8 @@ class NativeBackupService : Service() {
                             appendLog("Failed (${item.file.name}): $reason")
                             reportLiveProgress(force = false)
                         }
+                    } finally {
+                        activeWorkerFiles.remove(wIdx)
                     }
                 }
             })
@@ -1363,6 +1380,7 @@ class NativeBackupService : Service() {
                 }
             }
         } finally {
+            activeWorkerFiles.clear()
             uploadPool.shutdownNow()
         }
 
@@ -1404,10 +1422,11 @@ class NativeBackupService : Service() {
         token: String,
         taskId: String,
         item: ScanItem,
-        chunkSizeBytes: Int
+        chunkSizeBytes: Int,
+        workerIdx: Int = -1
     ) {
         try {
-            uploadItemChunked(primaryBase, fallbackBase, token, taskId, item, chunkSizeBytes, forceReset = false)
+            uploadItemChunked(primaryBase, fallbackBase, token, taskId, item, chunkSizeBytes, forceReset = false, workerIdx = workerIdx)
         } catch (e: BackupHttpException) {
             if (e.httpCode == 400 && !stopRequested.get()) {
                 appendLog("Resetting stale session for ${item.file.name}")
@@ -1415,7 +1434,7 @@ class NativeBackupService : Service() {
                 item.sha256 = freshHash
                 putCachedSha256(this, item.file, freshHash)
                 saveHashCache(this)
-                uploadItemChunked(primaryBase, fallbackBase, token, taskId, item, chunkSizeBytes, forceReset = true)
+                uploadItemChunked(primaryBase, fallbackBase, token, taskId, item, chunkSizeBytes, forceReset = true, workerIdx = workerIdx)
             } else {
                 throw e
             }
@@ -1657,9 +1676,9 @@ class NativeBackupService : Service() {
     ): String {
         val devName = (Build.MODEL ?: "Android Phone").trim().ifEmpty { "Android Phone" }
         val appVer = try {
-            packageManager.getPackageInfo(packageName, 0).versionName ?: "0.2.36"
+            packageManager.getPackageInfo(packageName, 0).versionName ?: "0.2.37"
         } catch (_: Exception) {
-            "0.2.36"
+            "0.2.37"
         }
         val devPayload = JSONObject().apply {
             put("device_id", deviceId)
@@ -1730,7 +1749,8 @@ class NativeBackupService : Service() {
         taskId: String,
         item: ScanItem,
         chunkSizeBytes: Int,
-        forceReset: Boolean = false
+        forceReset: Boolean = false,
+        workerIdx: Int = -1
     ) {
         val totalChunks = ((item.fileSize + chunkSizeBytes - 1L) / chunkSizeBytes).toInt().coerceAtLeast(1)
         val initPayload = JSONObject().apply {
@@ -1772,10 +1792,28 @@ class NativeBackupService : Service() {
 
                 if (alreadyUploaded.contains(chunkIdx)) {
                     bytesUploaded.addAndGet(offset.toLong())
+                    if (workerIdx >= 0) {
+                        val wPct = ((totalBytesRead * 100L) / item.fileSize.coerceAtLeast(1L)).toInt().coerceIn(0, 100)
+                        activeWorkerFiles[workerIdx] = JSONObject().apply {
+                            put("worker", workerIdx)
+                            put("name", item.file.name)
+                            put("pct", wPct)
+                            put("state", "uploading")
+                        }
+                    }
                     continue
                 }
                 val chunkHash = sha256Bytes(buf, offset)
                 postChunkWithRetry(primaryBase, fallbackBase, token, uploadId, chunkIdx, chunkHash, buf, offset)
+                if (workerIdx >= 0) {
+                    val wPct = ((totalBytesRead * 100L) / item.fileSize.coerceAtLeast(1L)).toInt().coerceIn(0, 100)
+                    activeWorkerFiles[workerIdx] = JSONObject().apply {
+                        put("worker", workerIdx)
+                        put("name", item.file.name)
+                        put("pct", wPct)
+                        put("state", "uploading")
+                    }
+                }
                 reportLiveProgress(force = false)
             }
         }

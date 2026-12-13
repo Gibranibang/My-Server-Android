@@ -2108,7 +2108,8 @@
       overflow: hidden;
       display: flex;
       flex-direction: column;
-      justify-content: center;
+      justify-content: flex-start;
+      gap: 6px;
     }
     #dashTransferCard,
     #dashTransferCard .w-content,
@@ -2131,6 +2132,7 @@
       flex-shrink: 0;
     }
     #dashTransferCard .w-title {
+      font-size: 13px;
       min-width: 0;
       overflow: hidden;
       text-overflow: ellipsis;
@@ -2138,8 +2140,13 @@
     }
     #xfer-speed {
       flex-shrink: 0;
+      max-width: 68px;
+      overflow: hidden;
+      text-overflow: ellipsis;
       white-space: nowrap;
+      font-size: 11px;
       font-variant-numeric: tabular-nums;
+      text-align: right;
     }
     .w-row1 #dashDisksList {
       max-height: 114px;
@@ -2660,8 +2667,8 @@
     .transfer-active {
       display: flex;
       flex-direction: column;
-      gap: 8px;
-      padding-bottom: 8px;
+      gap: 5px;
+      padding-bottom: 6px;
       border-bottom: 1px solid var(--line);
       min-width: 0;
       max-width: 100%;
@@ -2670,9 +2677,64 @@
     }
     .transfer-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: 12px; min-width: 0; width: 100%; }
     .transfer-head .file-name { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    .transfer-head .w-meta { flex-shrink: 0; white-space: nowrap; }
+    .transfer-head .w-meta { flex-shrink: 0; white-space: nowrap; font-variant-numeric: tabular-nums; }
     .transfer-actions { display: flex; align-items: center; justify-content: space-between; gap: 6px; flex-wrap: wrap; min-width: 0; max-width: 100%; }
-    .transfer-actions .w-meta { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .transfer-actions .w-meta { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; }
+    .transfer-workers {
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+      min-width: 0;
+      max-width: 100%;
+      overflow: hidden;
+      flex-shrink: 0;
+    }
+    .transfer-worker-row {
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+      min-width: 0;
+      max-width: 100%;
+      overflow: hidden;
+    }
+    .transfer-worker-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      min-width: 0;
+      width: 100%;
+      font-size: 11px;
+      line-height: 1.25;
+    }
+    .transfer-worker-head .file-name {
+      min-width: 0;
+      flex: 1;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      color: var(--ink-muted);
+      font-weight: 500;
+    }
+    .transfer-worker-head .kv-val {
+      flex-shrink: 0;
+      font-size: 10.5px;
+      font-variant-numeric: tabular-nums;
+      color: var(--ink-subtle);
+    }
+    .transfer-mini-track {
+      width: 100%;
+      height: 3px;
+      border-radius: 999px;
+      background: var(--dot-empty);
+      overflow: hidden;
+    }
+    .transfer-mini-fill {
+      height: 100%;
+      border-radius: 999px;
+      background: var(--accent);
+      transition: width 180ms ease;
+    }
     #dashTransferBody .kv-list { min-width: 0; max-width: 100%; overflow: hidden; }
     #dashTransferBody .kv-row { min-width: 0; width: 100%; gap: 6px; overflow: hidden; }
     #dashTransferBody .kv-row .file-name { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -12646,14 +12708,16 @@
       return {
         isLocalBackup: true,
         device_id: devId || 'this_device',
-        device_name: 'This Phone Backup',
+        device_name: 'Phone Backup',
         task_id: taskId,
         state,
         progress_pct: Math.max(0, Math.min(100, Math.round(Number(st.progressPct) || 0))),
         files_uploaded: Number(st.filesUploaded) || 0,
+        files_skipped: Number(st.filesSkipped) || 0,
         files_total: Number(st.filesTotal) || 0,
         speed_bps: Number(st.speedBps) || 0,
         current_file: String(st.currentFile || ''),
+        active_workers: Array.isArray(st.activeWorkers) ? st.activeWorkers : [],
       };
     }
 
@@ -12690,16 +12754,6 @@
       if (active && activeView !== 'home') {
         const prefix = active.paused ? t('paused') : t('upload');
         hudText.textContent = `${prefix}: ${Math.round(active.progress || 0)}%`;
-        hudPill.classList.add('visible');
-        return;
-      }
-
-      const localBkp = getActiveLocalBackupEntry();
-      const remotes = getFilteredRemoteTransfers(localBkp);
-      const anyBackup = localBkp || remotes.find((r) => r && r.state !== 'completed');
-      if (anyBackup && activeView !== 'home') {
-        const label = anyBackup.isLocalBackup ? 'Backup' : (anyBackup.device_name || 'Sync');
-        hudText.textContent = `${label}: ${Math.max(0, Math.min(100, Math.round(Number(anyBackup.progress_pct) || 0)))}%`;
         hudPill.classList.add('visible');
         return;
       }
@@ -12873,15 +12927,41 @@
 
         const actions = document.createElement('div');
         actions.className = 'transfer-actions';
-        const subText = primary.current_file
-          ? `${backupStateShortLabel(primary.state)}: ${primary.current_file}`
-          : (primary.files_total > 0 ? `${primary.files_uploaded || 0}/${primary.files_total} files` : backupStateShortLabel(primary.state));
+        const doneFiles = (Number(primary.files_uploaded) || 0) + (Number(primary.files_skipped) || 0);
+        const subText = primary.files_total > 0
+          ? `${doneFiles}/${primary.files_total} files`
+          : backupStateShortLabel(primary.state);
         actions.innerHTML = `<span class="w-meta">${escapeHtml(subText)}</span>`;
         activeBox.appendChild(actions);
         bodyEl.appendChild(activeBox);
 
-        const rest = deviceEntries.slice(1, 4);
-        if (rest.length) {
+        const activeWorkers = Array.isArray(primary.active_workers)
+          ? primary.active_workers.filter((w) => w && w.name).slice(0, 2)
+          : [];
+        const rest = deviceEntries.slice(1, 3);
+        if (activeWorkers.length) {
+          const workersBox = document.createElement('div');
+          workersBox.className = 'transfer-workers' + (primary.isLocalBackup ? ' transfer-clickable' : '');
+          if (primary.isLocalBackup && window.MyServerAndroidUI && typeof window.MyServerAndroidUI.openBackupView === 'function') {
+            workersBox.onclick = () => window.MyServerAndroidUI.openBackupView();
+          }
+          activeWorkers.forEach((w) => {
+            const wRow = document.createElement('div');
+            wRow.className = 'transfer-worker-row';
+            const wPct = Math.max(0, Math.min(100, Math.round(Number(w.pct) || 0)));
+            wRow.innerHTML = `
+              <div class="transfer-worker-head">
+                <span class="file-name">${escapeHtml(String(w.name || 'File'))}</span>
+                <span class="kv-val">${wPct}%</span>
+              </div>
+              <div class="transfer-mini-track" aria-hidden="true">
+                <div class="transfer-mini-fill" style="width:${wPct}%"></div>
+              </div>
+            `;
+            workersBox.appendChild(wRow);
+          });
+          bodyEl.appendChild(workersBox);
+        } else if (rest.length) {
           const list = document.createElement('div');
           list.className = 'kv-list';
           rest.forEach((d) => {
@@ -12890,7 +12970,7 @@
             const pR = Math.max(0, Math.min(100, Math.round(Number(d.progress_pct) || 0)));
             const statusCls = d.state === 'completed' ? 'status-done' : (d.state === 'error' ? 'status-err' : '');
             const valTxt = d.state === 'completed' ? t('done') : `${pR}%`;
-            const nameTxt = d.current_file ? `${d.device_name} · ${d.current_file}` : d.device_name;
+            const nameTxt = d.current_file ? `${d.device_name} | ${d.current_file}` : d.device_name;
             row.innerHTML = `<span class="file-name">${escapeHtml(nameTxt)}</span><span class="kv-val ${statusCls}">${escapeHtml(valTxt)}</span>`;
             if (d.isLocalBackup && window.MyServerAndroidUI && typeof window.MyServerAndroidUI.openBackupView === 'function') {
               row.onclick = () => window.MyServerAndroidUI.openBackupView();
@@ -12898,6 +12978,22 @@
             list.appendChild(row);
           });
           bodyEl.appendChild(list);
+        } else if (primary.current_file) {
+          const workersBox = document.createElement('div');
+          workersBox.className = 'transfer-workers' + (primary.isLocalBackup ? ' transfer-clickable' : '');
+          if (primary.isLocalBackup && window.MyServerAndroidUI && typeof window.MyServerAndroidUI.openBackupView === 'function') {
+            workersBox.onclick = () => window.MyServerAndroidUI.openBackupView();
+          }
+          const wRow = document.createElement('div');
+          wRow.className = 'transfer-worker-row';
+          wRow.innerHTML = `
+            <div class="transfer-worker-head">
+              <span class="file-name">${escapeHtml(primary.current_file)}</span>
+              <span class="kv-val">${escapeHtml(backupStateShortLabel(primary.state))}</span>
+            </div>
+          `;
+          workersBox.appendChild(wRow);
+          bodyEl.appendChild(workersBox);
         }
       }
 
@@ -28875,7 +28971,7 @@
       } catch (_) {}
     };
 
-    const FALLBACK_ANDROID_APP_VERSION = '0.2.36';
+    const FALLBACK_ANDROID_APP_VERSION = '0.2.37';
     let latestAndroidApkUrl = 'https://github.com/Gibranibang/My-Server-Android/releases/latest';
 
     function getInstalledAndroidAppVersion() {
