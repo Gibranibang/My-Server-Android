@@ -87,6 +87,8 @@ class NativeBackupService : Service() {
         private val pauseRequested = AtomicBoolean(false)
         private val stopRequested = AtomicBoolean(false)
         private val runActive = AtomicBoolean(false)
+        private val cachedLocalFoldersJson = AtomicReference<String>("[]")
+        private val localScanExecutor = Executors.newSingleThreadExecutor()
 
         fun getOrCreateDeviceId(ctx: Context): String {
             val prefs = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -298,7 +300,23 @@ class NativeBackupService : Service() {
                     put("totalBytes", sizeBytes)
                 })
             }
+            cachedLocalFoldersJson.set(result.toString())
             return result
+        }
+
+        fun getCachedLocalFoldersJson(): String {
+            return cachedLocalFoldersJson.get()
+        }
+
+        fun refreshLocalFoldersAsync(onDone: (String) -> Unit) {
+            localScanExecutor.execute {
+                try {
+                    val jsonStr = listLocalFolders().toString()
+                    onDone(jsonStr)
+                } catch (_: Exception) {
+                    onDone(cachedLocalFoldersJson.get())
+                }
+            }
         }
 
         private fun isIgnoredFileName(name: String): Boolean {
@@ -310,10 +328,17 @@ class NativeBackupService : Service() {
     }
 
     private val workerExecutor = Executors.newSingleThreadExecutor()
+    private val progressExecutor = Executors.newSingleThreadExecutor()
     private val scheduler = Executors.newSingleThreadScheduledExecutor()
     private var scheduledFuture: ScheduledFuture<*>? = null
     private val notifMgr by lazy { getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager }
     private val activeRouteRef = AtomicReference<String>("")
+    @Volatile private var lastProgressSentAt: Long = 0L
+    @Volatile private var livePrimaryUrl: String = ""
+    @Volatile private var liveFallbackUrl: String = ""
+    @Volatile private var liveToken: String = ""
+    @Volatile private var liveDeviceId: String = ""
+    @Volatile private var liveTaskId: String = ""
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -332,6 +357,7 @@ class NativeBackupService : Service() {
         try {
             scheduler.shutdownNow()
             workerExecutor.shutdownNow()
+            progressExecutor.shutdownNow()
         } catch (_: Exception) {
         }
         super.onDestroy()
@@ -347,6 +373,7 @@ class NativeBackupService : Service() {
                 }
                 appendLog("Backup paused by user")
                 updateNotification("Backup paused", currentFile, true)
+                reportLiveProgressAsync(force = true)
                 return START_STICKY
             }
             ACTION_RESUME -> {
@@ -355,6 +382,7 @@ class NativeBackupService : Service() {
                 if (runActive.get()) {
                     synchronized(statusLock) { currentState = "uploading" }
                     updateNotification("Resuming backup...", currentFile, false)
+                    reportLiveProgressAsync(force = true)
                 } else {
                     triggerBackupRun(manual = true)
                 }
@@ -367,6 +395,7 @@ class NativeBackupService : Service() {
                 synchronized(statusLock) {
                     if (!runActive.get()) currentState = "idle"
                 }
+                reportLiveProgressAsync(force = true, overrideState = "idle")
                 stopForegroundSafe()
                 return START_NOT_STICKY
             }
@@ -620,10 +649,17 @@ class NativeBackupService : Service() {
         val targetFolder = cfg.optString("targetFolder", defaultTargetFolder()).ifEmpty { defaultTargetFolder() }
         val deviceId = cfg.optString("deviceId", getOrCreateDeviceId(this))
         val taskId = "android_backup_" + deviceId.replace(Regex("[^A-Za-z0-9_-]"), "").take(16)
+        livePrimaryUrl = serverUrl
+        liveFallbackUrl = fallbackUrl
+        liveToken = token
+        liveDeviceId = deviceId
+        liveTaskId = taskId
+        reportLiveProgress(force = true)
 
         val scanned = scanLocalFiles(sourceDirs, preserveStructure, includeVideos)
         if (stopRequested.get()) {
             synchronized(statusLock) { currentState = "idle" }
+            reportLiveProgress(force = true, overrideState = "idle")
             return
         }
 
@@ -637,7 +673,7 @@ class NativeBackupService : Service() {
             return
         }
 
-        try {
+        val canonicalDeviceId = try {
             registerDeviceAndTask(serverUrl, fallbackUrl, token, deviceId, taskId, targetFolder)
         } catch (e: Exception) {
             synchronized(statusLock) {
@@ -645,8 +681,11 @@ class NativeBackupService : Service() {
                 lastError = e.message ?: "Failed to register backup task on server"
             }
             appendLog("Task setup failed: ${e.message}")
+            reportLiveProgress(force = true)
             return
         }
+        liveDeviceId = canonicalDeviceId
+        reportLiveProgress(force = true)
 
         // Hash & deduplicate in batches so progress stays responsive
         val uploadQueue = mutableListOf<ScanItem>()
@@ -655,11 +694,13 @@ class NativeBackupService : Service() {
         while (idx < scanned.size) {
             if (stopRequested.get()) {
                 synchronized(statusLock) { currentState = "idle" }
+                reportLiveProgress(force = true, overrideState = "idle")
                 return
             }
             waitWhilePaused()
             if (stopRequested.get()) {
                 synchronized(statusLock) { currentState = "idle" }
+                reportLiveProgress(force = true, overrideState = "idle")
                 return
             }
             val end = minOf(idx + HASH_BATCH_SIZE, scanned.size)
@@ -667,6 +708,7 @@ class NativeBackupService : Service() {
             for (item in batch) {
                 if (stopRequested.get()) return
                 synchronized(statusLock) { currentFile = item.file.name }
+                reportLiveProgress(force = false)
                 try {
                     item.sha256 = sha256File(item.file)
                 } catch (e: Exception) {
@@ -693,6 +735,7 @@ class NativeBackupService : Service() {
                     uploadQueue.addAll(validBatch)
                 }
             }
+            reportLiveProgress(force = false)
             idx = end
         }
 
@@ -703,15 +746,18 @@ class NativeBackupService : Service() {
         }
 
         synchronized(statusLock) { currentState = "uploading" }
+        reportLiveProgress(force = true)
         val totalUploadItems = scanned.size
         for (item in uploadQueue) {
             if (stopRequested.get()) {
                 synchronized(statusLock) { currentState = "idle" }
+                reportLiveProgress(force = true, overrideState = "idle")
                 return
             }
             waitWhilePaused()
             if (stopRequested.get()) {
                 synchronized(statusLock) { currentState = "idle" }
+                reportLiveProgress(force = true, overrideState = "idle")
                 return
             }
             if (cfg.optBoolean("wifiOnly", true) && !isOnWifi()) {
@@ -720,6 +766,7 @@ class NativeBackupService : Service() {
                     lastError = "Wi-Fi lost; backup paused until Wi-Fi reconnects."
                 }
                 appendLog("Paused: Wi-Fi disconnected mid-transfer")
+                reportLiveProgress(force = true)
                 return
             }
 
@@ -732,16 +779,19 @@ class NativeBackupService : Service() {
                 doneCount,
                 totalUploadItems
             )
+            reportLiveProgress(force = false)
             try {
                 uploadItemChunked(serverUrl, fallbackUrl, token, taskId, item)
                 synchronized(statusLock) { filesUploaded++ }
                 appendLog("Uploaded: ${item.relativePath}")
+                reportLiveProgress(force = false)
             } catch (e: Exception) {
                 synchronized(statusLock) {
                     filesFailed++
                     lastError = e.message ?: "Upload failed"
                 }
                 appendLog("Failed (${item.file.name}): ${e.message}")
+                reportLiveProgress(force = false)
             }
         }
         speedBps.set(0L)
@@ -760,6 +810,56 @@ class NativeBackupService : Service() {
         val summary = "$filesUploaded uploaded, $filesSkipped skipped" + if (filesFailed > 0) ", $filesFailed failed" else ""
         appendLog("Backup finished: $summary")
         updateNotification("MyServer Backup Complete", summary, false, 100, 100)
+        reportLiveProgress(force = true)
+    }
+
+    private fun reportLiveProgressAsync(force: Boolean = false, overrideState: String? = null) {
+        try {
+            progressExecutor.execute {
+                reportLiveProgress(force = force, overrideState = overrideState)
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun reportLiveProgress(force: Boolean = false, overrideState: String? = null) {
+        val primary = livePrimaryUrl.trim()
+        val fallback = liveFallbackUrl.trim()
+        val token = liveToken.trim()
+        val devId = liveDeviceId.trim()
+        if (primary.isEmpty() || token.isEmpty() || devId.isEmpty()) return
+        val now = System.currentTimeMillis()
+        if (!force && (now - lastProgressSentAt) < 2000L) return
+        lastProgressSentAt = now
+
+        val payload = synchronized(statusLock) {
+            val totalB = bytesTotal.get()
+            val upB = bytesUploaded.get()
+            val pct = if (totalB > 0L) ((upB * 100L) / totalB).toInt().coerceIn(0, 100)
+            else if (filesTotal > 0) (((filesUploaded + filesSkipped) * 100) / filesTotal).coerceIn(0, 100)
+            else 0
+            val st = overrideState ?: currentState
+            val devName = (Build.MODEL ?: "Android Phone").trim().ifEmpty { "Android Phone" }
+            JSONObject().apply {
+                put("device_id", devId)
+                put("device_name", devName)
+                put("task_id", liveTaskId)
+                put("state", st)
+                put("progress_pct", pct)
+                put("files_uploaded", filesUploaded)
+                put("files_skipped", filesSkipped)
+                put("files_failed", filesFailed)
+                put("files_total", filesTotal)
+                put("bytes_uploaded", upB)
+                put("bytes_total", totalB)
+                put("speed_bps", speedBps.get())
+                put("current_file", currentFile)
+            }
+        }
+        try {
+            executeJsonRequest(primary, fallback, token, "POST", "/api/v1/backup/progress", payload)
+        } catch (_: Exception) {
+        }
     }
 
     private fun waitWhilePaused() {
@@ -909,12 +1009,12 @@ class NativeBackupService : Service() {
         deviceId: String,
         taskId: String,
         targetFolder: String
-    ) {
+    ): String {
         val devName = (Build.MODEL ?: "Android Phone").trim().ifEmpty { "Android Phone" }
         val appVer = try {
-            packageManager.getPackageInfo(packageName, 0).versionName ?: "0.2.31"
+            packageManager.getPackageInfo(packageName, 0).versionName ?: "0.2.32"
         } catch (_: Exception) {
-            "0.2.31"
+            "0.2.32"
         }
         val devPayload = JSONObject().apply {
             put("device_id", deviceId)
@@ -934,6 +1034,7 @@ class NativeBackupService : Service() {
             put("sync_mode", "one_way")
         }
         executeJsonRequest(primaryBase, fallbackBase, token, "POST", "/api/v1/tasks", taskPayload)
+        return canonicalDeviceId
     }
 
     private fun checkHashesOnServer(
@@ -1029,6 +1130,7 @@ class NativeBackupService : Service() {
                 val elapsedSec = ((System.nanoTime() - t0).coerceAtLeast(1_000_000L)) / 1e9
                 speedBps.set((offset / elapsedSec).toLong())
                 bytesUploaded.addAndGet(offset.toLong())
+                reportLiveProgress(force = false)
             }
         }
 

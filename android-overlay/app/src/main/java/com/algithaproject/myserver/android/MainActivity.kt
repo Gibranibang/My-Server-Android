@@ -3042,7 +3042,20 @@ class MainActivity : TauriActivity() {
 
         @JavascriptInterface
         fun listLocalBackupFolders(): String {
-            return NativeBackupService.listLocalFolders().toString()
+            return NativeBackupService.getCachedLocalFoldersJson()
+        }
+
+        @JavascriptInterface
+        fun refreshLocalBackupFoldersAsync() {
+            NativeBackupService.refreshLocalFoldersAsync { jsonStr ->
+                val quoted = JSONObject.quote(jsonStr)
+                activity.runOnUiThread {
+                    activity.activeWebView?.evaluateJavascript(
+                        "if(typeof window.__onLocalBackupFoldersLoaded==='function'){window.__onLocalBackupFoldersLoaded(JSON.parse($quoted));}",
+                        null
+                    )
+                }
+            }
         }
 
         @JavascriptInterface

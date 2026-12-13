@@ -795,10 +795,19 @@
     return `${Math.floor(sec / 86400)}d ago`;
   }
 
+  window.__onLocalBackupFoldersLoaded = function (list) {
+    if (Array.isArray(list)) {
+      androidState.backupLocalFolders = list;
+      renderLocalBackupFoldersList();
+    }
+  };
+
   async function openBackupView() {
     if (typeof closeMobileDrawer === 'function') closeMobileDrawer();
     if (typeof setActiveView === 'function') setActiveView('backup');
-    await loadBackupAll(true);
+    if (androidState.backupConfig) renderBackupConfig(androidState.backupConfig);
+    if (androidState.backupStatus) renderBackupStatus(androidState.backupStatus);
+    renderLocalBackupFoldersList();
     stopBackupPolling();
     androidState.backupPollTimer = setInterval(() => {
       if (typeof activeView !== 'undefined' && activeView !== 'backup') {
@@ -807,6 +816,11 @@
       }
       refreshBackupStatusOnly();
     }, 1500);
+    requestAnimationFrame(() => {
+      setTimeout(() => {
+        loadBackupAll(true);
+      }, 0);
+    });
   }
 
   async function loadBackupAll(refreshLocal) {
@@ -816,18 +830,21 @@
       permBanner.style.display = hasPerm ? 'none' : 'flex';
     }
     try {
-      const [cfg, st] = await Promise.all([
+      const [cfg, st, cachedFolders] = await Promise.all([
         window.MyServerAndroidBridge.backupGetConfig(),
         window.MyServerAndroidBridge.backupGetStatus(),
+        refreshLocal ? window.MyServerAndroidBridge.backupListLocalFolders() : Promise.resolve(null),
       ]);
       androidState.backupConfig = cfg;
       androidState.backupStatus = st;
       renderBackupConfig(cfg);
       renderBackupStatus(st);
-      if (refreshLocal) {
-        await refreshLocalBackupFolders();
-      } else {
-        renderLocalBackupFoldersList();
+      if (Array.isArray(cachedFolders) && cachedFolders.length) {
+        androidState.backupLocalFolders = cachedFolders;
+      }
+      renderLocalBackupFoldersList();
+      if (refreshLocal && typeof window.MyServerAndroidBridge.backupRefreshLocalFoldersAsync === 'function') {
+        window.MyServerAndroidBridge.backupRefreshLocalFoldersAsync();
       }
     } catch (err) {
       const errEl = document.getElementById('backupErrorBanner');
@@ -949,8 +966,13 @@
   async function refreshLocalBackupFolders() {
     try {
       const list = await window.MyServerAndroidBridge.backupListLocalFolders();
-      androidState.backupLocalFolders = Array.isArray(list) ? list : [];
+      if (Array.isArray(list) && list.length) {
+        androidState.backupLocalFolders = list;
+      }
       renderLocalBackupFoldersList();
+      if (typeof window.MyServerAndroidBridge.backupRefreshLocalFoldersAsync === 'function') {
+        window.MyServerAndroidBridge.backupRefreshLocalFoldersAsync();
+      }
     } catch (_) {}
   }
 
@@ -978,13 +1000,13 @@
       const checked = selected.includes(f.path);
       const countText = f.fileCount == null ? 'Custom folder' : `${f.fileCount} files (${formatBackupBytes(f.totalBytes)})`;
       return `
-        <label class="sync-row-card" style="flex-direction:row;align-items:center;justify-content:space-between;gap:10px;cursor:pointer;">
-          <div class="sync-row-meta" style="min-width:0;flex:1;">
+        <label class="sync-row-card" style="flex-direction:row;align-items:center;justify-content:space-between;gap:10px;cursor:pointer;min-width:0;max-width:100%;overflow:hidden;">
+          <div class="sync-row-meta" style="min-width:0;flex:1;overflow:hidden;">
             <span class="t-body-strong truncate">${escapeHtml(f.name || f.path)}</span>
             <span class="sync-row-path truncate">${escapeHtml(f.path)}</span>
             <span class="t-meta tabular-nums">${escapeHtml(countText)}</span>
           </div>
-          <input type="checkbox" class="settings-switch" ${checked ? 'checked' : ''} onchange="window.MyServerAndroidUI.toggleLocalBackupFolder('${escapeHtml(f.path)}', this.checked)">
+          <input type="checkbox" class="settings-switch" style="flex-shrink:0;" ${checked ? 'checked' : ''} onchange="window.MyServerAndroidUI.toggleLocalBackupFolder('${escapeHtml(f.path)}', this.checked)">
         </label>
       `;
     }).join('');

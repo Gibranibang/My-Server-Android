@@ -405,8 +405,19 @@ button:active:not(:disabled):not([data-xb-bit]):not([data-xb-trig]):not(.xb-fs-b
   flex-direction: column;
   gap: 16px;
   overflow-y: auto;
+  overflow-x: hidden;
   flex: 1;
   min-height: 0;
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+}
+
+.sync-content .panel-card {
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+  overflow: hidden;
 }
 
 .sync-hero-card {
@@ -417,6 +428,10 @@ button:active:not(:disabled):not([data-xb-bit]):not([data-xb-trig]):not(.xb-fs-b
   display: flex;
   flex-direction: column;
   gap: 14px;
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+  overflow: hidden;
 }
 
 .sync-hero-top {
@@ -490,6 +505,11 @@ button:active:not(:disabled):not([data-xb-bit]):not([data-xb-trig]):not(.xb-fs-b
   background: var(--sec-surface);
   border: 1px solid var(--line);
   flex-wrap: wrap;
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+  overflow: hidden;
 }
 
 .sync-id-code {
@@ -529,6 +549,11 @@ button:active:not(:disabled):not([data-xb-bit]):not([data-xb-trig]):not(.xb-fs-b
   border-radius: 10px;
   border: 1px solid var(--line);
   background: var(--bg-surface);
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+  overflow: hidden;
 }
 
 .sync-row-head {
@@ -546,10 +571,21 @@ button:active:not(:disabled):not([data-xb-bit]):not([data-xb-trig]):not(.xb-fs-b
 }
 
 .sync-row-path {
+  display: block;
+  max-width: 100%;
+  min-width: 0;
   font-family: var(--font-mono);
   font-size: 12px;
   color: var(--ink-subtle);
-  word-break: break-all;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.sync-row-path.truncate {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  word-break: normal;
 }
 
 .sync-row-actions {
@@ -655,13 +691,17 @@ button:active:not(:disabled):not([data-xb-bit]):not([data-xb-trig]):not(.xb-fs-b
     border-top: 1px solid var(--line);
   }
 
+  .sync-content {
+    padding: 14px;
+  }
+
   .sync-hero-card {
     padding: 14px;
   }
 
   .sync-id-strip {
     flex-direction: column;
-    align-items: flex-start;
+    align-items: stretch;
   }
 }
 

@@ -2103,10 +2103,43 @@
     .w-row2 #dashTransferBody {
       flex: 1;
       min-height: 0;
+      min-width: 0;
+      max-width: 100%;
       overflow: hidden;
       display: flex;
       flex-direction: column;
       justify-content: center;
+    }
+    #dashTransferCard,
+    #dashTransferCard .w-content,
+    #dashTransferBody {
+      min-width: 0;
+      max-width: 100%;
+      overflow: hidden;
+    }
+    #dashTransferCard .w-head {
+      flex-wrap: nowrap;
+      gap: 6px;
+      min-width: 0;
+    }
+    #dashTransferCard .w-title-wrap {
+      min-width: 0;
+      flex: 1;
+      overflow: hidden;
+    }
+    #dashTransferCard .w-ico {
+      flex-shrink: 0;
+    }
+    #dashTransferCard .w-title {
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    #xfer-speed {
+      flex-shrink: 0;
+      white-space: nowrap;
+      font-variant-numeric: tabular-nums;
     }
     .w-row1 #dashDisksList {
       max-height: 114px;
@@ -2630,9 +2663,24 @@
       gap: 8px;
       padding-bottom: 8px;
       border-bottom: 1px solid var(--line);
+      min-width: 0;
+      max-width: 100%;
+      overflow: hidden;
     }
-    .transfer-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 12px; }
-    .transfer-actions { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+    .transfer-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: 12px; min-width: 0; width: 100%; }
+    .transfer-head .file-name { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .transfer-head .w-meta { flex-shrink: 0; white-space: nowrap; }
+    .transfer-actions { display: flex; align-items: center; justify-content: space-between; gap: 6px; flex-wrap: wrap; min-width: 0; max-width: 100%; }
+    .transfer-actions .w-meta { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    #dashTransferBody .kv-list { min-width: 0; max-width: 100%; overflow: hidden; }
+    #dashTransferBody .kv-row { min-width: 0; width: 100%; gap: 6px; overflow: hidden; }
+    #dashTransferBody .kv-row .file-name { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    #dashTransferBody .kv-row .kv-val { flex-shrink: 0; white-space: nowrap; }
+    #dashTransferBody .dash-empty-box { min-width: 0; max-width: 100%; padding: 8px 2px; }
+    #dashTransferBody .dash-empty-box .t-body-strong,
+    #dashTransferBody .dash-empty-box .t-meta { max-width: 100%; overflow-wrap: anywhere; }
+    .transfer-clickable { cursor: pointer; border-radius: 8px; transition: background-color 140ms ease; }
+    .transfer-clickable:hover { background: var(--bg-hover); }
     .status-done { color: var(--accent-ink-text); font-weight: 600; }
     .status-err { color: var(--danger-text); font-weight: 600; }
 
@@ -3205,6 +3253,9 @@
       transform: translateY(100%);
       transition: transform 240ms cubic-bezier(0.22, 1, 0.36, 1);
     }
+    .bottom-sheet > * {
+      flex-shrink: 0;
+    }
     .sheet-backdrop.active .bottom-sheet { transform: translateY(0); }
     .sheet-handle {
       width: 36px;
@@ -3212,6 +3263,7 @@
       border-radius: 999px;
       background: var(--line-strong);
       margin: 0 auto 4px;
+      flex-shrink: 0;
     }
     .sheet-action-btn {
       width: 100%;
@@ -8343,11 +8395,11 @@
               <div class="sync-progress-fill" id="backupProgressFill" style="width:0%"></div>
             </div>
             <div class="sync-id-strip">
-              <div style="display:flex;flex-direction:column;gap:2px;min-width:0;flex:1;">
+              <div style="display:flex;flex-direction:column;gap:2px;min-width:0;width:100%;max-width:100%;overflow:hidden;">
                 <span class="t-label" id="lblBackupCurrentFileTitle">Status / Active File</span>
                 <span class="sync-row-path truncate" id="backupCurrentFileValue">Ready to back up</span>
               </div>
-              <span class="t-meta tabular-nums" id="backupLastRunValue">Never run</span>
+              <span class="t-meta tabular-nums" id="backupLastRunValue" style="flex-shrink:0;max-width:100%;">Never run</span>
             </div>
           </section>
 
@@ -10007,8 +10059,12 @@
     let uploadPickerPath = '';
     let galleryPickerPath = '';
 
-    // Persistent Cross-Tab Web Transfer Queue
+    // Persistent Cross-Tab Web Transfer Queue & Cross-Device Transfer Monitor
     let webTransferQueue = [];
+    let remoteActiveTransfers = [];
+    let remoteTransfersPollInFlight = false;
+    let localBackupMonitorStatus = null;
+    let localBackupMonitorDeviceId = '';
     let transferPumpRunning = false;
     let transferIdSeq = 1;
 
@@ -12037,6 +12093,7 @@
       dashboardPollTimer = setInterval(() => {
         if (authToken && activeView === 'home' && !document.hidden) {
           fetchDashboardSummary(false);
+          pollRemoteActiveTransfers();
         }
       }, 3000);
     }
@@ -12100,6 +12157,7 @@
         triggerDashGridStagger();
       }
       renderWebTransferWidget();
+      pollRemoteActiveTransfers();
       renderRecentFilesWidget();
       renderFavoriteFoldersWidget();
       syncWorkspacePrefsFromServer(true);
@@ -12488,20 +12546,122 @@
       });
     }
 
-    // Persistent Cross-Tab Web Transfer Queue
+    // Persistent Cross-Tab Web Transfer Queue & Cross-Device Transfer Monitor
+    async function pollRemoteActiveTransfers() {
+      if (!authToken || remoteTransfersPollInFlight) return;
+      remoteTransfersPollInFlight = true;
+      try {
+        const base = typeof backendOrigin === 'string' ? backendOrigin : '';
+        const bridge = window.MyServerAndroidBridge;
+        const [res, localSt, localCfg] = await Promise.all([
+          fetch(`${base}/api/v1/backup/active-transfers`, {
+            headers: { 'Authorization': `Bearer ${authToken}` },
+            cache: 'no-store'
+          }).catch(() => null),
+          (bridge && typeof bridge.backupGetStatus === 'function')
+            ? bridge.backupGetStatus().catch(() => null)
+            : Promise.resolve(null),
+          (!localBackupMonitorDeviceId && bridge && typeof bridge.backupGetConfig === 'function')
+            ? bridge.backupGetConfig().catch(() => null)
+            : Promise.resolve(null),
+        ]);
+        if (localCfg && typeof localCfg.deviceId === 'string' && localCfg.deviceId.trim()) {
+          localBackupMonitorDeviceId = localCfg.deviceId.trim();
+        }
+        if (localSt && typeof localSt === 'object') {
+          localBackupMonitorStatus = localSt;
+        }
+        if (res && res.ok) {
+          const data = await res.json();
+          remoteActiveTransfers = Array.isArray(data.transfers) ? data.transfers : [];
+        }
+      } catch (e) {
+      } finally {
+        remoteTransfersPollInFlight = false;
+        if (typeof renderWebTransferWidget === 'function') {
+          renderWebTransferWidget();
+        }
+      }
+    }
+
+    function formatXferRate(bps) {
+      const n = Number(bps) || 0;
+      if (n <= 0) return '';
+      if (n >= 1024 * 1024) return `${(n / (1024 * 1024)).toFixed(1)} MB/s`;
+      if (n >= 1024) return `${Math.round(n / 1024)} KB/s`;
+      return `${Math.round(n)} B/s`;
+    }
+
+    function getActiveLocalBackupEntry() {
+      const st = localBackupMonitorStatus;
+      if (!st || typeof st !== 'object') return null;
+      const state = String(st.state || 'idle').toLowerCase();
+      const activeStates = new Set(['scanning', 'hashing', 'uploading', 'paused', 'waiting_wifi', 'waiting_charging']);
+      if (!st.running && !activeStates.has(state)) return null;
+      const devId = (localBackupMonitorDeviceId || '').trim();
+      const taskId = devId ? ('android_backup_' + devId.replace(/[^A-Za-z0-9_-]/g, '').slice(0, 16)) : '';
+      return {
+        isLocalBackup: true,
+        device_id: devId || 'this_device',
+        device_name: 'This Phone Backup',
+        task_id: taskId,
+        state,
+        progress_pct: Math.max(0, Math.min(100, Math.round(Number(st.progressPct) || 0))),
+        files_uploaded: Number(st.filesUploaded) || 0,
+        files_total: Number(st.filesTotal) || 0,
+        speed_bps: Number(st.speedBps) || 0,
+        current_file: String(st.currentFile || ''),
+      };
+    }
+
+    function getFilteredRemoteTransfers(localEntry) {
+      const list = Array.isArray(remoteActiveTransfers) ? remoteActiveTransfers : [];
+      if (!localEntry) return list;
+      return list.filter((r) => {
+        if (!r || typeof r !== 'object') return false;
+        if (localEntry.task_id && r.task_id && r.task_id === localEntry.task_id) return false;
+        if (localEntry.device_id && localEntry.device_id !== 'this_device' && r.device_id === localEntry.device_id) return false;
+        return true;
+      });
+    }
+
+    function backupStateShortLabel(stStr) {
+      const s = String(stStr || '').toLowerCase();
+      if (s === 'scanning') return 'Scanning';
+      if (s === 'hashing') return 'Checking';
+      if (s === 'uploading') return 'Backing up';
+      if (s === 'paused') return t('paused');
+      if (s === 'waiting_wifi') return 'Wi-Fi wait';
+      if (s === 'waiting_charging') return 'Charger wait';
+      if (s === 'completed') return t('done');
+      if (s === 'error') return 'Error';
+      return s || 'Active';
+    }
+
     function updateTopbarTransferHud() {
       const hudPill = document.getElementById('topbarTransferHud');
       const hudText = document.getElementById('topbarTransferHudText');
       if (!hudPill || !hudText) return;
 
       const active = webTransferQueue.find((q) => q.status === 'uploading' || q.status === 'paused' || q.status === 'queued');
-      if (!active || activeView === 'home') {
-        hudPill.classList.remove('visible');
+      if (active && activeView !== 'home') {
+        const prefix = active.paused ? t('paused') : t('upload');
+        hudText.textContent = `${prefix}: ${Math.round(active.progress || 0)}%`;
+        hudPill.classList.add('visible');
         return;
       }
-      const prefix = active.paused ? t('paused') : t('upload');
-      hudText.textContent = `${prefix}: ${Math.round(active.progress || 0)}%`;
-      hudPill.classList.add('visible');
+
+      const localBkp = getActiveLocalBackupEntry();
+      const remotes = getFilteredRemoteTransfers(localBkp);
+      const anyBackup = localBkp || remotes.find((r) => r && r.state !== 'completed');
+      if (anyBackup && activeView !== 'home') {
+        const label = anyBackup.isLocalBackup ? 'Backup' : (anyBackup.device_name || 'Sync');
+        hudText.textContent = `${label}: ${Math.max(0, Math.min(100, Math.round(Number(anyBackup.progress_pct) || 0)))}%`;
+        hudPill.classList.add('visible');
+        return;
+      }
+
+      hudPill.classList.remove('visible');
     }
 
     function renderWebTransferWidget() {
@@ -12511,7 +12671,13 @@
       bodyEl.innerHTML = '';
 
       const visibleQueue = webTransferQueue.filter((q) => q.status !== 'cancelled');
-      if (!visibleQueue.length) {
+      const localBkp = getActiveLocalBackupEntry();
+      const remotes = getFilteredRemoteTransfers(localBkp);
+      const deviceEntries = [];
+      if (localBkp) deviceEntries.push(localBkp);
+      remotes.forEach((r) => deviceEntries.push(r));
+
+      if (!visibleQueue.length && !deviceEntries.length) {
         speedEl.textContent = '--';
         bodyEl.innerHTML = `
           <div class="dash-empty-box">
@@ -12523,102 +12689,173 @@
         return;
       }
 
-      const active = visibleQueue.find((q) => q.status === 'uploading' || q.status === 'paused') ||
-        visibleQueue.find((q) => q.status === 'queued' || q.status === 'error') ||
-        visibleQueue[0];
+      if (visibleQueue.length) {
+        const active = visibleQueue.find((q) => q.status === 'uploading' || q.status === 'paused') ||
+          visibleQueue.find((q) => q.status === 'queued' || q.status === 'error') ||
+          visibleQueue[0];
 
-      if (active.status === 'uploading' && active.speedBps > 0) {
-        speedEl.textContent = `${(active.speedBps / (1024 * 1024)).toFixed(1)} MB/s`;
-      } else if (active.status === 'paused' || active.paused) {
-        speedEl.textContent = t('paused');
-      } else if (active.status === 'error') {
-        speedEl.textContent = t('retry');
-      } else if (active.status === 'done') {
-        speedEl.textContent = t('done');
+        if (active.status === 'uploading' && active.speedBps > 0) {
+          speedEl.textContent = `${(active.speedBps / (1024 * 1024)).toFixed(1)} MB/s`;
+        } else if (active.status === 'paused' || active.paused) {
+          speedEl.textContent = t('paused');
+        } else if (active.status === 'error') {
+          speedEl.textContent = t('retry');
+        } else if (active.status === 'done') {
+          speedEl.textContent = t('done');
+        } else {
+          speedEl.textContent = t('queued');
+        }
+
+        const pct = Math.max(0, Math.min(100, Math.round(active.progress || 0)));
+        const activeBox = document.createElement('div');
+        activeBox.className = 'transfer-active';
+
+        const head = document.createElement('div');
+        head.className = 'transfer-head';
+        head.innerHTML = `<span class="file-name">${escapeHtml(active.file.name)}</span><span class="w-meta">${pct}%</span>`;
+        activeBox.appendChild(head);
+
+        const bar = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+        bar.setAttribute('class', 'dot-bar-svg');
+        bar.dataset.dots = String(pct);
+        bar.dataset.color = active.status === 'error' ? 'var(--danger)' : 'var(--accent)';
+        bar.setAttribute('aria-label', `Transfer progress ${pct} percent`);
+        if (active.paused) bar.style.opacity = '0.45';
+        activeBox.appendChild(bar);
+
+        const actions = document.createElement('div');
+        actions.className = 'transfer-actions';
+        const pendingCount = visibleQueue.filter((q) => q.status !== 'done').length;
+        const etaTxt = active.etaSec > 0 && !active.paused ? ` · ${formatEta(active.etaSec)}` : '';
+        const infoSpan = document.createElement('span');
+        infoSpan.className = 'w-meta';
+        infoSpan.textContent = active.status === 'error'
+          ? t('xferErrorHint')
+          : `${countLabel(pendingCount || visibleQueue.length, 'itemSingular', 'itemsPlural')}${etaTxt}`;
+        actions.appendChild(infoSpan);
+
+        const btnGroup = document.createElement('div');
+        btnGroup.style.cssText = 'display:flex;gap:8px;flex-wrap:wrap;';
+
+        if (active.status === 'uploading' || active.status === 'paused' || active.status === 'queued') {
+          const pauseBtn = document.createElement('button');
+          pauseBtn.type = 'button';
+          pauseBtn.className = 'btn btn-sec btn-sm';
+          pauseBtn.textContent = active.paused ? t('resume') : t('pause');
+          pauseBtn.setAttribute('aria-label', active.paused ? t('resume') : t('pause'));
+          pauseBtn.onclick = () => togglePauseTransfer(active.id);
+          btnGroup.appendChild(pauseBtn);
+
+          const cancelBtn = document.createElement('button');
+          cancelBtn.type = 'button';
+          cancelBtn.className = 'btn btn-sec btn-sm btn-danger-hover';
+          cancelBtn.textContent = t('cancelTransfer');
+          cancelBtn.setAttribute('aria-label', 'Cancel Transfer');
+          cancelBtn.onclick = () => openCancelTransferModal(active.id);
+          btnGroup.appendChild(cancelBtn);
+        } else if (active.status === 'error') {
+          const retryBtn = document.createElement('button');
+          retryBtn.type = 'button';
+          retryBtn.className = 'btn btn-sec btn-sm';
+          retryBtn.textContent = t('retry');
+          retryBtn.onclick = () => retryFailedTransfer(active.id);
+          btnGroup.appendChild(retryBtn);
+
+          const cancelBtn = document.createElement('button');
+          cancelBtn.type = 'button';
+          cancelBtn.className = 'btn btn-sec btn-sm btn-danger-hover';
+          cancelBtn.textContent = t('cancelTransfer');
+          cancelBtn.setAttribute('aria-label', 'Cancel Transfer');
+          cancelBtn.onclick = () => openCancelTransferModal(active.id);
+          btnGroup.appendChild(cancelBtn);
+        }
+        actions.appendChild(btnGroup);
+        activeBox.appendChild(actions);
+        bodyEl.appendChild(activeBox);
+
+        const others = visibleQueue.filter((q) => q.id !== active.id).slice(0, 2);
+        if (others.length || deviceEntries.length) {
+          const list = document.createElement('div');
+          list.className = 'kv-list';
+          others.forEach((q) => {
+            const row = document.createElement('div');
+            row.className = 'kv-row';
+            const statusCls = q.status === 'done' ? 'status-done' : (q.status === 'error' ? 'status-err' : '');
+            const statusLabel = q.status === 'done' ? t('done') : (q.status === 'error' ? t('retry') : (q.paused ? t('paused') : t('queued')));
+            row.innerHTML = `<span class="file-name">${escapeHtml(q.file.name)}</span><span class="kv-val ${statusCls}">${escapeHtml(statusLabel)}</span>`;
+            list.appendChild(row);
+          });
+          deviceEntries.slice(0, 2).forEach((d) => {
+            const row = document.createElement('div');
+            row.className = 'kv-row' + (d.isLocalBackup ? ' transfer-clickable' : '');
+            const pctD = Math.max(0, Math.min(100, Math.round(Number(d.progress_pct) || 0)));
+            const stD = d.state === 'completed' ? t('done') : `${pctD}%`;
+            const lblD = d.current_file ? `${d.device_name}: ${d.current_file}` : d.device_name;
+            row.innerHTML = `<span class="file-name">${escapeHtml(lblD)}</span><span class="kv-val">${escapeHtml(stD)}</span>`;
+            if (d.isLocalBackup && window.MyServerAndroidUI && typeof window.MyServerAndroidUI.openBackupView === 'function') {
+              row.onclick = () => window.MyServerAndroidUI.openBackupView();
+            }
+            list.appendChild(row);
+          });
+          bodyEl.appendChild(list);
+        }
       } else {
-        speedEl.textContent = t('queued');
-      }
+        // Device Backup & Cross-Device Transfer view
+        const primary = deviceEntries[0];
+        const pct = Math.max(0, Math.min(100, Math.round(Number(primary.progress_pct) || 0)));
+        const rateTxt = formatXferRate(primary.speed_bps);
+        speedEl.textContent = rateTxt || backupStateShortLabel(primary.state);
 
-      const pct = Math.max(0, Math.min(100, Math.round(active.progress || 0)));
-      const activeBox = document.createElement('div');
-      activeBox.className = 'transfer-active';
+        const activeBox = document.createElement('div');
+        activeBox.className = 'transfer-active' + (primary.isLocalBackup ? ' transfer-clickable' : '');
+        if (primary.isLocalBackup && window.MyServerAndroidUI && typeof window.MyServerAndroidUI.openBackupView === 'function') {
+          activeBox.onclick = () => window.MyServerAndroidUI.openBackupView();
+        }
 
-      const head = document.createElement('div');
-      head.className = 'transfer-head';
-      head.innerHTML = `<span class="file-name">${escapeHtml(active.file.name)}</span><span class="w-meta">${pct}%</span>`;
-      activeBox.appendChild(head);
+        const head = document.createElement('div');
+        head.className = 'transfer-head';
+        const titleLabel = primary.device_name || 'Device Sync';
+        head.innerHTML = `<span class="file-name">${escapeHtml(titleLabel)}</span><span class="w-meta">${pct}%</span>`;
+        activeBox.appendChild(head);
 
-      const bar = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-      bar.setAttribute('class', 'dot-bar-svg');
-      bar.dataset.dots = String(pct);
-      bar.dataset.color = active.status === 'error' ? 'var(--danger)' : 'var(--accent)';
-      bar.setAttribute('aria-label', `Transfer progress ${pct} percent`);
-      if (active.paused) bar.style.opacity = '0.45';
-      activeBox.appendChild(bar);
+        const bar = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+        bar.setAttribute('class', 'dot-bar-svg');
+        bar.dataset.dots = String(pct);
+        bar.dataset.color = primary.state === 'error' ? 'var(--danger)' : 'var(--accent)';
+        bar.setAttribute('aria-label', `Device transfer progress ${pct} percent`);
+        if (primary.state === 'paused' || primary.state === 'waiting_wifi' || primary.state === 'waiting_charging') {
+          bar.style.opacity = '0.5';
+        }
+        activeBox.appendChild(bar);
 
-      const actions = document.createElement('div');
-      actions.className = 'transfer-actions';
-      const pendingCount = visibleQueue.filter((q) => q.status !== 'done').length;
-      const etaTxt = active.etaSec > 0 && !active.paused ? ` · ${formatEta(active.etaSec)}` : '';
-      const infoSpan = document.createElement('span');
-      infoSpan.className = 'w-meta';
-      infoSpan.textContent = active.status === 'error'
-        ? t('xferErrorHint')
-        : `${countLabel(pendingCount || visibleQueue.length, 'itemSingular', 'itemsPlural')}${etaTxt}`;
-      actions.appendChild(infoSpan);
+        const actions = document.createElement('div');
+        actions.className = 'transfer-actions';
+        const subText = primary.current_file
+          ? `${backupStateShortLabel(primary.state)}: ${primary.current_file}`
+          : (primary.files_total > 0 ? `${primary.files_uploaded || 0}/${primary.files_total} files` : backupStateShortLabel(primary.state));
+        actions.innerHTML = `<span class="w-meta">${escapeHtml(subText)}</span>`;
+        activeBox.appendChild(actions);
+        bodyEl.appendChild(activeBox);
 
-      const btnGroup = document.createElement('div');
-      btnGroup.style.cssText = 'display:flex;gap:8px;flex-wrap:wrap;';
-
-      if (active.status === 'uploading' || active.status === 'paused' || active.status === 'queued') {
-        const pauseBtn = document.createElement('button');
-        pauseBtn.type = 'button';
-        pauseBtn.className = 'btn btn-sec btn-sm';
-        pauseBtn.textContent = active.paused ? t('resume') : t('pause');
-        pauseBtn.setAttribute('aria-label', active.paused ? t('resume') : t('pause'));
-        pauseBtn.onclick = () => togglePauseTransfer(active.id);
-        btnGroup.appendChild(pauseBtn);
-
-        const cancelBtn = document.createElement('button');
-        cancelBtn.type = 'button';
-        cancelBtn.className = 'btn btn-sec btn-sm btn-danger-hover';
-        cancelBtn.textContent = t('cancelTransfer');
-        cancelBtn.setAttribute('aria-label', 'Cancel Transfer');
-        cancelBtn.onclick = () => openCancelTransferModal(active.id);
-        btnGroup.appendChild(cancelBtn);
-      } else if (active.status === 'error') {
-        const retryBtn = document.createElement('button');
-        retryBtn.type = 'button';
-        retryBtn.className = 'btn btn-sec btn-sm';
-        retryBtn.textContent = t('retry');
-        retryBtn.onclick = () => retryFailedTransfer(active.id);
-        btnGroup.appendChild(retryBtn);
-
-        const cancelBtn = document.createElement('button');
-        cancelBtn.type = 'button';
-        cancelBtn.className = 'btn btn-sec btn-sm btn-danger-hover';
-        cancelBtn.textContent = t('cancelTransfer');
-        cancelBtn.setAttribute('aria-label', 'Cancel Transfer');
-        cancelBtn.onclick = () => openCancelTransferModal(active.id);
-        btnGroup.appendChild(cancelBtn);
-      }
-      actions.appendChild(btnGroup);
-      activeBox.appendChild(actions);
-      bodyEl.appendChild(activeBox);
-
-      const others = visibleQueue.filter((q) => q.id !== active.id).slice(0, 3);
-      if (others.length) {
-        const list = document.createElement('div');
-        list.className = 'kv-list';
-        others.forEach((q) => {
-          const row = document.createElement('div');
-          row.className = 'kv-row';
-          const statusCls = q.status === 'done' ? 'status-done' : (q.status === 'error' ? 'status-err' : '');
-          const statusLabel = q.status === 'done' ? t('done') : (q.status === 'error' ? t('retry') : (q.paused ? t('paused') : t('queued')));
-          row.innerHTML = `<span class="file-name">${escapeHtml(q.file.name)}</span><span class="kv-val ${statusCls}">${escapeHtml(statusLabel)}</span>`;
-          list.appendChild(row);
-        });
-        bodyEl.appendChild(list);
+        const rest = deviceEntries.slice(1, 4);
+        if (rest.length) {
+          const list = document.createElement('div');
+          list.className = 'kv-list';
+          rest.forEach((d) => {
+            const row = document.createElement('div');
+            row.className = 'kv-row' + (d.isLocalBackup ? ' transfer-clickable' : '');
+            const pR = Math.max(0, Math.min(100, Math.round(Number(d.progress_pct) || 0)));
+            const statusCls = d.state === 'completed' ? 'status-done' : (d.state === 'error' ? 'status-err' : '');
+            const valTxt = d.state === 'completed' ? t('done') : `${pR}%`;
+            const nameTxt = d.current_file ? `${d.device_name} · ${d.current_file}` : d.device_name;
+            row.innerHTML = `<span class="file-name">${escapeHtml(nameTxt)}</span><span class="kv-val ${statusCls}">${escapeHtml(valTxt)}</span>`;
+            if (d.isLocalBackup && window.MyServerAndroidUI && typeof window.MyServerAndroidUI.openBackupView === 'function') {
+              row.onclick = () => window.MyServerAndroidUI.openBackupView();
+            }
+            list.appendChild(row);
+          });
+          bodyEl.appendChild(list);
+        }
       }
 
       if (activeView === 'home') renderDotBars();
@@ -14591,6 +14828,7 @@
       renderRoleDashboardWidget(dashboardSummary);
       renderDisksWidget(dashboardSummary);
       renderWebTransferWidget();
+      pollRemoteActiveTransfers();
       renderRecentFilesWidget();
       renderFavoriteFoldersWidget();
       renderDashGallerySlideshowWidget();
@@ -15531,7 +15769,7 @@
 
       if (window.innerWidth <= 860 || (e && (e._fromTouch || e.pointerType === 'touch'))) {
         const body = document.getElementById('actionSheetBody');
-        body.innerHTML = `<div class="sheet-handle"></div><div class="t-body-strong truncate" style="padding:4px 12px 8px;border-bottom:1px solid var(--line);">${escapeHtml(item.name)}</div>`;
+        body.innerHTML = `<div style="position:sticky;top:-8px;z-index:2;background:var(--bg-surface);padding-top:4px;flex-shrink:0;"><div class="sheet-handle"></div><div class="t-body-strong truncate" style="padding:4px 12px 10px;border-bottom:1px solid var(--line);line-height:1.35;">${escapeHtml(item.name)}</div></div>`;
         actions.forEach((act) => {
           const btn = document.createElement('button');
           btn.type = 'button';
@@ -15540,6 +15778,7 @@
           btn.onclick = () => { closeActionSheet(); act.fn(); };
           body.appendChild(btn);
         });
+        body.scrollTop = 0;
         document.getElementById('actionSheetBackdrop').classList.add('active');
         return;
       }
@@ -28400,7 +28639,7 @@
       } catch (_) {}
     };
 
-    const FALLBACK_ANDROID_APP_VERSION = '0.2.31';
+    const FALLBACK_ANDROID_APP_VERSION = '0.2.32';
     let latestAndroidApkUrl = 'https://github.com/Gibranibang/My-Server-Android/releases/latest';
 
     function getInstalledAndroidAppVersion() {

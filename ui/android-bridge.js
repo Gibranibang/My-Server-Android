@@ -174,6 +174,14 @@
       return invokeOrFetch('_preview_backup_folders', {}, 'GET', '/_android/backup/folders');
     },
 
+    backupRefreshLocalFoldersAsync() {
+      if (window.MyServerNativeAndroid && typeof window.MyServerNativeAndroid.refreshLocalBackupFoldersAsync === 'function') {
+        window.MyServerNativeAndroid.refreshLocalBackupFoldersAsync();
+        return true;
+      }
+      return false;
+    },
+
     backupPickLocalFolder() {
       if (window.MyServerNativeAndroid && typeof window.MyServerNativeAndroid.pickLocalBackupFolder === 'function') {
         window.MyServerNativeAndroid.pickLocalBackupFolder();
