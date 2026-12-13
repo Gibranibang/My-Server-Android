@@ -63,6 +63,7 @@ import java.io.InputStreamReader
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
+import java.util.Locale
 import kotlin.math.abs
 
 @OptIn(UnstableApi::class)
@@ -74,6 +75,11 @@ class NativeVideoPlayerActivity : AppCompatActivity() {
         const val EXTRA_PLAYLIST_JSON = "playlist_json"
         const val EXTRA_START_INDEX = "start_index"
         private const val RESUME_PREFS = "myserver_video_resume"
+        private const val SUB_PREFS = "myserver_video_sub_prefs"
+        private const val PREF_SUB_ENABLED = "sub_enabled"
+        private const val PREF_SUB_LANG = "sub_preferred_lang"
+        private const val PREF_SUB_SIZE_IDX = "sub_size_idx"
+        private const val PREF_SUB_STYLE_IDX = "sub_style_idx"
         private val SUBTITLE_EXTS = setOf(".srt", ".vtt", ".ass", ".ssa", ".ttml", ".dfxp", ".tx3g")
     }
 
@@ -91,10 +97,17 @@ class NativeVideoPlayerActivity : AppCompatActivity() {
     private lateinit var topBar: LinearLayout
     private lateinit var bottomBar: LinearLayout
     private lateinit var titleView: TextView
+    private lateinit var subtitleBtn: ImageButton
     private lateinit var moreBtn: ImageButton
     private lateinit var moreMenuScroll: ScrollView
     private lateinit var moreMenuPill: LinearLayout
     private lateinit var subtitleMenuLabel: TextView
+    private lateinit var subtitleSheetBackdrop: FrameLayout
+    private lateinit var subtitleSheetCard: LinearLayout
+    private lateinit var subtitleMasterToggleBtn: TextView
+    private lateinit var subtitleTrackListContainer: LinearLayout
+    private val subSizeButtons = mutableListOf<TextView>()
+    private val subStyleButtons = mutableListOf<TextView>()
     private lateinit var audioMenuLabel: TextView
     private lateinit var speedMenuLabel: TextView
     private lateinit var playPauseBtn: ImageButton
@@ -114,6 +127,7 @@ class NativeVideoPlayerActivity : AppCompatActivity() {
     private val mainHandler = Handler(Looper.getMainLooper())
     private var controlsVisible = true
     private var moreMenuVisible = false
+    private var subtitleSheetVisible = false
     private var isScrubbing = false
     private var currentSpeed = 1.0f
     private var isSpeedBoostActive = false
@@ -131,6 +145,14 @@ class NativeVideoPlayerActivity : AppCompatActivity() {
     private val externalSubtitles = mutableListOf<MediaItem.SubtitleConfiguration>()
     private var pendingSelectExternalSubtitle = false
     private var subtitlePrefEnabled = true
+    private var preferredSubLang = ""
+    private var subSizeIdx = 1
+    private var subStyleIdx = 0
+    private var autoSelectedTrackOnceForVideo = false
+    private var autoAttachedSidecarOnceForVideo = false
+    private var folderSubtitlesLoading = false
+    private val folderSubtitleEntries = mutableListOf<VideoEntry>()
+    private var attachedSidecarRelPath = ""
 
     private val subtitlePickerLauncher =
         registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -153,7 +175,7 @@ class NativeVideoPlayerActivity : AppCompatActivity() {
         }
 
     private val hideControlsRunnable = Runnable {
-        if (player?.isPlaying == true && !isScrubbing && !moreMenuVisible) {
+        if (player?.isPlaying == true && !isScrubbing && !moreMenuVisible && !subtitleSheetVisible) {
             setControlsVisible(false)
         }
     }
@@ -237,11 +259,65 @@ class NativeVideoPlayerActivity : AppCompatActivity() {
             return
         }
         currentIndex = intent.getIntExtra(EXTRA_START_INDEX, 0).coerceIn(0, playlist.size - 1)
+        loadSubtitlePrefs()
 
         buildUi()
         enterImmersiveMode()
         initPlayer()
         loadVideoAt(currentIndex)
+    }
+
+    private fun loadSubtitlePrefs() {
+        val prefs = getSharedPreferences(SUB_PREFS, MODE_PRIVATE)
+        subtitlePrefEnabled = prefs.getBoolean(PREF_SUB_ENABLED, true)
+        preferredSubLang = prefs.getString(PREF_SUB_LANG, "") ?: ""
+        subSizeIdx = prefs.getInt(PREF_SUB_SIZE_IDX, 1).coerceIn(0, 3)
+        subStyleIdx = prefs.getInt(PREF_SUB_STYLE_IDX, 0).coerceIn(0, 2)
+    }
+
+    private fun saveSubtitlePrefs() {
+        getSharedPreferences(SUB_PREFS, MODE_PRIVATE).edit()
+            .putBoolean(PREF_SUB_ENABLED, subtitlePrefEnabled)
+            .putString(PREF_SUB_LANG, preferredSubLang)
+            .putInt(PREF_SUB_SIZE_IDX, subSizeIdx)
+            .putInt(PREF_SUB_STYLE_IDX, subStyleIdx)
+            .apply()
+    }
+
+    private fun applySubtitleCaptionStyle() {
+        val subView = playerView.subtitleView ?: return
+        val fractions = floatArrayOf(0.044f, 0.056f, 0.070f, 0.086f)
+        val style = when (subStyleIdx) {
+            1 -> CaptionStyleCompat(
+                Color.WHITE,
+                Color.argb(190, 0, 0, 0),
+                Color.TRANSPARENT,
+                CaptionStyleCompat.EDGE_TYPE_NONE,
+                Color.TRANSPARENT,
+                Typeface.DEFAULT_BOLD
+            )
+            2 -> CaptionStyleCompat(
+                Color.WHITE,
+                Color.TRANSPARENT,
+                Color.TRANSPARENT,
+                CaptionStyleCompat.EDGE_TYPE_DROP_SHADOW,
+                Color.argb(230, 0, 0, 0),
+                Typeface.DEFAULT_BOLD
+            )
+            else -> CaptionStyleCompat(
+                Color.WHITE,
+                Color.argb(120, 0, 0, 0),
+                Color.TRANSPARENT,
+                CaptionStyleCompat.EDGE_TYPE_OUTLINE,
+                Color.BLACK,
+                Typeface.DEFAULT_BOLD
+            )
+        }
+        subView.setApplyEmbeddedStyles(true)
+        subView.setApplyEmbeddedFontSizes(false)
+        subView.setFractionalTextSize(fractions[subSizeIdx.coerceIn(0, fractions.size - 1)])
+        subView.setBottomPaddingFraction(0.10f)
+        subView.setStyle(style)
     }
 
     private fun enterImmersiveMode() {
@@ -331,22 +407,7 @@ class NativeVideoPlayerActivity : AppCompatActivity() {
             keepScreenOn = true
             setBackgroundColor(Color.BLACK)
         }
-        playerView.subtitleView?.apply {
-            setApplyEmbeddedStyles(true)
-            setApplyEmbeddedFontSizes(false)
-            setFractionalTextSize(0.056f)
-            setBottomPaddingFraction(0.10f)
-            setStyle(
-                CaptionStyleCompat(
-                    Color.WHITE,
-                    Color.argb(175, 0, 0, 0),
-                    Color.TRANSPARENT,
-                    CaptionStyleCompat.EDGE_TYPE_OUTLINE,
-                    Color.BLACK,
-                    Typeface.DEFAULT_BOLD
-                )
-            )
-        }
+        applySubtitleCaptionStyle()
         rootFrame.addView(
             playerView,
             FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
@@ -461,7 +522,16 @@ class NativeVideoPlayerActivity : AppCompatActivity() {
             LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         )
 
+        subtitleBtn = makeIconButton(R.drawable.ic_vp_tracks, "Subtitles", sizeDp = 42, padDp = 9) {
+            setMoreMenuVisible(false)
+            setSubtitleSheetVisible(!subtitleSheetVisible)
+        }
+        topBar.addView(subtitleBtn, LinearLayout.LayoutParams(dp(42), dp(42)).apply {
+            marginEnd = dp(8)
+        })
+
         moreBtn = makeIconButton(R.drawable.ic_vp_more, "More Options", sizeDp = 42, padDp = 9) {
+            setSubtitleSheetVisible(false)
             setMoreMenuVisible(!moreMenuVisible)
         }
         topBar.addView(moreBtn)
@@ -483,15 +553,10 @@ class NativeVideoPlayerActivity : AppCompatActivity() {
         }
 
         val (subRow, subLbl) = makeMenuRow(R.drawable.ic_vp_tracks, "Subtitles: Auto") {
-            showSubtitleDialog()
+            setSubtitleSheetVisible(true)
         }
         subtitleMenuLabel = subLbl
         moreMenuPill.addView(subRow)
-
-        val (addSubRow, _) = makeMenuRow(R.drawable.ic_vp_subtitle_add, "Add Subtitle File") {
-            showAddSubtitleSourceDialog()
-        }
-        moreMenuPill.addView(addSubRow)
 
         val (audioRow, audioLbl) = makeMenuRow(R.drawable.ic_vp_tracks, "Audio Track") {
             showAudioTracksDialog()
@@ -677,7 +742,239 @@ class NativeVideoPlayerActivity : AppCompatActivity() {
             controlsOverlay,
             FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
         )
+        buildSubtitleSheetUi()
         setContentView(rootFrame)
+    }
+
+    private fun makeSheetChip(label: String, onClick: () -> Unit): TextView {
+        return TextView(this).apply {
+            text = label
+            setTextColor(Color.WHITE)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
+            setPadding(dp(12), dp(7), dp(12), dp(7))
+            background = GradientDrawable().apply {
+                setColor(Color.argb(65, 255, 255, 255))
+                cornerRadius = dp(10).toFloat()
+                setStroke(dp(1), Color.argb(55, 255, 255, 255))
+            }
+            setOnClickListener { onClick() }
+        }
+    }
+
+    private fun buildSubtitleSheetUi() {
+        subtitleSheetBackdrop = FrameLayout(this).apply {
+            setBackgroundColor(Color.argb(145, 0, 0, 0))
+            visibility = View.GONE
+            setOnClickListener { setSubtitleSheetVisible(false) }
+        }
+
+        subtitleSheetCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(14), dp(16), dp(16))
+            background = GradientDrawable().apply {
+                setColor(Color.argb(246, 18, 22, 16))
+                cornerRadius = dp(20).toFloat()
+                setStroke(dp(1), Color.argb(70, 255, 255, 255))
+            }
+            isClickable = true
+            isFocusable = true
+        }
+
+        // Sheet Header: Title + ON/OFF Toggle Pill + Close button
+        val header = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, 0, 0, dp(10))
+        }
+        val sheetTitle = TextView(this).apply {
+            text = "Subtitles"
+            setTextColor(Color.WHITE)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
+            typeface = Typeface.DEFAULT_BOLD
+        }
+        header.addView(sheetTitle, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+
+        subtitleMasterToggleBtn = TextView(this).apply {
+            text = "ON"
+            setTextColor(Color.WHITE)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
+            setPadding(dp(14), dp(6), dp(14), dp(6))
+            setOnClickListener { toggleMasterSubtitles() }
+        }
+        header.addView(subtitleMasterToggleBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            marginEnd = dp(10)
+        })
+
+        val closeBtn = TextView(this).apply {
+            text = "Close"
+            setTextColor(Color.argb(210, 255, 255, 255))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            typeface = Typeface.DEFAULT_BOLD
+            setPadding(dp(10), dp(6), dp(10), dp(6))
+            background = GradientDrawable().apply {
+                setColor(Color.argb(40, 255, 255, 255))
+                cornerRadius = dp(10).toFloat()
+            }
+            setOnClickListener { setSubtitleSheetVisible(false) }
+        }
+        header.addView(closeBtn)
+        subtitleSheetCard.addView(header)
+
+        // Scrollable Tracks + Folder Sidecars List
+        subtitleTrackListContainer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        val listScroll = ScrollView(this).apply {
+            isVerticalScrollBarEnabled = true
+            addView(subtitleTrackListContainer, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        }
+        subtitleSheetCard.addView(
+            listScroll,
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f).apply {
+                bottomMargin = dp(10)
+            }
+        )
+
+        // Divider
+        subtitleSheetCard.addView(View(this).apply {
+            setBackgroundColor(Color.argb(45, 255, 255, 255))
+        }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(1)).apply {
+            bottomMargin = dp(10)
+        })
+
+        // Appearance Row 1: Size
+        val sizeRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, 0, 0, dp(8))
+        }
+        sizeRow.addView(TextView(this).apply {
+            text = "Size"
+            setTextColor(Color.argb(190, 255, 255, 255))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            typeface = Typeface.DEFAULT_BOLD
+        }, LinearLayout.LayoutParams(dp(48), ViewGroup.LayoutParams.WRAP_CONTENT))
+        subSizeButtons.clear()
+        listOf("S", "M", "L", "XL").forEachIndexed { idx, lbl ->
+            val chip = makeSheetChip(lbl) {
+                subSizeIdx = idx
+                saveSubtitlePrefs()
+                applySubtitleCaptionStyle()
+                syncSubtitleSheetAppearanceChips()
+            }
+            subSizeButtons.add(chip)
+            sizeRow.addView(chip, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                if (idx > 0) marginStart = dp(6)
+            })
+        }
+        subtitleSheetCard.addView(sizeRow)
+
+        // Appearance Row 2: Style
+        val styleRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, 0, 0, dp(10))
+        }
+        styleRow.addView(TextView(this).apply {
+            text = "Style"
+            setTextColor(Color.argb(190, 255, 255, 255))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            typeface = Typeface.DEFAULT_BOLD
+        }, LinearLayout.LayoutParams(dp(48), ViewGroup.LayoutParams.WRAP_CONTENT))
+        subStyleButtons.clear()
+        listOf("Outline", "Box", "Shadow").forEachIndexed { idx, lbl ->
+            val chip = makeSheetChip(lbl) {
+                subStyleIdx = idx
+                saveSubtitlePrefs()
+                applySubtitleCaptionStyle()
+                syncSubtitleSheetAppearanceChips()
+            }
+            subStyleButtons.add(chip)
+            styleRow.addView(chip, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                if (idx > 0) marginStart = dp(6)
+            })
+        }
+        subtitleSheetCard.addView(styleRow)
+
+        // Action Row: Pick from Device + Rescan Folder
+        val actionRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val deviceBtn = makeSheetChip("+ Pick from Device") {
+            setSubtitleSheetVisible(false)
+            subtitlePickerLauncher.launch(arrayOf("*/*"))
+        }
+        val rescanBtn = makeSheetChip("Refresh Folder") {
+            discoverFolderSubtitlesForCurrentVideo(forceRefresh = true)
+        }
+        actionRow.addView(deviceBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.3f).apply {
+            marginEnd = dp(8)
+        })
+        actionRow.addView(rescanBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        subtitleSheetCard.addView(actionRow)
+
+        subtitleSheetBackdrop.addView(
+            subtitleSheetCard,
+            FrameLayout.LayoutParams(
+                dp(430),
+                dp(430),
+                Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+            ).apply {
+                marginStart = dp(12)
+                marginEnd = dp(12)
+                bottomMargin = dp(14)
+            }
+        )
+        rootFrame.addView(
+            subtitleSheetBackdrop,
+            FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+        )
+    }
+
+    private fun syncSubtitleSheetAppearanceChips() {
+        subSizeButtons.forEachIndexed { idx, btn ->
+            val active = idx == subSizeIdx
+            btn.setTextColor(if (active) Color.parseColor("#0F172A") else Color.WHITE)
+            btn.background = GradientDrawable().apply {
+                setColor(if (active) Color.parseColor("#84CC16") else Color.argb(45, 255, 255, 255))
+                cornerRadius = dp(10).toFloat()
+                if (!active) setStroke(dp(1), Color.argb(55, 255, 255, 255))
+            }
+        }
+        subStyleButtons.forEachIndexed { idx, btn ->
+            val active = idx == subStyleIdx
+            btn.setTextColor(if (active) Color.parseColor("#0F172A") else Color.WHITE)
+            btn.background = GradientDrawable().apply {
+                setColor(if (active) Color.parseColor("#84CC16") else Color.argb(45, 255, 255, 255))
+                cornerRadius = dp(10).toFloat()
+                if (!active) setStroke(dp(1), Color.argb(55, 255, 255, 255))
+            }
+        }
+    }
+
+    private fun setSubtitleSheetVisible(visible: Boolean) {
+        subtitleSheetVisible = visible
+        subtitleSheetBackdrop.visibility = if (visible) View.VISIBLE else View.GONE
+        if (visible) {
+            moreMenuVisible = false
+            moreMenuScroll.visibility = View.GONE
+            mainHandler.removeCallbacks(hideControlsRunnable)
+            val maxW = (rootFrame.width - dp(24)).coerceIn(dp(280), dp(460))
+            val maxH = (rootFrame.height - dp(36)).coerceIn(dp(260), dp(440))
+            subtitleSheetCard.layoutParams = (subtitleSheetCard.layoutParams as FrameLayout.LayoutParams).apply {
+                width = maxW
+                height = maxH
+            }
+            populateSubtitleSheet()
+            syncSubtitleSheetAppearanceChips()
+        } else {
+            scheduleControlsAutoHide()
+        }
     }
 
     private fun setMoreMenuVisible(visible: Boolean) {
@@ -829,6 +1126,10 @@ class NativeVideoPlayerActivity : AppCompatActivity() {
         if (!visible) {
             moreMenuVisible = false
             moreMenuScroll.visibility = View.GONE
+            if (::subtitleSheetBackdrop.isInitialized) {
+                subtitleSheetVisible = false
+                subtitleSheetBackdrop.visibility = View.GONE
+            }
             mainHandler.removeCallbacks(hideControlsRunnable)
             enterImmersiveMode()
         } else {
@@ -839,7 +1140,7 @@ class NativeVideoPlayerActivity : AppCompatActivity() {
 
     private fun scheduleControlsAutoHide() {
         mainHandler.removeCallbacks(hideControlsRunnable)
-        if (!moreMenuVisible) {
+        if (!moreMenuVisible && !subtitleSheetVisible) {
             mainHandler.postDelayed(hideControlsRunnable, 3500L)
         }
     }
@@ -869,7 +1170,7 @@ class NativeVideoPlayerActivity : AppCompatActivity() {
             .buildUpon()
             .setSelectUndeterminedTextLanguage(true)
             .setIgnoredTextSelectionFlags(0)
-            .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+            .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, !subtitlePrefEnabled)
             .build()
 
         exo.addListener(object : Player.Listener {
@@ -881,8 +1182,10 @@ class NativeVideoPlayerActivity : AppCompatActivity() {
                         seekTargetMs = -1L
                     }
                     maybeRestoreResumePosition()
+                    ensureBestSubtitleSelected(exo.currentTracks)
                     updateProgressUi()
                     updateTrackStatusLabels()
+                    if (subtitleSheetVisible) populateSubtitleSheet()
                     scheduleControlsAutoHide()
                 } else if (state == Player.STATE_ENDED) {
                     clearResumePosition(playlist[currentIndex].relativePath)
@@ -897,6 +1200,7 @@ class NativeVideoPlayerActivity : AppCompatActivity() {
                     if (lastTextGroup != null) {
                         pendingSelectExternalSubtitle = false
                         subtitlePrefEnabled = true
+                        saveSubtitlePrefs()
                         exo.trackSelectionParameters = exo.trackSelectionParameters
                             .buildUpon()
                             .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
@@ -906,8 +1210,11 @@ class NativeVideoPlayerActivity : AppCompatActivity() {
                             .addOverride(TrackSelectionOverride(lastTextGroup.mediaTrackGroup, 0))
                             .build()
                     }
+                } else {
+                    ensureBestSubtitleSelected(tracks)
                 }
                 updateTrackStatusLabels()
+                if (subtitleSheetVisible) populateSubtitleSheet()
             }
 
             override fun onIsPlayingChanged(isPlaying: Boolean) {
@@ -933,11 +1240,14 @@ class NativeVideoPlayerActivity : AppCompatActivity() {
     private fun loadVideoAt(index: Int) {
         currentIndex = index.coerceIn(0, playlist.size - 1)
         resumedOnceForTrack = false
+        autoSelectedTrackOnceForVideo = false
+        autoAttachedSidecarOnceForVideo = false
+        attachedSidecarRelPath = ""
         seekGuardUntilMs = 0L
         seekTargetMs = -1L
         externalSubtitles.clear()
         pendingSelectExternalSubtitle = false
-        subtitlePrefEnabled = true
+        folderSubtitleEntries.clear()
 
         val item = playlist[currentIndex]
         titleView.text = item.name
@@ -952,7 +1262,7 @@ class NativeVideoPlayerActivity : AppCompatActivity() {
             .clearOverridesOfType(C.TRACK_TYPE_TEXT)
             .setSelectUndeterminedTextLanguage(true)
             .setIgnoredTextSelectionFlags(0)
-            .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+            .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, !subtitlePrefEnabled)
             .build()
         p.setMediaItem(MediaItem.fromUri(Uri.parse(currentStreamUrl)))
         p.prepare()
@@ -960,14 +1270,122 @@ class NativeVideoPlayerActivity : AppCompatActivity() {
         p.playWhenReady = true
         updateTrackStatusLabels()
         setControlsVisible(true)
+        discoverFolderSubtitlesForCurrentVideo(forceRefresh = false)
     }
 
-    private fun attachExternalSubtitle(uri: Uri, label: String, mimeType: String) {
+    private fun formatLanguageName(rawLang: String?): String {
+        val code = (rawLang ?: "").trim()
+        if (code.isEmpty() || code.equals("und", ignoreCase = true)) return "Track"
+        return try {
+            val disp = Locale.forLanguageTag(code.replace('_', '-')).getDisplayLanguage(Locale.ENGLISH)
+            if (!disp.isNullOrBlank() && !disp.equals(code, ignoreCase = true)) disp else code.uppercase(Locale.ENGLISH)
+        } catch (_: Exception) {
+            code.uppercase(Locale.ENGLISH)
+        }
+    }
+
+    private fun formatSubtitleCodecBadge(mime: String?): String {
+        val m = (mime ?: "").lowercase(Locale.ENGLISH)
+        return when {
+            m.contains("subrip") -> "SRT"
+            m.contains("vtt") -> "VTT"
+            m.contains("ssa") || m.contains("ass") -> "ASS"
+            m.contains("ttml") -> "TTML"
+            m.contains("pgs") -> "PGS"
+            m.contains("vobsub") -> "VobSub"
+            m.contains("cea") -> "CC"
+            else -> ""
+        }
+    }
+
+    private fun formatSubtitleTrackLabel(fmt: androidx.media3.common.Format, idx: Int): String {
+        val langName = formatLanguageName(fmt.language)
+        val lbl = (fmt.label ?: "").trim()
+        val codec = formatSubtitleCodecBadge(fmt.sampleMimeType)
+        val base = when {
+            lbl.isNotEmpty() && langName != "Track" && !lbl.contains(langName, ignoreCase = true) -> "$langName ($lbl)"
+            lbl.isNotEmpty() -> lbl
+            langName != "Track" -> langName
+            else -> "Subtitle $idx"
+        }
+        return if (codec.isNotEmpty()) "$base · $codec" else base
+    }
+
+    private fun ensureBestSubtitleSelected(tracks: Tracks) {
+        val p = player ?: return
+        if (!subtitlePrefEnabled || autoSelectedTrackOnceForVideo) return
+        val anyTextGroup = tracks.groups.any { it.type == C.TRACK_TYPE_TEXT && it.length > 0 }
+        if (!anyTextGroup) {
+            maybeAutoAttachMatchingSidecar(tracks)
+            return
+        }
+        val alreadySelected = tracks.groups.any { it.type == C.TRACK_TYPE_TEXT && it.isSelected }
+        if (alreadySelected) {
+            autoSelectedTrackOnceForVideo = true
+            return
+        }
+        var bestGroup: Tracks.Group? = null
+        var bestIdx = -1
+        var bestScore = -1
+        val pref = preferredSubLang.lowercase(Locale.ENGLISH)
+        for (g in tracks.groups) {
+            if (g.type != C.TRACK_TYPE_TEXT) continue
+            for (i in 0 until g.length) {
+                if (!g.isTrackSupported(i)) continue
+                val lang = (g.getTrackFormat(i).language ?: "").lowercase(Locale.ENGLISH)
+                val score = when {
+                    pref.isNotEmpty() && lang.startsWith(pref) -> 100
+                    lang.startsWith("ind") || lang == "id" -> 80
+                    lang.startsWith("eng") || lang == "en" -> 60
+                    else -> 20
+                }
+                if (score > bestScore) {
+                    bestScore = score
+                    bestGroup = g
+                    bestIdx = i
+                }
+            }
+        }
+        if (bestGroup != null && bestIdx >= 0) {
+            autoSelectedTrackOnceForVideo = true
+            p.trackSelectionParameters = p.trackSelectionParameters
+                .buildUpon()
+                .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+                .setSelectUndeterminedTextLanguage(true)
+                .setIgnoredTextSelectionFlags(0)
+                .clearOverridesOfType(C.TRACK_TYPE_TEXT)
+                .addOverride(TrackSelectionOverride(bestGroup.mediaTrackGroup, bestIdx))
+                .build()
+        }
+    }
+
+    private fun maybeAutoAttachMatchingSidecar(tracks: Tracks) {
+        if (!subtitlePrefEnabled || autoAttachedSidecarOnceForVideo) return
+        val hasSupportedEmbedded = tracks.groups.any { g ->
+            g.type == C.TRACK_TYPE_TEXT && (0 until g.length).any { g.isTrackSupported(it) }
+        }
+        if (hasSupportedEmbedded) return
+        val item = playlist.getOrNull(currentIndex) ?: return
+        val videoBase = item.name.substringBeforeLast('.').lowercase(Locale.ENGLISH)
+        val match = folderSubtitleEntries.firstOrNull { entry ->
+            val subBase = entry.name.substringBeforeLast('.').lowercase(Locale.ENGLISH)
+            subBase == videoBase || subBase.startsWith("$videoBase.")
+        } ?: return
+        autoAttachedSidecarOnceForVideo = true
+        attachedSidecarRelPath = match.relativePath
+        val mime = guessSubtitleMimeType(match.name) ?: MimeTypes.APPLICATION_SUBRIP
+        val encSub = URLEncoder.encode(match.relativePath, "UTF-8")
+        val subUrl = "$backendOrigin/api/v1/storage/stream?path=$encSub&full_range=1"
+        attachExternalSubtitle(Uri.parse(subUrl), match.name, mime, silent = true)
+    }
+
+    private fun attachExternalSubtitle(uri: Uri, label: String, mimeType: String, silent: Boolean = false) {
         val p = player ?: return
         val resumePos = p.currentPosition.coerceAtLeast(0L)
         val wasPlaying = p.playWhenReady
         resumedOnceForTrack = true
         subtitlePrefEnabled = true
+        saveSubtitlePrefs()
 
         val subCfg = MediaItem.SubtitleConfiguration.Builder(uri)
             .setMimeType(mimeType)
@@ -993,7 +1411,9 @@ class NativeVideoPlayerActivity : AppCompatActivity() {
         p.prepare()
         p.setPlaybackSpeed(currentSpeed)
         p.playWhenReady = wasPlaying
-        Toast.makeText(applicationContext, "Added subtitle: $label", Toast.LENGTH_SHORT).show()
+        if (!silent) {
+            Toast.makeText(applicationContext, "Loaded subtitle: $label", Toast.LENGTH_SHORT).show()
+        }
         updateTrackStatusLabels()
     }
 
@@ -1040,8 +1460,7 @@ class NativeVideoPlayerActivity : AppCompatActivity() {
                 if (g.type == C.TRACK_TYPE_TEXT) {
                     for (i in 0 until g.length) {
                         subCount++
-                        val fmt = g.getTrackFormat(i)
-                        val lbl = (fmt.label ?: fmt.language ?: "Track $sIdx").trim()
+                        val lbl = formatSubtitleTrackLabel(g.getTrackFormat(i), sIdx)
                         if (g.isTrackSelected(i)) activeSubName = lbl
                         sIdx++
                     }
@@ -1057,12 +1476,29 @@ class NativeVideoPlayerActivity : AppCompatActivity() {
             }
         }
 
+        val isSubActive = subtitlePrefEnabled && p?.trackSelectionParameters?.disabledTrackTypes?.contains(C.TRACK_TYPE_TEXT) != true
+        if (::subtitleBtn.isInitialized) {
+            val hasSelected = isSubActive && activeSubName != null
+            subtitleBtn.background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(if (hasSelected) Color.parseColor("#65A30D") else Color.argb(145, 24, 28, 22))
+                setStroke(dp(1), if (hasSelected) Color.parseColor("#A3E635") else Color.argb(65, 255, 255, 255))
+            }
+        }
+        if (::subtitleMasterToggleBtn.isInitialized) {
+            subtitleMasterToggleBtn.text = if (isSubActive) "ON" else "OFF"
+            subtitleMasterToggleBtn.setTextColor(if (isSubActive) Color.parseColor("#0F172A") else Color.WHITE)
+            subtitleMasterToggleBtn.background = GradientDrawable().apply {
+                setColor(if (isSubActive) Color.parseColor("#84CC16") else Color.argb(65, 255, 255, 255))
+                cornerRadius = dp(999).toFloat()
+            }
+        }
         if (::subtitleMenuLabel.isInitialized) {
             subtitleMenuLabel.text = when {
-                !subtitlePrefEnabled || p?.trackSelectionParameters?.disabledTrackTypes?.contains(C.TRACK_TYPE_TEXT) == true ->
-                    "Subtitles: Off"
+                !isSubActive -> "Subtitles: Off"
                 activeSubName != null -> "Subtitles: $activeSubName"
                 subCount > 0 -> "Subtitles: Ready ($subCount)"
+                folderSubtitleEntries.isNotEmpty() -> "Subtitles: Folder (${folderSubtitleEntries.size})"
                 else -> "Subtitles: None"
             }
         }
@@ -1141,59 +1577,122 @@ class NativeVideoPlayerActivity : AppCompatActivity() {
             .show()
     }
 
-    private fun showSubtitleDialog() {
+    private fun toggleMasterSubtitles() {
         val p = player ?: return
-        val groups = p.currentTracks.groups
-        val labels = mutableListOf<String>()
-        val actions = mutableListOf<() -> Unit>()
-        var checkedIdx = 0
+        val currentlyOff = !subtitlePrefEnabled || p.trackSelectionParameters.disabledTrackTypes.contains(C.TRACK_TYPE_TEXT)
+        if (currentlyOff) {
+            subtitlePrefEnabled = true
+            autoSelectedTrackOnceForVideo = false
+            saveSubtitlePrefs()
+            p.trackSelectionParameters = p.trackSelectionParameters
+                .buildUpon()
+                .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+                .setSelectUndeterminedTextLanguage(true)
+                .setIgnoredTextSelectionFlags(0)
+                .build()
+            ensureBestSubtitleSelected(p.currentTracks)
+            Toast.makeText(applicationContext, "Subtitles ON", Toast.LENGTH_SHORT).show()
+        } else {
+            subtitlePrefEnabled = false
+            saveSubtitlePrefs()
+            p.trackSelectionParameters = p.trackSelectionParameters
+                .buildUpon()
+                .clearOverridesOfType(C.TRACK_TYPE_TEXT)
+                .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
+                .build()
+            Toast.makeText(applicationContext, "Subtitles OFF", Toast.LENGTH_SHORT).show()
+        }
+        updateTrackStatusLabels()
+        if (subtitleSheetVisible) populateSubtitleSheet()
+    }
 
+    private fun makeSubtitleRowView(title: String, subtitle: String?, selected: Boolean, enabled: Boolean, onClick: () -> Unit): LinearLayout {
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            minimumHeight = dp(44)
+            setPadding(dp(12), dp(8), dp(12), dp(8))
+            background = GradientDrawable().apply {
+                setColor(if (selected) Color.argb(55, 132, 204, 22) else Color.argb(22, 255, 255, 255))
+                cornerRadius = dp(12).toFloat()
+                if (selected) setStroke(dp(1), Color.parseColor("#84CC16"))
+            }
+            alpha = if (enabled) 1f else 0.45f
+            isClickable = enabled
+            if (enabled) setOnClickListener { onClick() }
+        }
+        val txtCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        txtCol.addView(TextView(this).apply {
+            text = title
+            setTextColor(Color.WHITE)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            typeface = Typeface.DEFAULT_BOLD
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+        })
+        if (!subtitle.isNullOrBlank()) {
+            txtCol.addView(TextView(this).apply {
+                text = subtitle
+                setTextColor(Color.argb(175, 255, 255, 255))
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+            })
+        }
+        row.addView(txtCol, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        if (selected) {
+            row.addView(TextView(this).apply {
+                text = "Active"
+                setTextColor(Color.parseColor("#A3E635"))
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+                typeface = Typeface.DEFAULT_BOLD
+                setPadding(dp(8), 0, 0, 0)
+            })
+        }
+        return row
+    }
+
+    private fun populateSubtitleSheet() {
+        val p = player ?: return
+        val box = subtitleTrackListContainer
+        box.removeAllViews()
         val isTextDisabled =
             !subtitlePrefEnabled || p.trackSelectionParameters.disabledTrackTypes.contains(C.TRACK_TYPE_TEXT)
 
-        labels.add("Turn Off Subtitles")
-        actions.add {
+        val offRow = makeSubtitleRowView("Off (Disable Subtitles)", null, isTextDisabled, true) {
             subtitlePrefEnabled = false
+            saveSubtitlePrefs()
             p.trackSelectionParameters = p.trackSelectionParameters
                 .buildUpon()
                 .clearOverridesOfType(C.TRACK_TYPE_TEXT)
                 .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
                 .build()
             updateTrackStatusLabels()
-            Toast.makeText(applicationContext, "Subtitles turned off", Toast.LENGTH_SHORT).show()
+            populateSubtitleSheet()
         }
+        box.addView(offRow, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            bottomMargin = dp(6)
+        })
 
         var subIdx = 1
-        var anySelected = false
-        for (g in groups) {
+        for (g in p.currentTracks.groups) {
             if (g.type != C.TRACK_TYPE_TEXT) continue
             for (i in 0 until g.length) {
                 val fmt = g.getTrackFormat(i)
-                val lang = fmt.language ?: "und"
-                val baseLbl = fmt.label ?: if (lang != "und") lang else "Subtitle $subIdx"
+                val title = formatSubtitleTrackLabel(fmt, subIdx)
                 val supported = g.isTrackSupported(i)
                 val selected = !isTextDisabled && g.isTrackSelected(i)
-                if (selected) {
-                    checkedIdx = labels.size
-                    anySelected = true
-                }
-                val suffix = when {
-                    !supported -> " (Unsupported bitmap/codec)"
-                    else -> ""
-                }
-                labels.add("$baseLbl$suffix")
+                val subHint = if (!supported) "Unsupported bitmap/codec; load external .srt/.ass instead" else "Embedded / Loaded track"
                 val groupRef = g
                 val trackIdx = i
-                actions.add {
-                    if (!supported) {
-                        Toast.makeText(
-                            applicationContext,
-                            "Subtitle format is not supported natively; add an .srt, .vtt, or .ass file instead.",
-                            Toast.LENGTH_LONG
-                        ).show()
-                        return@add
-                    }
+                val langCode = (fmt.language ?: "").trim()
+                val row = makeSubtitleRowView(title, subHint, selected, supported) {
                     subtitlePrefEnabled = true
+                    autoSelectedTrackOnceForVideo = true
+                    if (langCode.isNotEmpty() && !langCode.equals("und", ignoreCase = true)) {
+                        preferredSubLang = langCode
+                    }
+                    saveSubtitlePrefs()
                     p.trackSelectionParameters = p.trackSelectionParameters
                         .buildUpon()
                         .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
@@ -1202,29 +1701,59 @@ class NativeVideoPlayerActivity : AppCompatActivity() {
                         .clearOverridesOfType(C.TRACK_TYPE_TEXT)
                         .addOverride(TrackSelectionOverride(groupRef.mediaTrackGroup, trackIdx))
                         .build()
-                    subtitleMenuLabel.text = "Subtitles: $baseLbl"
-                    Toast.makeText(applicationContext, "Subtitle ON: $baseLbl", Toast.LENGTH_SHORT).show()
+                    updateTrackStatusLabels()
+                    populateSubtitleSheet()
                 }
+                box.addView(row, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                    bottomMargin = dp(6)
+                })
                 subIdx++
             }
         }
-        if (isTextDisabled || !anySelected) {
-            checkedIdx = 0
+
+        if (subIdx == 1) {
+            box.addView(TextView(this).apply {
+                text = "No embedded subtitle tracks in this video."
+                setTextColor(Color.argb(165, 255, 255, 255))
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+                setPadding(dp(4), dp(4), dp(4), dp(8))
+            })
         }
 
-        labels.add("+ Add Subtitle File (.srt / .vtt / .ass)...")
-        actions.add {
-            showAddSubtitleSourceDialog()
-        }
-
-        AlertDialog.Builder(this)
-            .setTitle("Subtitles")
-            .setSingleChoiceItems(labels.toTypedArray(), checkedIdx) { dlg, which ->
-                actions[which].invoke()
-                dlg.dismiss()
+        if (folderSubtitlesLoading) {
+            box.addView(TextView(this).apply {
+                text = "Checking folder for matching subtitle files..."
+                setTextColor(Color.argb(175, 255, 255, 255))
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+                setPadding(dp(4), dp(6), dp(4), dp(4))
+            })
+        } else if (folderSubtitleEntries.isNotEmpty()) {
+            box.addView(TextView(this).apply {
+                text = "FROM THIS FOLDER"
+                setTextColor(Color.argb(160, 255, 255, 255))
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+                typeface = Typeface.DEFAULT_BOLD
+                setPadding(dp(4), dp(8), dp(4), dp(6))
+            })
+            for (entry in folderSubtitleEntries) {
+                val isLoaded = attachedSidecarRelPath == entry.relativePath && !isTextDisabled
+                val row = makeSubtitleRowView(entry.name, "Tap to load from server folder", isLoaded, true) {
+                    attachedSidecarRelPath = entry.relativePath
+                    val mime = guessSubtitleMimeType(entry.name) ?: MimeTypes.APPLICATION_SUBRIP
+                    val encSub = URLEncoder.encode(entry.relativePath, "UTF-8")
+                    val subUrl = "$backendOrigin/api/v1/storage/stream?path=$encSub&full_range=1"
+                    setSubtitleSheetVisible(false)
+                    attachExternalSubtitle(Uri.parse(subUrl), entry.name, mime)
+                }
+                box.addView(row, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                    bottomMargin = dp(6)
+                })
             }
-            .setNegativeButton("Close", null)
-            .show()
+        }
+    }
+
+    private fun showSubtitleDialog() {
+        setSubtitleSheetVisible(true)
     }
 
     private fun showAudioTracksDialog() {
@@ -1273,35 +1802,19 @@ class NativeVideoPlayerActivity : AppCompatActivity() {
             .show()
     }
 
-    private fun showAddSubtitleSourceDialog() {
-        val options = arrayOf(
-            "Pick from Device Storage (.srt, .vtt, .ass)",
-            "Pick from Server Folder"
-        )
-        AlertDialog.Builder(this)
-            .setTitle("Add Subtitle File")
-            .setItems(options) { dlg, which ->
-                dlg.dismiss()
-                if (which == 0) {
-                    subtitlePickerLauncher.launch(arrayOf("*/*"))
-                } else {
-                    showServerFolderSubtitlesDialog()
-                }
-            }
-            .setNegativeButton("Cancel", null)
-            .show()
-    }
-
-    private fun showServerFolderSubtitlesDialog() {
+    private fun discoverFolderSubtitlesForCurrentVideo(forceRefresh: Boolean) {
         val item = playlist.getOrNull(currentIndex) ?: return
         val parentDir = if (item.relativePath.contains('/')) {
             item.relativePath.substringBeforeLast('/')
         } else {
             ""
         }
-        Toast.makeText(applicationContext, "Scanning folder for subtitles...", Toast.LENGTH_SHORT).show()
+        val videoBase = item.name.substringBeforeLast('.').lowercase(Locale.ENGLISH)
+        folderSubtitlesLoading = true
+        if (subtitleSheetVisible) populateSubtitleSheet()
         Thread {
             var conn: HttpURLConnection? = null
+            val found = mutableListOf<VideoEntry>()
             try {
                 val encDir = URLEncoder.encode(parentDir, "UTF-8")
                 conn = (URL("$backendOrigin/api/v1/storage/browse-files?path=$encDir").openConnection() as HttpURLConnection).apply {
@@ -1310,54 +1823,46 @@ class NativeVideoPlayerActivity : AppCompatActivity() {
                     requestMethod = "GET"
                     if (authToken.isNotEmpty()) setRequestProperty("Authorization", "Bearer $authToken")
                 }
-                if (conn.responseCode !in 200..299) {
-                    throw IllegalStateException("HTTP ${conn.responseCode}")
-                }
-                val body = BufferedReader(InputStreamReader(conn.inputStream)).use { it.readText() }
-                val rootObj = JSONObject(body)
-                val items = rootObj.optJSONArray("items") ?: JSONArray()
-                val subList = mutableListOf<VideoEntry>()
-                for (i in 0 until items.length()) {
-                    val o = items.optJSONObject(i) ?: continue
-                    if (o.optBoolean("is_dir", false)) continue
-                    val name = o.optString("name", "").trim()
-                    val rel = o.optString("relative_path", "").trim()
-                    val ext = o.optString("extension", "").lowercase().ifEmpty {
-                        if (name.contains('.')) ".${name.substringAfterLast('.').lowercase()}" else ""
-                    }
-                    if (rel.isNotEmpty() && ext in SUBTITLE_EXTS) {
-                        subList.add(VideoEntry(name = name, relativePath = rel))
-                    }
-                }
-                runOnUiThread {
-                    if (subList.isEmpty()) {
-                        Toast.makeText(
-                            applicationContext,
-                            "No subtitle files (.srt/.vtt/.ass) found in this folder",
-                            Toast.LENGTH_SHORT
-                        ).show()
-                        return@runOnUiThread
-                    }
-                    val names = subList.map { it.name }.toTypedArray()
-                    AlertDialog.Builder(this)
-                        .setTitle("Server Subtitles")
-                        .setItems(names) { dlg, which ->
-                            dlg.dismiss()
-                            val chosen = subList[which]
-                            val mime = guessSubtitleMimeType(chosen.name) ?: MimeTypes.APPLICATION_SUBRIP
-                            val encSub = URLEncoder.encode(chosen.relativePath, "UTF-8")
-                            val subUrl = "$backendOrigin/api/v1/storage/stream?path=$encSub&full_range=1"
-                            attachExternalSubtitle(Uri.parse(subUrl), chosen.name, mime)
+                if (conn.responseCode in 200..299) {
+                    val body = BufferedReader(InputStreamReader(conn.inputStream)).use { it.readText() }
+                    val rootObj = JSONObject(body)
+                    val items = rootObj.optJSONArray("items") ?: JSONArray()
+                    for (i in 0 until items.length()) {
+                        val o = items.optJSONObject(i) ?: continue
+                        if (o.optBoolean("is_dir", false)) continue
+                        val name = o.optString("name", "").trim()
+                        val rel = o.optString("relative_path", "").trim()
+                        val ext = o.optString("extension", "").lowercase(Locale.ENGLISH).ifEmpty {
+                            if (name.contains('.')) ".${name.substringAfterLast('.').lowercase(Locale.ENGLISH)}" else ""
                         }
-                        .setNegativeButton("Cancel", null)
-                        .show()
+                        if (rel.isNotEmpty() && ext in SUBTITLE_EXTS) {
+                            found.add(VideoEntry(name = name, relativePath = rel))
+                        }
+                    }
                 }
             } catch (_: Exception) {
-                runOnUiThread {
-                    Toast.makeText(applicationContext, "Could not load folder subtitles", Toast.LENGTH_SHORT).show()
-                }
             } finally {
                 try { conn?.disconnect() } catch (_: Exception) {}
+            }
+            found.sortBy { entry ->
+                val subBase = entry.name.substringBeforeLast('.').lowercase(Locale.ENGLISH)
+                when {
+                    subBase == videoBase -> 0
+                    subBase.startsWith("$videoBase.") -> 1
+                    else -> 2
+                }
+            }
+            runOnUiThread {
+                if (playlist.getOrNull(currentIndex)?.relativePath != item.relativePath) return@runOnUiThread
+                folderSubtitlesLoading = false
+                folderSubtitleEntries.clear()
+                folderSubtitleEntries.addAll(found)
+                player?.currentTracks?.let { maybeAutoAttachMatchingSidecar(it) }
+                updateTrackStatusLabels()
+                if (subtitleSheetVisible) populateSubtitleSheet()
+                if (forceRefresh && found.isEmpty()) {
+                    Toast.makeText(applicationContext, "No subtitle files (.srt/.vtt/.ass) in this folder", Toast.LENGTH_SHORT).show()
+                }
             }
         }.start()
     }
@@ -1394,6 +1899,8 @@ class NativeVideoPlayerActivity : AppCompatActivity() {
     override fun onPictureInPictureModeChanged(isInPictureInPictureMode: Boolean, newConfig: Configuration) {
         super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
         if (isInPictureInPictureMode) {
+            subtitleSheetVisible = false
+            subtitleSheetBackdrop.visibility = View.GONE
             controlsOverlay.visibility = View.GONE
             hudPill.visibility = View.GONE
             seekHudLayout.visibility = View.GONE
@@ -1401,6 +1908,19 @@ class NativeVideoPlayerActivity : AppCompatActivity() {
         } else {
             setControlsVisible(true)
         }
+    }
+
+    @Suppress("DEPRECATION")
+    override fun onBackPressed() {
+        if (subtitleSheetVisible) {
+            setSubtitleSheetVisible(false)
+            return
+        }
+        if (moreMenuVisible) {
+            setMoreMenuVisible(false)
+            return
+        }
+        super.onBackPressed()
     }
 
     private data class DesktopTargetEntry(

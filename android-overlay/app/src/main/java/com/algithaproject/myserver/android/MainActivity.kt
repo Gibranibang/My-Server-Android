@@ -1518,6 +1518,22 @@ class MainActivity : TauriActivity() {
         return true
     }
 
+    private fun enqueueDirectKeyUdp(vk: Int, actCode: Int): Boolean {
+        if (!udpActive.get() || !udpConfirmed.get() || udpTargetAddr.get() == null) return false
+        val cleanAct = actCode.coerceIn(0, 3).toByte()
+        val bb = ByteBuffer.allocate(3).order(ByteOrder.LITTLE_ENDIAN)
+        bb.putShort((vk and 0xFFFF).toShort())
+        bb.put(cleanAct)
+        synchronized(udpWakeLock) {
+            while (udpPendingPacketQueue.size >= 30) {
+                udpPendingPacketQueue.pollFirst()
+            }
+            udpPendingPacketQueue.addLast(Pair(9.toByte(), bb.array()))
+            udpWakeLock.notify()
+        }
+        return true
+    }
+
     private fun enqueueDirectLaserModeUdp(mode: Int): Boolean {
         if (!udpActive.get() || !udpConfirmed.get() || udpTargetAddr.get() == null) return false
         val cleanMode = mode.coerceIn(0, 4)
@@ -2390,6 +2406,11 @@ class MainActivity : TauriActivity() {
         @JavascriptInterface
         fun sendDirectClickUdp(btnIdx: Int, actIdx: Int): Boolean {
             return activity.enqueueDirectClickUdp(btnIdx, actIdx)
+        }
+
+        @JavascriptInterface
+        fun sendDirectKeyUdp(vk: Int, actCode: Int): Boolean {
+            return activity.enqueueDirectKeyUdp(vk, actCode)
         }
 
         @JavascriptInterface
