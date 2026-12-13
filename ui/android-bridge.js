@@ -134,42 +134,6 @@
       );
     },
 
-    syncthingGetState() {
-      return invokeOrFetch('syncthing_get_state', {}, 'GET', '/_android/syncthing/state');
-    },
-
-    syncthingStart() {
-      return invokeOrFetch('syncthing_start', {}, 'POST', '/_android/syncthing/start', {});
-    },
-
-    syncthingStop() {
-      return invokeOrFetch('syncthing_stop', {}, 'POST', '/_android/syncthing/stop', {});
-    },
-
-    syncthingRestart() {
-      return invokeOrFetch('syncthing_restart', {}, 'POST', '/_android/syncthing/restart', {});
-    },
-
-    syncthingRescanAll() {
-      return invokeOrFetch('syncthing_rescan_all', {}, 'POST', '/_android/syncthing/rescan-all', {});
-    },
-
-    syncthingPauseAll(paused) {
-      return invokeOrFetch('syncthing_pause_all', { paused }, 'POST', '/_android/syncthing/pause-all', { paused });
-    },
-
-    syncthingUpdateOptions(options) {
-      return invokeOrFetch('syncthing_update_options', { options }, 'POST', '/_android/syncthing/options', options);
-    },
-
-    syncthingUpdateFolder(input) {
-      return invokeOrFetch('syncthing_update_folder', { input }, 'POST', '/_android/syncthing/folders/update', input);
-    },
-
-    syncthingTestRemoteServer(url, apiKey) {
-      return invokeOrFetch('syncthing_test_remote_server', { url, apiKey }, 'POST', '/_android/syncthing/remote-test', { url, apiKey });
-    },
-
     easytierGetState() {
       return invokeOrFetch('easytier_get_state', {}, 'GET', '/_android/easytier/state');
     },
@@ -182,60 +146,87 @@
       return invokeOrFetch('easytier_stop', {}, 'POST', '/_android/easytier/stop', {});
     },
 
-    syncthingAddFolder(input) {
-      return invokeOrFetch('syncthing_add_folder', { input }, 'POST', '/_android/syncthing/folders', input);
+    async backupGetConfig() {
+      if (window.MyServerNativeAndroid && typeof window.MyServerNativeAndroid.getNativeBackupConfig === 'function') {
+        return JSON.parse(window.MyServerNativeAndroid.getNativeBackupConfig() || '{}');
+      }
+      return invokeOrFetch('_preview_backup_cfg', {}, 'GET', '/_android/backup/config');
     },
 
-    syncthingRemoveFolder(folderId) {
-      return invokeOrFetch(
-        'syncthing_remove_folder',
-        { folderId },
-        'DELETE',
-        `/_android/syncthing/folders/${encodeURIComponent(folderId)}`
-      );
+    async backupSaveConfig(cfg) {
+      if (window.MyServerNativeAndroid && typeof window.MyServerNativeAndroid.saveNativeBackupConfig === 'function') {
+        return JSON.parse(window.MyServerNativeAndroid.saveNativeBackupConfig(JSON.stringify(cfg || {})) || '{}');
+      }
+      return invokeOrFetch('_preview_backup_cfg_save', cfg, 'POST', '/_android/backup/config', cfg || {});
     },
 
-    syncthingToggleFolderPause(folderId, paused) {
-      return invokeOrFetch(
-        'syncthing_toggle_folder_pause',
-        { folderId, paused },
-        'POST',
-        `/_android/syncthing/folders/${encodeURIComponent(folderId)}/pause`,
-        { paused }
-      );
+    async backupGetStatus() {
+      if (window.MyServerNativeAndroid && typeof window.MyServerNativeAndroid.getNativeBackupStatus === 'function') {
+        return JSON.parse(window.MyServerNativeAndroid.getNativeBackupStatus() || '{}');
+      }
+      return invokeOrFetch('_preview_backup_status', {}, 'GET', '/_android/backup/status');
     },
 
-    syncthingRescanFolder(folderId) {
-      return invokeOrFetch(
-        'syncthing_rescan_folder',
-        { folderId },
-        'POST',
-        `/_android/syncthing/folders/${encodeURIComponent(folderId)}/rescan`,
-        {}
-      );
+    async backupListLocalFolders() {
+      if (window.MyServerNativeAndroid && typeof window.MyServerNativeAndroid.listLocalBackupFolders === 'function') {
+        return JSON.parse(window.MyServerNativeAndroid.listLocalBackupFolders() || '[]');
+      }
+      return invokeOrFetch('_preview_backup_folders', {}, 'GET', '/_android/backup/folders');
     },
 
-    syncthingAddDevice(input) {
-      return invokeOrFetch('syncthing_add_device', { input }, 'POST', '/_android/syncthing/devices', input);
+    backupPickLocalFolder() {
+      if (window.MyServerNativeAndroid && typeof window.MyServerNativeAndroid.pickLocalBackupFolder === 'function') {
+        window.MyServerNativeAndroid.pickLocalBackupFolder();
+        return true;
+      }
+      return false;
     },
 
-    syncthingRemoveDevice(deviceId) {
-      return invokeOrFetch(
-        'syncthing_remove_device',
-        { deviceId },
-        'DELETE',
-        `/_android/syncthing/devices/${encodeURIComponent(deviceId)}`
-      );
+    backupHasPermission() {
+      if (window.MyServerNativeAndroid && typeof window.MyServerNativeAndroid.hasBackupStoragePermission === 'function') {
+        return Boolean(window.MyServerNativeAndroid.hasBackupStoragePermission());
+      }
+      return true;
     },
 
-    syncthingToggleDevicePause(deviceId, paused) {
-      return invokeOrFetch(
-        'syncthing_toggle_device_pause',
-        { deviceId, paused },
-        'POST',
-        `/_android/syncthing/devices/${encodeURIComponent(deviceId)}/pause`,
-        { paused }
-      );
+    backupRequestPermission() {
+      if (window.MyServerNativeAndroid && typeof window.MyServerNativeAndroid.requestBackupStoragePermission === 'function') {
+        window.MyServerNativeAndroid.requestBackupStoragePermission();
+        return true;
+      }
+      return false;
+    },
+
+    async backupStartNow(serverUrl, fallbackUrl, authToken) {
+      if (window.MyServerNativeAndroid && typeof window.MyServerNativeAndroid.startNativeBackupNow === 'function') {
+        window.MyServerNativeAndroid.startNativeBackupNow(serverUrl || '', fallbackUrl || '', authToken || '');
+        return this.backupGetStatus();
+      }
+      return invokeOrFetch('_preview_backup_start', {}, 'POST', '/_android/backup/start', {});
+    },
+
+    async backupPause() {
+      if (window.MyServerNativeAndroid && typeof window.MyServerNativeAndroid.pauseNativeBackup === 'function') {
+        window.MyServerNativeAndroid.pauseNativeBackup();
+        return this.backupGetStatus();
+      }
+      return invokeOrFetch('_preview_backup_pause', {}, 'POST', '/_android/backup/pause', {});
+    },
+
+    async backupResume() {
+      if (window.MyServerNativeAndroid && typeof window.MyServerNativeAndroid.resumeNativeBackup === 'function') {
+        window.MyServerNativeAndroid.resumeNativeBackup();
+        return this.backupGetStatus();
+      }
+      return invokeOrFetch('_preview_backup_resume', {}, 'POST', '/_android/backup/resume', {});
+    },
+
+    async backupStop() {
+      if (window.MyServerNativeAndroid && typeof window.MyServerNativeAndroid.stopNativeBackup === 'function') {
+        window.MyServerNativeAndroid.stopNativeBackup();
+        return this.backupGetStatus();
+      }
+      return invokeOrFetch('_preview_backup_stop', {}, 'POST', '/_android/backup/stop', {});
     },
   };
 })();

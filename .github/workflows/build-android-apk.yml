@@ -8,10 +8,6 @@ on:
       - "v*"
   workflow_dispatch:
     inputs:
-      syncthing_version:
-        description: "Syncthing release tag to bundle as native libsyncthing.so"
-        required: false
-        default: "v1.28.1"
       build_profile:
         description: "Build profile (release builds a stripped, signed APK)"
         required: false
@@ -96,12 +92,11 @@ jobs:
           python3 scripts/generate-adaptive-icon.py src-tauri/icons/icon-512.png src-tauri/icons/icon-adaptive.png
           tauri icon src-tauri/icons/icon-adaptive.png
 
-      - name: Apply MyServer Android overlay (Manifest, SyncthingService, SDK 35)
+      - name: Apply MyServer Android overlay (Manifest, NativeBackupService, SDK 35)
         run: bash scripts/apply-android-overlay.sh
 
-      - name: Bundle native Syncthing and EasyTier Android binaries
+      - name: Bundle native EasyTier Android binary
         run: |
-          bash android-overlay/scripts/fetch-syncthing-android.sh "${{ inputs.syncthing_version || 'v1.28.1' }}"
           bash android-overlay/scripts/fetch-easytier-android.sh "v2.2.4"
 
       - name: Build Android APK

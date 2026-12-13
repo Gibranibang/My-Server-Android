@@ -3,8 +3,7 @@ set -euo pipefail
 
 # Applies custom MyServer Android Kotlin services and safely merges manifest
 # permissions/attributes into the Tauri-generated Android project after
-# `tauri android init`. Also enables AGP 8+ legacy jniLibs packaging so
-# libsyncthing.so is extracted into nativeLibraryDir on Android 10+.
+# `tauri android init`. Also enables AGP 8+ legacy jniLibs packaging.
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT_DIR="${SCRIPT_DIR}/.."
@@ -58,6 +57,7 @@ required_perms = [
     ("android.permission.READ_MEDIA_IMAGES", None),
     ("android.permission.READ_MEDIA_VIDEO", None),
     ("android.permission.READ_MEDIA_AUDIO", None),
+    ("android.permission.ACCESS_MEDIA_LOCATION", None),
     ("android.permission.READ_EXTERNAL_STORAGE", "32"),
     ("android.permission.WRITE_EXTERNAL_STORAGE", "29"),
     ("android.permission.MANAGE_EXTERNAL_STORAGE", None),
@@ -125,9 +125,9 @@ if app_el is not None:
         el.get(attr("name"))
         for el in app_el.findall("service")
     }
-    if ".SyncthingService" not in existing_services:
+    if ".NativeBackupService" not in existing_services:
         svc = ET.SubElement(app_el, "service")
-        svc.set(attr("name"), ".SyncthingService")
+        svc.set(attr("name"), ".NativeBackupService")
         svc.set(attr("enabled"), "true")
         svc.set(attr("exported"), "false")
         svc.set(attr("foregroundServiceType"), "dataSync")

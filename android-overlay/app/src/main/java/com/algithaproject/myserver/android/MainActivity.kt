@@ -77,6 +77,7 @@ class MainActivity : TauriActivity() {
 
     companion object {
         private const val REQ_MEDIA_PERMS = 4108
+        private const val REQ_BACKUP_TREE_PICKER = 4115
         private const val DOWNLOAD_CHANNEL_ID = "myserver_downloads"
         private val downloadNotifSeq = AtomicInteger(5200)
     }
@@ -344,6 +345,61 @@ class MainActivity : TauriActivity() {
                 }
             } catch (_: Exception) {
             }
+        }
+        try {
+            if (NativeBackupService.getConfigJson(this).optBoolean("enabled", false)) {
+                val bkpIntent = Intent(this, NativeBackupService::class.java).apply {
+                    action = NativeBackupService.ACTION_SYNC_SCHEDULE
+                }
+                startService(bkpIntent)
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == REQ_BACKUP_TREE_PICKER && resultCode == RESULT_OK) {
+            val treeUri = data?.data ?: return
+            try {
+                contentResolver.takePersistableUriPermission(
+                    treeUri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION
+                )
+            } catch (_: Exception) {
+            }
+            val resolvedPath = resolveTreeUriToFilePath(treeUri)
+            if (resolvedPath.isNotEmpty()) {
+                val jsEsc = JSONObject.quote(resolvedPath)
+                activeWebView?.post {
+                    activeWebView?.evaluateJavascript(
+                        "if(window.__onNativeBackupFolderPicked){window.__onNativeBackupFolderPicked($jsEsc);}",
+                        null
+                    )
+                }
+            } else {
+                Toast.makeText(this, "Pick a folder inside internal storage (/storage/emulated/0)", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    private fun resolveTreeUriToFilePath(uri: Uri): String {
+        return try {
+            val docId = android.provider.DocumentsContract.getTreeDocumentId(uri) ?: return ""
+            val parts = docId.split(":", limit = 2)
+            val vol = parts.getOrNull(0).orEmpty()
+            val rel = parts.getOrNull(1).orEmpty().trimStart('/')
+            if (vol.equals("primary", ignoreCase = true)) {
+                val base = Environment.getExternalStorageDirectory().absolutePath.trimEnd('/')
+                if (rel.isEmpty()) base else "$base/$rel"
+            } else if (vol.isNotEmpty() && File("/storage/$vol").exists()) {
+                if (rel.isEmpty()) "/storage/$vol" else "/storage/$vol/$rel"
+            } else {
+                ""
+            }
+        } catch (_: Exception) {
+            ""
         }
     }
 
@@ -2954,6 +3010,149 @@ class MainActivity : TauriActivity() {
             }
             openAccessibilitySettings()
             return false
+        }
+
+        @JavascriptInterface
+        fun getNativeBackupConfig(): String {
+            return NativeBackupService.getConfigJson(activity).toString()
+        }
+
+        @JavascriptInterface
+        fun saveNativeBackupConfig(configJson: String): String {
+            val updated = NativeBackupService.saveConfigJson(activity, configJson)
+            try {
+                val svcIntent = Intent(activity, NativeBackupService::class.java).apply {
+                    action = NativeBackupService.ACTION_SYNC_SCHEDULE
+                }
+                activity.startService(svcIntent)
+            } catch (_: Exception) {
+            }
+            return updated.toString()
+        }
+
+        @JavascriptInterface
+        fun syncNativeBackupAuth(serverUrl: String, fallbackUrl: String, authToken: String) {
+            NativeBackupService.syncAuthContext(activity, serverUrl, fallbackUrl, authToken)
+        }
+
+        @JavascriptInterface
+        fun getNativeBackupStatus(): String {
+            return NativeBackupService.getStatusJson(activity).toString()
+        }
+
+        @JavascriptInterface
+        fun listLocalBackupFolders(): String {
+            return NativeBackupService.listLocalFolders().toString()
+        }
+
+        @JavascriptInterface
+        @Suppress("DEPRECATION")
+        fun pickLocalBackupFolder() {
+            activity.runOnUiThread {
+                try {
+                    val intent = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
+                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
+                    }
+                    activity.startActivityForResult(intent, REQ_BACKUP_TREE_PICKER)
+                } catch (_: Exception) {
+                    Toast.makeText(activity, "Folder picker unavailable on this device", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+
+        @JavascriptInterface
+        fun hasBackupStoragePermission(): Boolean {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && Environment.isExternalStorageManager()) {
+                return true
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                val imgOk = ContextCompat.checkSelfPermission(activity, Manifest.permission.READ_MEDIA_IMAGES) == PackageManager.PERMISSION_GRANTED
+                val vidOk = ContextCompat.checkSelfPermission(activity, Manifest.permission.READ_MEDIA_VIDEO) == PackageManager.PERMISSION_GRANTED
+                return imgOk && vidOk
+            }
+            return ContextCompat.checkSelfPermission(activity, Manifest.permission.READ_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
+        }
+
+        @JavascriptInterface
+        fun requestBackupStoragePermission() {
+            activity.runOnUiThread {
+                val perms = mutableListOf<String>()
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    perms.add(Manifest.permission.READ_MEDIA_IMAGES)
+                    perms.add(Manifest.permission.READ_MEDIA_VIDEO)
+                    perms.add(Manifest.permission.READ_MEDIA_AUDIO)
+                    perms.add(Manifest.permission.POST_NOTIFICATIONS)
+                } else {
+                    perms.add(Manifest.permission.READ_EXTERNAL_STORAGE)
+                }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    perms.add(Manifest.permission.ACCESS_MEDIA_LOCATION)
+                }
+                try {
+                    ActivityCompat.requestPermissions(activity, perms.toTypedArray(), REQ_MEDIA_PERMS)
+                } catch (_: Exception) {
+                }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && !Environment.isExternalStorageManager()) {
+                    try {
+                        val intent = Intent(
+                            android.provider.Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                            Uri.parse("package:${activity.packageName}")
+                        )
+                        activity.startActivity(intent)
+                    } catch (_: Exception) {
+                        try {
+                            activity.startActivity(Intent(android.provider.Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION))
+                        } catch (_: Exception) {
+                        }
+                    }
+                }
+            }
+        }
+
+        @JavascriptInterface
+        fun startNativeBackupNow(serverUrl: String, fallbackUrl: String, authToken: String) {
+            NativeBackupService.syncAuthContext(activity, serverUrl, fallbackUrl, authToken)
+            val svcIntent = Intent(activity, NativeBackupService::class.java).apply {
+                action = NativeBackupService.ACTION_START_NOW
+            }
+            try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    activity.startForegroundService(svcIntent)
+                } else {
+                    activity.startService(svcIntent)
+                }
+            } catch (_: Exception) {
+            }
+        }
+
+        @JavascriptInterface
+        fun pauseNativeBackup() {
+            val svcIntent = Intent(activity, NativeBackupService::class.java).apply {
+                action = NativeBackupService.ACTION_PAUSE
+            }
+            try { activity.startService(svcIntent) } catch (_: Exception) {}
+        }
+
+        @JavascriptInterface
+        fun resumeNativeBackup() {
+            val svcIntent = Intent(activity, NativeBackupService::class.java).apply {
+                action = NativeBackupService.ACTION_RESUME
+            }
+            try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    activity.startForegroundService(svcIntent)
+                } else {
+                    activity.startService(svcIntent)
+                }
+            } catch (_: Exception) {}
+        }
+
+        @JavascriptInterface
+        fun stopNativeBackup() {
+            val svcIntent = Intent(activity, NativeBackupService::class.java).apply {
+                action = NativeBackupService.ACTION_STOP
+            }
+            try { activity.startService(svcIntent) } catch (_: Exception) {}
         }
     }
 }

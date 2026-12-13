@@ -7230,13 +7230,12 @@
               </button>
             </li>
             <li>
-              <button type="button" class="nav-item" id="navSyncthing" title="Syncthing" onclick="openSyncthingView()">
+              <button type="button" class="nav-item" id="navBackup" title="Backup" onclick="openBackupView()">
                 <svg width="17" height="17" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                  <path d="M13.5 8a5.5 5.5 0 0 1-9.4 3.9M2.5 8a5.5 5.5 0 0 1 9.4-3.9"/>
-                  <polyline points="12.5 2 12.5 4.8 9.7 4.8"/>
-                  <polyline points="3.5 14 3.5 11.2 6.3 11.2"/>
+                  <path d="M4.2 12.5h7.9a2.7 2.7 0 0 0 .3-5.38A4 4 0 0 0 4.6 5.9a2.9 2.9 0 0 0-.4 6.6z"/>
+                  <path d="M8 10.5V6.5"/><polyline points="6.2 8.2 8 6.4 9.8 8.2"/>
                 </svg>
-                <span class="nav-text truncate" id="lblNavSyncthing">Syncthing</span>
+                <span class="nav-text truncate" id="lblNavBackup">Backup</span>
               </button>
             </li>
             <li>
@@ -8295,8 +8294,8 @@
           </div>
         </div>
       </div>
-      <!-- Native Android Syncthing View -->
-      <div id="syncthingView" class="workspace-view" style="display: none;">
+      <!-- Native Android Backup View -->
+      <div id="backupView" class="workspace-view" style="display: none;">
         <header class="topbar">
           <div class="topbar-left">
             <button type="button" class="mobile-menu-btn" aria-expanded="false" aria-controls="appSidebar" aria-label="Open navigation menu" onclick="openMobileDrawer()">
@@ -8304,7 +8303,7 @@
                 <line x1="2.5" y1="4.5" x2="13.5" y2="4.5"/><line x1="2.5" y1="8" x2="13.5" y2="8"/><line x1="2.5" y1="11.5" x2="13.5" y2="11.5"/>
               </svg>
             </button>
-            <h1 class="t-heading truncate" id="lblSyncPageTitle">Native Syncthing</h1>
+            <h1 class="t-heading truncate" id="lblBackupPageTitle">Phone Backup</h1>
           </div>
           <div class="topbar-right">
             <button type="button" class="btn btn-sec btn-sm" onclick="window.MyServerAndroidUI.openServerManagerModal()">Servers</button>
@@ -8312,91 +8311,135 @@
         </header>
 
         <div class="sync-content">
-          <div class="alert-inline" id="syncErrorBanner" role="alert"></div>
-          <div class="state-center" id="syncLoadingState" style="display: none; min-height: 120px;">
-            <div class="spinner"></div>
-            <span class="t-meta">Loading Syncthing status...</span>
+          <div class="alert-inline" id="backupPermBanner" role="alert" style="display:none;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
+            <span id="lblBackupPermNeeded">Grant Storage &amp; Media Location access so original EXIF dates and GPS tags are backed up.</span>
+            <button type="button" class="btn btn-primary btn-sm" id="btnBackupGrantPerm" onclick="window.MyServerAndroidUI.requestBackupPermission()">Grant Access</button>
           </div>
+          <div class="alert-inline" id="backupErrorBanner" role="alert"></div>
 
-          <section class="sync-hero-card" aria-label="Syncthing daemon status">
+          <section class="sync-hero-card" aria-label="Native backup status">
             <div class="sync-hero-top">
               <div class="sync-hero-title-group">
                 <div class="sync-status-row">
-                  <span class="sync-status-badge is-stopped" id="syncStatusBadge">
+                  <span class="sync-status-badge is-stopped" id="backupStatusBadge">
                     <span class="sync-status-dot" aria-hidden="true"></span>
-                    <span>Stopped</span>
+                    <span id="backupStatusText">Idle</span>
                   </span>
-                  <span class="chip mono" id="syncVersionChip">Native</span>
+                  <span class="chip mono tabular-nums" id="backupProgressChip">0%</span>
                 </div>
                 <div class="sync-metrics-inline">
-                  <span class="tabular-nums" id="syncSpeedIn">Download: 0 B/s</span>
-                  <span class="tabular-nums" id="syncSpeedOut">Upload: 0 B/s</span>
+                  <span class="tabular-nums" id="backupCountsLine">0 uploaded | 0 skipped | 0 failed</span>
+                  <span class="tabular-nums" id="backupSpeedLine">0 B/s</span>
                 </div>
               </div>
               <div class="sync-hero-controls">
-                <button type="button" class="btn btn-primary btn-sm" id="btnSyncStart" onclick="window.MyServerAndroidUI.daemonAction('start')">Start Daemon</button>
-                <button type="button" class="btn btn-sec btn-sm" id="btnSyncStop" style="display: none;" onclick="window.MyServerAndroidUI.daemonAction('stop')">Stop Daemon</button>
-                <button type="button" class="btn btn-sec btn-sm" id="btnSyncRestart" style="display: none;" onclick="window.MyServerAndroidUI.daemonAction('restart')">Restart</button>
-                <button type="button" class="btn btn-sec btn-sm" onclick="window.MyServerAndroidUI.daemonAction('rescan-all')">Rescan All</button>
-                <button type="button" class="btn btn-sec btn-sm" onclick="window.MyServerAndroidUI.daemonAction('pause-all')">Pause All</button>
-                <button type="button" class="btn btn-sec btn-sm" onclick="window.MyServerAndroidUI.daemonAction('resume-all')">Resume All</button>
+                <button type="button" class="btn btn-primary btn-sm" id="btnBackupNow" onclick="window.MyServerAndroidUI.triggerBackupNow()">Back Up Now</button>
+                <button type="button" class="btn btn-sec btn-sm" id="btnBackupPause" style="display:none;" onclick="window.MyServerAndroidUI.pauseBackup()">Pause</button>
+                <button type="button" class="btn btn-primary btn-sm" id="btnBackupResume" style="display:none;" onclick="window.MyServerAndroidUI.resumeBackup()">Resume</button>
+                <button type="button" class="btn btn-sec btn-sm" id="btnBackupStop" style="display:none;" onclick="window.MyServerAndroidUI.stopBackup()">Stop</button>
               </div>
             </div>
-
+            <div class="sync-progress-track" role="progressbar" aria-valuenow="0" aria-valuemin="0" aria-valuemax="100" id="backupProgressTrack">
+              <div class="sync-progress-fill" id="backupProgressFill" style="width:0%"></div>
+            </div>
             <div class="sync-id-strip">
-              <div style="display:flex;flex-direction:column;gap:2px;min-width:0;">
-                <span class="t-label" id="lblSyncDeviceId">This Device ID</span>
-                <span class="sync-id-code" id="syncDeviceIdValue">Start daemon to generate Device ID</span>
+              <div style="display:flex;flex-direction:column;gap:2px;min-width:0;flex:1;">
+                <span class="t-label" id="lblBackupCurrentFileTitle">Status / Active File</span>
+                <span class="sync-row-path truncate" id="backupCurrentFileValue">Ready to back up</span>
               </div>
-              <div class="sync-row-actions">
-                <button type="button" class="btn btn-sec btn-sm" id="btnSyncCopyId" onclick="window.MyServerAndroidUI.copyDeviceId()">Copy ID</button>
-                <button type="button" class="btn btn-sec btn-sm" id="btnSyncShowQr" onclick="window.MyServerAndroidUI.openSyncQrModal()">Show QR</button>
-              </div>
+              <span class="t-meta tabular-nums" id="backupLastRunValue">Never run</span>
             </div>
           </section>
 
-          <div class="sync-split-grid">
-            <section class="panel-card">
-              <div class="panel-card-header">
-                <h2 class="t-heading" id="lblSyncFoldersTitle">Synced Folders</h2>
-                <button type="button" class="btn btn-primary btn-sm" id="btnSyncAddFolder" onclick="window.MyServerAndroidUI.openAddSyncFolderModal()">Add Folder</button>
+          <section class="panel-card">
+            <div class="panel-card-header">
+              <div>
+                <h2 class="t-heading" id="lblBackupDestTitle">Server Destination Folder</h2>
+                <div class="t-meta" id="lblBackupDestSub">Original timestamps, EXIF dates, and GPS tags stay preserved for Gallery.</div>
               </div>
-              <div class="sync-list" id="syncFoldersList"></div>
-            </section>
-
-            <section class="panel-card">
-              <div class="panel-card-header">
-                <h2 class="t-heading" id="lblSyncDevicesTitle">Remote Devices</h2>
-                <button type="button" class="btn btn-sec btn-sm" id="btnSyncAddDevice" onclick="window.MyServerAndroidUI.openAddSyncDeviceModal()">Add Device</button>
-              </div>
-              <div class="sync-list" id="syncDevicesList"></div>
-            </section>
-          </div>
+              <button type="button" class="btn btn-sec btn-sm" id="btnBackupChooseDest" onclick="window.MyServerAndroidUI.openBackupDestModal()">Choose Folder</button>
+            </div>
+            <div class="sync-row-card" style="flex-direction:row;align-items:center;justify-content:space-between;gap:10px;">
+              <span class="mono truncate" style="font-size:12px;" id="backupDestPathDisplay">Backups/Android</span>
+              <span class="chip" id="backupDestMetaChip">Target</span>
+            </div>
+          </section>
 
           <section class="panel-card">
             <div class="panel-card-header">
-              <h2 class="t-heading">Syncthing Settings &amp; Diagnostic Logs</h2>
+              <div>
+                <h2 class="t-heading" id="lblBackupSourcesTitle">Phone Folders to Back Up</h2>
+                <div class="t-meta" id="lblBackupSourcesSub">Choose camera, downloads, WhatsApp, or any custom folder.</div>
+              </div>
+              <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                <button type="button" class="btn btn-sec btn-sm" onclick="window.MyServerAndroidUI.refreshLocalBackupFolders()">Refresh</button>
+                <button type="button" class="btn btn-primary btn-sm" id="btnBackupPickLocal" onclick="window.MyServerAndroidUI.pickLocalBackupFolder()">+ Add Folder</button>
+              </div>
             </div>
-            <form onsubmit="window.MyServerAndroidUI.saveSyncthingOptions(event)" style="display:flex;flex-direction:column;gap:12px;margin-bottom:12px;">
-              <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:10px;">
-                <div class="form-group">
-                  <label class="form-label" for="syncOptRecvKbps">Max Download (KB/s, 0 = unlimited)</label>
-                  <input type="number" class="form-input mono" id="syncOptRecvKbps" value="0" min="0">
+            <div class="sync-list" id="backupLocalFoldersList"></div>
+          </section>
+
+          <section class="panel-card">
+            <div class="panel-card-header">
+              <h2 class="t-heading" id="lblBackupOptionsTitle">Schedule &amp; Advanced Options</h2>
+            </div>
+            <div class="settings-toggle-list">
+              <label class="settings-toggle-row">
+                <div class="settings-toggle-copy">
+                  <div class="t-body-strong" id="lblBkpAuto">Automatic background backup</div>
+                  <div class="t-meta" id="lblBkpAutoSub">Run incremental SHA-256 deduplicated backup on schedule.</div>
                 </div>
-                <div class="form-group">
-                  <label class="form-label" for="syncOptSendKbps">Max Upload (KB/s, 0 = unlimited)</label>
-                  <input type="number" class="form-input mono" id="syncOptSendKbps" value="0" min="0">
+                <input type="checkbox" class="settings-switch" id="chkBkpAutoEnabled" onchange="window.MyServerAndroidUI.saveBackupFormOptions()">
+              </label>
+              <div class="settings-toggle-row" style="align-items:center;">
+                <div class="settings-toggle-copy">
+                  <div class="t-body-strong" id="lblBkpInterval">Check interval</div>
+                  <div class="t-meta" id="lblBkpIntervalSub">How often background backup checks for new files.</div>
                 </div>
+                <select class="form-input" id="selBkpInterval" style="width:auto;min-width:128px;height:36px;" onchange="window.MyServerAndroidUI.saveBackupFormOptions()">
+                  <option value="15">Every 15 min</option>
+                  <option value="30">Every 30 min</option>
+                  <option value="60" selected>Every 1 hour</option>
+                  <option value="360">Every 6 hours</option>
+                  <option value="1440">Every 24 hours</option>
+                </select>
               </div>
-              <div style="display:flex;flex-wrap:wrap;gap:14px;">
-                <label style="display:flex;align-items:center;gap:6px;cursor:pointer;"><input type="checkbox" id="syncOptRelays" checked><span class="t-meta">Relays</span></label>
-                <label style="display:flex;align-items:center;gap:6px;cursor:pointer;"><input type="checkbox" id="syncOptGlobalDisc" checked><span class="t-meta">Global Discovery</span></label>
-                <label style="display:flex;align-items:center;gap:6px;cursor:pointer;"><input type="checkbox" id="syncOptLocalDisc" checked><span class="t-meta">Local Discovery</span></label>
-                <label style="display:flex;align-items:center;gap:6px;cursor:pointer;"><input type="checkbox" id="syncOptNat" checked><span class="t-meta">NAT Traversal</span></label>
-              </div>
-              <div><button type="submit" class="btn btn-sec btn-sm">Save Syncthing Settings</button></div>
-            </form>
-            <pre id="syncLogsOutput" class="mono" style="background:var(--bg-base);border:1px solid var(--line);border-radius:8px;padding:10px;max-height:180px;overflow:auto;font-size:11px;line-height:1.4;white-space:pre-wrap;word-break:break-word;">No daemon logs yet.</pre>
+              <label class="settings-toggle-row">
+                <div class="settings-toggle-copy">
+                  <div class="t-body-strong" id="lblBkpWifiOnly">Wi-Fi only</div>
+                  <div class="t-meta" id="lblBkpWifiOnlySub">Pause uploads cleanly when using mobile cellular data.</div>
+                </div>
+                <input type="checkbox" class="settings-switch" id="chkBkpWifiOnly" checked onchange="window.MyServerAndroidUI.saveBackupFormOptions()">
+              </label>
+              <label class="settings-toggle-row">
+                <div class="settings-toggle-copy">
+                  <div class="t-body-strong" id="lblBkpChargingOnly">While charging only</div>
+                  <div class="t-meta" id="lblBkpChargingOnlySub">Wait until connected to power before automatic uploads.</div>
+                </div>
+                <input type="checkbox" class="settings-switch" id="chkBkpChargingOnly" onchange="window.MyServerAndroidUI.saveBackupFormOptions()">
+              </label>
+              <label class="settings-toggle-row">
+                <div class="settings-toggle-copy">
+                  <div class="t-body-strong" id="lblBkpPreserveTree">Preserve phone folder structure</div>
+                  <div class="t-meta" id="lblBkpPreserveTreeSub">Keep DCIM/Camera, Pictures, etc. hierarchy inside server destination.</div>
+                </div>
+                <input type="checkbox" class="settings-switch" id="chkBkpPreserveStructure" checked onchange="window.MyServerAndroidUI.saveBackupFormOptions()">
+              </label>
+              <label class="settings-toggle-row">
+                <div class="settings-toggle-copy">
+                  <div class="t-body-strong" id="lblBkpIncludeVideos">Include videos</div>
+                  <div class="t-meta" id="lblBkpIncludeVideosSub">Back up MP4, MOV, MKV, and other video files along with photos.</div>
+                </div>
+                <input type="checkbox" class="settings-switch" id="chkBkpIncludeVideos" checked onchange="window.MyServerAndroidUI.saveBackupFormOptions()">
+              </label>
+            </div>
+          </section>
+
+          <section class="panel-card">
+            <div class="panel-card-header">
+              <h2 class="t-heading" id="lblBackupLogsTitle">Activity Log</h2>
+            </div>
+            <pre id="backupLogsOutput" class="mono" style="background:var(--bg-base);border:1px solid var(--line);border-radius:8px;padding:10px;max-height:170px;overflow:auto;font-size:11px;line-height:1.4;white-space:pre-wrap;word-break:break-word;">No backup runs yet.</pre>
           </section>
         </div>
       </div>
@@ -9079,7 +9122,7 @@
       <div class="modal-body" style="display:flex;flex-direction:column;gap:10px;">
         <div class="rc-conn-bar" style="display:flex;flex-direction:column;gap:4px;">
           <div class="rc-conn-bar-row">
-            <select id="remoteTargetSelect" class="form-input"></select>
+            <select id="remoteTargetSelect" class="form-input" onchange="onRemoteTargetSelectionChange()"></select>
             <button type="button" class="btn btn-sec btn-sm rc-conn-icon-btn" aria-label="Refresh target devices" title="Refresh" onclick="refreshRemoteTargets()">
               <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg>
             </button>
@@ -11891,7 +11934,7 @@
         'shared-with-me': document.getElementById('explorerView'),
         gallery: document.getElementById('galleryView'),
         'shared-links': document.getElementById('sharedLinksView'),
-        syncthing: document.getElementById('syncthingView'),
+        backup: document.getElementById('backupView'),
         settings: document.getElementById('settingsView'),
         admin: document.getElementById('adminView'),
       };
@@ -11899,8 +11942,8 @@
       document.getElementById('explorerView').style.display = (viewName === 'explorer' || viewName === 'shared-with-me') ? 'flex' : 'none';
       document.getElementById('galleryView').style.display = viewName === 'gallery' ? 'flex' : 'none';
       document.getElementById('sharedLinksView').style.display = viewName === 'shared-links' ? 'flex' : 'none';
-      const syncEl = document.getElementById('syncthingView');
-      if (syncEl) syncEl.style.display = viewName === 'syncthing' ? 'flex' : 'none';
+      const backupEl = document.getElementById('backupView');
+      if (backupEl) backupEl.style.display = viewName === 'backup' ? 'flex' : 'none';
       const settingsEl = document.getElementById('settingsView');
       if (settingsEl) settingsEl.style.display = viewName === 'settings' ? 'flex' : 'none';
       document.getElementById('adminView').style.display = (viewName === 'admin' && currentUserIsAdmin) ? 'flex' : 'none';
@@ -11923,12 +11966,12 @@
       const navGallery = document.getElementById('navGallery');
       const navShared = document.getElementById('navSharedLinks');
       const navTrash = document.getElementById('navTrash');
-      const navSyncthing = document.getElementById('navSyncthing');
-      if (navSyncthing) {
-        const syncActive = viewName === 'syncthing';
-        navSyncthing.classList.toggle('active', syncActive);
-        if (syncActive) navSyncthing.setAttribute('aria-current', 'page');
-        else navSyncthing.removeAttribute('aria-current');
+      const navBackup = document.getElementById('navBackup');
+      if (navBackup) {
+        const bkpActive = viewName === 'backup';
+        navBackup.classList.toggle('active', bkpActive);
+        if (bkpActive) navBackup.setAttribute('aria-current', 'page');
+        else navBackup.removeAttribute('aria-current');
       }
       const navSettings = document.getElementById('navSettings');
       if (navSettings) {
@@ -23241,8 +23284,7 @@
 
       <div class="wizard-steps-bar" aria-label="Setup steps">
         <div class="wizard-step-pill is-active" id="wizardStepPill1"><span class="wizard-step-num">1</span><span id="lblWizStep1">Server Address</span></div>
-        <div class="wizard-step-pill" id="wizardStepPill2"><span class="wizard-step-num">2</span><span id="lblWizStep2">Native Syncthing</span></div>
-        <div class="wizard-step-pill" id="wizardStepPill3"><span class="wizard-step-num">3</span><span id="lblWizStep3">Ready</span></div>
+        <div class="wizard-step-pill" id="wizardStepPill2"><span class="wizard-step-num">2</span><span id="lblWizStep2">Ready</span></div>
       </div>
 
       <!-- Step 1: Server IP / Domain (Primary + Secondary Auto-Failover) -->
@@ -23306,33 +23348,15 @@
         </div>
       </div>
 
-      <!-- Step 2: Native Syncthing -->
+      <!-- Step 2: Summary & Connect -->
       <div class="wizard-panel" id="wizardStepPanel2">
-        <div>
-          <h2 class="t-heading" id="lblWizSyncTitle">Native Syncthing on Android</h2>
-          <p class="t-body" style="color: var(--ink-subtle); margin-top: 4px;" id="lblWizSyncSub">Sync folders directly between this Android device and your MyServer server over LAN or WAN.</p>
-        </div>
-        <label style="display:flex;align-items:center;gap:10px;padding:12px;border-radius:10px;border:1px solid var(--line);background:var(--sec-surface);cursor:pointer;">
-          <input type="checkbox" id="wizAutoStartSync" checked>
-          <span class="t-body" id="lblWizAutoStartSync">Start native Syncthing daemon after setup</span>
-        </label>
-        <div class="wizard-actions">
-          <button type="button" class="btn btn-sec" id="btnWizBack2" onclick="window.MyServerAndroidUI.setWizardStep(1)">Back</button>
-          <div class="wizard-actions-right">
-            <button type="button" class="btn btn-primary" id="btnWizNext2" onclick="window.MyServerAndroidUI.setWizardStep(3)">Next</button>
-          </div>
-        </div>
-      </div>
-
-      <!-- Step 3: Summary & Connect -->
-      <div class="wizard-panel" id="wizardStepPanel3">
         <div>
           <h2 class="t-heading" id="lblWizReadyTitle">Server Profile Ready</h2>
           <p class="t-body" style="color: var(--ink-subtle); margin-top: 4px;" id="lblWizReadySub">Review your server connection below, then save to open the sign-in screen.</p>
         </div>
         <div class="sync-row-card" id="wizardSummaryBox"></div>
         <div class="wizard-actions">
-          <button type="button" class="btn btn-sec" id="btnWizBack3" onclick="window.MyServerAndroidUI.setWizardStep(2)">Back</button>
+          <button type="button" class="btn btn-sec" id="btnWizBack2" onclick="window.MyServerAndroidUI.setWizardStep(1)">Back</button>
           <div class="wizard-actions-right">
             <button type="button" class="btn btn-primary" id="btnWizSave" onclick="window.MyServerAndroidUI.submitWizardSave()">Save &amp; Connect</button>
           </div>
@@ -23391,88 +23415,26 @@
     </div>
   </div>
 
-  <!-- Add Syncthing Folder Modal -->
-  <div class="modal-backdrop" id="addSyncFolderModal" role="dialog" aria-modal="true" aria-labelledby="lblAddSyncFolderTitle" onclick="window.MyServerAndroidUI.closeAddSyncFolderModal()">
+  <!-- Native Backup Destination Folder Browser Modal -->
+  <div class="modal-backdrop" id="backupDestModal" role="dialog" aria-modal="true" aria-labelledby="lblBackupDestModalTitle" onclick="window.MyServerAndroidUI.closeBackupDestModal()">
     <div class="modal-dialog" onclick="stopSheetProp(event)">
       <div class="modal-header">
-        <span class="t-heading" id="lblAddSyncFolderTitle">Add Synced Folder</span>
-        <button type="button" class="icon-btn" aria-label="Close" onclick="window.MyServerAndroidUI.closeAddSyncFolderModal()">
+        <span class="t-heading" id="lblBackupDestModalTitle">Choose Server Backup Folder</span>
+        <button type="button" class="icon-btn" aria-label="Close" onclick="window.MyServerAndroidUI.closeBackupDestModal()">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>
         </button>
       </div>
-      <form onsubmit="window.MyServerAndroidUI.submitAddSyncFolder(event)">
-        <div class="modal-body" style="display:flex;flex-direction:column;gap:12px;">
-          <div class="form-group">
-            <label class="form-label" for="syncFolderLabelInput">Folder Label</label>
-            <input type="text" class="form-input" id="syncFolderLabelInput" placeholder="Camera Backup" required>
-          </div>
-          <div class="form-group">
-            <label class="form-label" for="syncFolderPathInput">Local Android Path</label>
-            <input type="text" class="form-input mono" id="syncFolderPathInput" placeholder="/storage/emulated/0/DCIM" required>
-          </div>
-          <div class="form-group">
-            <label class="form-label" for="syncFolderTypeSelect">Sync Direction</label>
-            <select class="form-input" id="syncFolderTypeSelect">
-              <option value="sendreceive">Send &amp; Receive</option>
-              <option value="sendonly">Send Only</option>
-              <option value="receiveonly">Receive Only</option>
-            </select>
-          </div>
+      <div class="modal-body" style="display:flex;flex-direction:column;gap:10px;">
+        <div style="display:flex;gap:8px;align-items:center;">
+          <input type="text" class="form-input mono" id="backupDestManualInput" placeholder="Backups/MyPhone" style="flex:1;min-width:0;">
+          <button type="button" class="btn btn-sec btn-sm" onclick="window.MyServerAndroidUI.createBackupDestSubfolder()">+ Folder</button>
         </div>
-        <div class="modal-footer">
-          <button type="button" class="btn btn-sec" onclick="window.MyServerAndroidUI.closeAddSyncFolderModal()">Cancel</button>
-          <button type="submit" class="btn btn-primary">Add Folder</button>
-        </div>
-      </form>
-    </div>
-  </div>
-
-  <!-- Add Syncthing Device Modal -->
-  <div class="modal-backdrop" id="addSyncDeviceModal" role="dialog" aria-modal="true" aria-labelledby="lblAddSyncDeviceTitle" onclick="window.MyServerAndroidUI.closeAddSyncDeviceModal()">
-    <div class="modal-dialog" onclick="stopSheetProp(event)">
-      <div class="modal-header">
-        <span class="t-heading" id="lblAddSyncDeviceTitle">Add Remote Device</span>
-        <button type="button" class="icon-btn" aria-label="Close" onclick="window.MyServerAndroidUI.closeAddSyncDeviceModal()">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>
-        </button>
-      </div>
-      <form onsubmit="window.MyServerAndroidUI.submitAddSyncDevice(event)">
-        <div class="modal-body" style="display:flex;flex-direction:column;gap:12px;">
-          <div class="form-group">
-            <label class="form-label" for="syncDeviceNameInput">Device Name</label>
-            <input type="text" class="form-input" id="syncDeviceNameInput" placeholder="MyServer NAS" required>
-          </div>
-          <div class="form-group">
-            <label class="form-label" for="syncDeviceIdInput">Syncthing Device ID</label>
-            <input type="text" class="form-input mono" id="syncDeviceIdInput" placeholder="XXXXXXX-XXXXXXX-XXXXXXX-XXXXXXX-XXXXXXX-XXXXXXX-XXXXXXX-XXXXXXX" required>
-          </div>
-          <label style="display:flex;align-items:center;gap:8px;cursor:pointer;">
-            <input type="checkbox" id="syncDeviceAutoAccept">
-            <span class="t-body">Auto-accept shared folders from this device</span>
-          </label>
-        </div>
-        <div class="modal-footer">
-          <button type="button" class="btn btn-sec" onclick="window.MyServerAndroidUI.closeAddSyncDeviceModal()">Cancel</button>
-          <button type="submit" class="btn btn-primary">Add Device</button>
-        </div>
-      </form>
-    </div>
-  </div>
-
-  <!-- Syncthing Device ID QR Modal -->
-  <div class="modal-backdrop" id="syncQrModal" role="dialog" aria-modal="true" aria-labelledby="lblSyncQrTitle" onclick="window.MyServerAndroidUI.closeSyncQrModal()">
-    <div class="modal-dialog" onclick="stopSheetProp(event)">
-      <div class="modal-header">
-        <span class="t-heading" id="lblSyncQrTitle">Syncthing Device QR</span>
-        <button type="button" class="icon-btn" aria-label="Close" onclick="window.MyServerAndroidUI.closeSyncQrModal()">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>
-        </button>
-      </div>
-      <div class="modal-body">
-        <div class="qr-preview-box" id="syncQrPreviewBox"></div>
+        <div class="t-meta mono" id="backupDestBrowseBreadcrumb" style="padding:4px 2px;">/</div>
+        <div class="server-list" id="backupDestFolderList" style="max-height:240px;overflow-y:auto;"></div>
       </div>
       <div class="modal-footer">
-        <button type="button" class="btn btn-primary" onclick="window.MyServerAndroidUI.closeSyncQrModal()">Close</button>
+        <button type="button" class="btn btn-sec" onclick="window.MyServerAndroidUI.closeBackupDestModal()">Cancel</button>
+        <button type="button" class="btn btn-primary" onclick="window.MyServerAndroidUI.confirmBackupDestFolder()">Use This Folder</button>
       </div>
     </div>
   </div>
@@ -24243,6 +24205,9 @@
           opt.textContent = t.device_name || t.device_id;
           sel.appendChild(opt);
         });
+        if (remoteConnectedTargetId && targets.some((t) => String(t.device_id) === String(remoteConnectedTargetId))) {
+          sel.value = remoteConnectedTargetId;
+        }
         return targets;
       } catch (e) {
         const opt = document.createElement('option');
@@ -24703,18 +24668,34 @@
       stopRemoteCtrlPing();
       stopDirectUdpClient();
       setNativeRemoteKeepAwake(false);
+      if (rcGamepadMountedOnServer && remoteCtrlWs && remoteCtrlWs.readyState === WebSocket.OPEN) {
+        try { sendRemoteEvent({ type: 'gamepad_disconnect' }); } catch (_) {}
+      }
       rcGamepadMountedOnServer = false;
       resetAllGamepadInputs(true);
       remoteGamepadBackendLabel = '';
+      remoteConnectedTargetId = '';
       if (remoteCtrlWs) {
-        try { remoteCtrlWs.close(); } catch (e) {}
+        const closingWs = remoteCtrlWs;
         remoteCtrlWs = null;
+        try { closingWs.close(); } catch (e) {}
       }
       updateRemoteStatusUi('Disconnected', false);
     }
 
+    let remoteConnectedTargetId = '';
     let rcGamepadMountedOnServer = false;
     let rcPcEnsureDisconnected = false;
+
+    function onRemoteTargetSelectionChange() {
+      const sel = document.getElementById('remoteTargetSelect');
+      const nextId = sel ? String(sel.value || '').trim() : '';
+      if (remoteCtrlWs && remoteCtrlWs.readyState <= WebSocket.OPEN && nextId && nextId !== remoteConnectedTargetId) {
+        disconnectRemoteControlSession();
+        updateRemoteStatusUi('Switching device...', false);
+        toggleRemoteControlSession();
+      }
+    }
 
     function syncRemoteXboxLifecycle() {
       const connected = Boolean(remoteCtrlWs && remoteCtrlWs.readyState === WebSocket.OPEN);
@@ -24753,6 +24734,7 @@
         : backendOrigin;
       const wsBase = String(baseOrigin || '').replace(/^http/i, 'ws').replace(/\/+$/, '');
       const wsUrl = `${wsBase}/api/v1/remote/ws/control?token=${encodeURIComponent(authToken || '')}&target_device_id=${encodeURIComponent(targetId)}`;
+      remoteConnectedTargetId = targetId;
       updateRemoteStatusUi('Connecting...', false);
       try {
         const ws = new WebSocket(wsUrl);
@@ -24816,21 +24798,25 @@
           } catch (_) {}
         };
         ws.onclose = () => {
+          if (remoteCtrlWs !== ws) return;
           stopRemoteCtrlPing();
           stopDirectUdpClient();
           setNativeRemoteKeepAwake(false);
           rcGamepadMountedOnServer = false;
-          if (remoteCtrlWs === ws) remoteCtrlWs = null;
+          remoteCtrlWs = null;
+          remoteConnectedTargetId = '';
           resetAllGamepadInputs(false);
           remoteGamepadBackendLabel = '';
           updateRemoteStatusUi('Disconnected', false);
         };
         ws.onerror = () => {
+          if (remoteCtrlWs !== ws) return;
           stopRemoteCtrlPing();
           stopDirectUdpClient();
           setNativeRemoteKeepAwake(false);
           rcGamepadMountedOnServer = false;
-          if (remoteCtrlWs === ws) remoteCtrlWs = null;
+          remoteCtrlWs = null;
+          remoteConnectedTargetId = '';
           resetAllGamepadInputs(false);
           remoteGamepadBackendLabel = '';
           updateRemoteStatusUi('Connection failed', false);
@@ -28369,6 +28355,9 @@
         if (!tok && window.MyServerNativeAndroid && typeof window.MyServerNativeAndroid.clearClipboardSyncSession === 'function') {
           window.MyServerNativeAndroid.clearClipboardSyncSession();
         } else if (realUrl && tok && window.MyServerNativeAndroid) {
+          if (typeof window.MyServerNativeAndroid.syncNativeBackupAuth === 'function') {
+            window.MyServerNativeAndroid.syncNativeBackupAuth(realUrl, altUrl, tok);
+          }
           const activeUsername = (typeof currentUser === 'string' && currentUser) ? currentUser.trim() : '';
           if (typeof window.MyServerNativeAndroid.configureClipboardSyncV3 === 'function') {
             window.MyServerNativeAndroid.configureClipboardSyncV3(
@@ -28411,7 +28400,7 @@
       } catch (_) {}
     };
 
-    const FALLBACK_ANDROID_APP_VERSION = '0.2.29';
+    const FALLBACK_ANDROID_APP_VERSION = '0.2.30';
     let latestAndroidApkUrl = 'https://github.com/Gibranibang/My-Server-Android/releases/latest';
 
     function getInstalledAndroidAppVersion() {

@@ -2,14 +2,14 @@
  * MyServer Android UI Modules
  *
  * Implements:
- * 1. First-Run & Add-Server Setup Wizard (IP / Domain + Connection Test + Syncthing Step)
+ * 1. First-Run & Add-Server Setup Wizard (IP / Domain + Connection Test)
  * 2. Multi-Server Switcher & Server Manager Modal
- * 3. Native Syncthing View (Daemon lifecycle, Device ID + QR, Folders CRUD, Devices CRUD)
+ * 3. Native Backup View (Auto-backup, folder selection, destination picker, progress)
  */
 (function () {
   const ANDROID_I18N = {
     en: {
-      navSyncthing: 'Syncthing',
+      navBackup: 'Backup',
       navSettings: 'Settings',
       settingsAppearanceTitle: 'Appearance & Connection',
       settingsAppearanceSub: 'Theme, language, saved servers, and mesh VPN.',
@@ -35,8 +35,7 @@
       setupWizardTitle: 'Connect to MyServer',
       setupWizardSub: 'Enter the local IP address or domain name of your MyServer backend.',
       step1Label: 'Server Address',
-      step2Label: 'Native Syncthing',
-      step3Label: 'Ready',
+      step2Label: 'Ready',
       serverNameLabel: 'Server Name',
       serverAddrLabel: 'IP Address or Domain',
       serverPortLabel: 'Port (optional)',
@@ -48,36 +47,9 @@
       backBtn: 'Back',
       saveConnectBtn: 'Save & Connect',
       cancelBtn: 'Cancel',
-      syncStepTitle: 'Native Syncthing on Android',
-      syncStepSub: 'Sync folders directly between this Android device and your MyServer server over LAN or WAN.',
-      syncAutoStartLabel: 'Start native Syncthing daemon after setup',
       readyTitle: 'Server Profile Ready',
       readySub: 'Review your server connection below, then save to open the sign-in screen.',
-      syncTitle: 'Native Syncthing',
-      syncRunning: 'Running',
-      syncStopped: 'Stopped',
-      syncStart: 'Start Daemon',
-      syncStop: 'Stop Daemon',
-      syncRestart: 'Restart',
-      syncDeviceIdLabel: 'This Device ID',
-      syncCopyId: 'Copy ID',
-      syncShowQr: 'Show QR',
-      syncCopied: 'Device ID copied',
-      syncFoldersTitle: 'Synced Folders',
-      syncAddFolder: 'Add Folder',
-      syncDevicesTitle: 'Remote Devices',
-      syncAddDevice: 'Add Device',
-      syncRescan: 'Rescan',
-      syncPause: 'Pause',
-      syncResume: 'Resume',
-      syncRemove: 'Remove',
-      syncEmptyFoldersTitle: 'No synced folders yet',
-      syncEmptyFoldersDesc: 'Add a local Android folder such as DCIM or Documents to start syncing with your server.',
-      syncEmptyDevicesTitle: 'No remote devices paired',
-      syncEmptyDevicesDesc: 'Add your MyServer or desktop Device ID to share folders directly.',
-      syncLoading: 'Loading Syncthing status...',
-      syncDownload: 'Download',
-      syncUpload: 'Upload',
+      backupTitle: 'Phone Backup',
       activeBadge: 'Active',
       switchBtn: 'Switch',
       editBtn: 'Edit',
@@ -97,7 +69,7 @@
       noServersEmpty: 'No servers saved yet. Add your first MyServer IP or domain to continue.',
     },
     id: {
-      navSyncthing: 'Syncthing',
+      navBackup: 'Cadangan',
       navSettings: 'Pengaturan',
       settingsAppearanceTitle: 'Tampilan & Koneksi',
       settingsAppearanceSub: 'Tema, bahasa, daftar server, dan mesh VPN.',
@@ -123,8 +95,7 @@
       setupWizardTitle: 'Hubungkan ke MyServer',
       setupWizardSub: 'Masukkan alamat IP lokal atau domain dari MyServer Backend Anda.',
       step1Label: 'Alamat Server',
-      step2Label: 'Syncthing Native',
-      step3Label: 'Siap',
+      step2Label: 'Siap',
       serverNameLabel: 'Nama Server',
       serverAddrLabel: 'Alamat IP atau Domain',
       serverPortLabel: 'Port (opsional)',
@@ -136,36 +107,9 @@
       backBtn: 'Kembali',
       saveConnectBtn: 'Simpan & Hubungkan',
       cancelBtn: 'Batal',
-      syncStepTitle: 'Syncthing Native di Android',
-      syncStepSub: 'Sinkronisasi folder langsung antara perangkat Android ini dan server MyServer melalui LAN atau WAN.',
-      syncAutoStartLabel: 'Jalankan daemon Syncthing native setelah setup',
       readyTitle: 'Profil Server Siap',
       readySub: 'Periksa ringkasan koneksi server di bawah ini, lalu simpan untuk masuk ke akun Anda.',
-      syncTitle: 'Syncthing Native',
-      syncRunning: 'Berjalan',
-      syncStopped: 'Berhenti',
-      syncStart: 'Jalankan Daemon',
-      syncStop: 'Hentikan Daemon',
-      syncRestart: 'Mulai Ulang',
-      syncDeviceIdLabel: 'ID Perangkat Ini',
-      syncCopyId: 'Salin ID',
-      syncShowQr: 'Tampilkan QR',
-      syncCopied: 'ID Perangkat disalin',
-      syncFoldersTitle: 'Folder Tersinkron',
-      syncAddFolder: 'Tambah Folder',
-      syncDevicesTitle: 'Perangkat Jarak Jauh',
-      syncAddDevice: 'Tambah Perangkat',
-      syncRescan: 'Pindai Ulang',
-      syncPause: 'Jeda',
-      syncResume: 'Lanjutkan',
-      syncRemove: 'Hapus',
-      syncEmptyFoldersTitle: 'Belum ada folder sinkronisasi',
-      syncEmptyFoldersDesc: 'Tambahkan folder lokal Android seperti DCIM atau Documents untuk mulai sinkronisasi dengan server.',
-      syncEmptyDevicesTitle: 'Belum ada perangkat terhubung',
-      syncEmptyDevicesDesc: 'Tambahkan Device ID server MyServer atau PC Anda untuk berbagi folder langsung.',
-      syncLoading: 'Memuat status Syncthing...',
-      syncDownload: 'Unduh',
-      syncUpload: 'Unggah',
+      backupTitle: 'Cadangan HP',
       activeBadge: 'Aktif',
       switchBtn: 'Pilih',
       editBtn: 'Ubah',
@@ -221,8 +165,11 @@
     wizardCanCancel: false,
     wizardProbe: null,
     wizardProbeSecondary: null,
-    syncthingState: null,
-    syncthingPollTimer: null,
+    backupConfig: null,
+    backupStatus: null,
+    backupLocalFolders: [],
+    backupPollTimer: null,
+    backupBrowsePath: '',
     lastFocusedTrigger: null,
   };
 
@@ -269,7 +216,7 @@
 
   function applyAndroidTranslations() {
     const map = [
-      ['lblNavSyncthing', 'navSyncthing'],
+      ['lblNavBackup', 'navBackup'],
       ['lblNavSettings', 'navSettings'],
       ['lblSettingsPageTitle', 'navSettings'],
       ['lblSettingsAppearanceTitle', 'settingsAppearanceTitle'],
@@ -294,7 +241,6 @@
       ['lblWizardSub', 'setupWizardSub'],
       ['lblWizStep1', 'step1Label'],
       ['lblWizStep2', 'step2Label'],
-      ['lblWizStep3', 'step3Label'],
       ['lblWizServerName', 'serverNameLabel'],
       ['lblWizServerAddr', 'serverAddrLabel'],
       ['lblWizServerPort', 'serverPortLabel'],
@@ -302,8 +248,6 @@
       ['btnWizTestConn', 'testConnBtn'],
       ['btnWizNext1', 'nextBtn'],
       ['btnWizBack2', 'backBtn'],
-      ['btnWizNext2', 'nextBtn'],
-      ['btnWizBack3', 'backBtn'],
       ['btnWizSave', 'saveConnectBtn'],
       ['btnWizCancel', 'cancelBtn'],
       ['btnWizQuickSave', 'saveChangesBtn'],
@@ -314,34 +258,21 @@
       ['lblWizUseHttps2', 'useHttpsLabel'],
       ['lblWizAutoFailoverTitle', 'autoFailoverTitle'],
       ['lblWizAutoFailoverSub', 'autoFailoverSub'],
-      ['lblWizSyncTitle', 'syncStepTitle'],
-      ['lblWizSyncSub', 'syncStepSub'],
-      ['lblWizAutoStartSync', 'syncAutoStartLabel'],
       ['lblWizReadyTitle', 'readyTitle'],
       ['lblWizReadySub', 'readySub'],
-      ['lblSyncPageTitle', 'syncTitle'],
-      ['lblSyncDeviceId', 'syncDeviceIdLabel'],
-      ['btnSyncCopyId', 'syncCopyId'],
-      ['btnSyncShowQr', 'syncShowQr'],
-      ['lblSyncFoldersTitle', 'syncFoldersTitle'],
-      ['btnSyncAddFolder', 'syncAddFolder'],
-      ['lblSyncDevicesTitle', 'syncDevicesTitle'],
-      ['btnSyncAddDevice', 'syncAddDevice'],
+      ['lblBackupPageTitle', 'backupTitle'],
     ];
     map.forEach(([id, key]) => {
       const el = document.getElementById(id);
       if (el) el.textContent = at(key);
     });
     updateServerIndicators();
-    if (androidState.syncthingState) {
-      renderSyncthingState(androidState.syncthingState);
-    }
   }
 
   // ---------------- Setup Wizard ----------------
   function setWizardStep(step) {
     androidState.wizardStep = step;
-    [1, 2, 3].forEach((n) => {
+    [1, 2].forEach((n) => {
       const panel = document.getElementById(`wizardStepPanel${n}`);
       const pill = document.getElementById(`wizardStepPill${n}`);
       if (panel) panel.classList.toggle('active', n === step);
@@ -350,7 +281,7 @@
         pill.classList.toggle('is-done', n < step);
       }
     });
-    if (step === 3) {
+    if (step === 2) {
       const nameVal = (document.getElementById('wizServerName')?.value || '').trim();
       const addrVal = (document.getElementById('wizServerAddr')?.value || '').trim();
       const addr2Val = (document.getElementById('wizServerAddr2')?.value || '').trim();
@@ -528,7 +459,6 @@
     const port2Raw = (document.getElementById('wizServerPort2')?.value || '').trim();
     const useHttps2 = Boolean(document.getElementById('wizUseHttps2')?.checked);
     const autoFailover = Boolean(document.getElementById('wizAutoFailover')?.checked);
-    const autoStartSync = Boolean(document.getElementById('wizAutoStartSync')?.checked);
     const saveBtn = document.getElementById('btnWizSave');
     const quickSaveBtn = document.getElementById('btnWizQuickSave');
 
@@ -578,10 +508,6 @@
       }
       updateServerIndicators();
       await resolveActiveRouteAndSync(true);
-
-      if (!wasEditingId && autoStartSync) {
-        window.MyServerAndroidBridge.syncthingStart().catch(() => {});
-      }
 
       closeSetupWizard();
       notify(wasEditingId ? `Updated ${saved.name}` : `Connected to ${saved.name}`, 'ok');
@@ -843,371 +769,420 @@
     }
   }
 
-  // ---------------- Native Syncthing View ----------------
-  function stopSyncthingPolling() {
-    if (androidState.syncthingPollTimer) {
-      clearInterval(androidState.syncthingPollTimer);
-      androidState.syncthingPollTimer = null;
+  // ---------------- Native Android Backup View ----------------
+  function stopBackupPolling() {
+    if (androidState.backupPollTimer) {
+      clearInterval(androidState.backupPollTimer);
+      androidState.backupPollTimer = null;
     }
   }
 
-  async function openSyncthingView() {
+  function formatBackupBytes(bytes) {
+    const n = Number(bytes) || 0;
+    if (n < 1024) return `${n} B`;
+    if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+    if (n < 1024 * 1024 * 1024) return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+    return `${(n / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+  }
+
+  function formatBackupRelTime(ms) {
+    const v = Number(ms) || 0;
+    if (!v) return 'Never run';
+    const sec = Math.max(0, Math.round((Date.now() - v) / 1000));
+    if (sec < 60) return 'Just now';
+    if (sec < 3600) return `${Math.floor(sec / 60)}m ago`;
+    if (sec < 86400) return `${Math.floor(sec / 3600)}h ago`;
+    return `${Math.floor(sec / 86400)}d ago`;
+  }
+
+  async function openBackupView() {
     if (typeof closeMobileDrawer === 'function') closeMobileDrawer();
-    if (typeof setActiveView === 'function') setActiveView('syncthing');
-    await loadSyncthingState(true);
-    stopSyncthingPolling();
-    androidState.syncthingPollTimer = setInterval(() => {
-      if (typeof activeView !== 'undefined' && activeView !== 'syncthing') {
-        stopSyncthingPolling();
+    if (typeof setActiveView === 'function') setActiveView('backup');
+    await loadBackupAll(true);
+    stopBackupPolling();
+    androidState.backupPollTimer = setInterval(() => {
+      if (typeof activeView !== 'undefined' && activeView !== 'backup') {
+        stopBackupPolling();
         return;
       }
-      loadSyncthingState(false);
-    }, 4000);
+      refreshBackupStatusOnly();
+    }, 1500);
   }
 
-  async function loadSyncthingState(showLoading) {
-    const errEl = document.getElementById('syncErrorBanner');
-    const loadingEl = document.getElementById('syncLoadingState');
-    if (showLoading && loadingEl) loadingEl.style.display = 'flex';
-    if (errEl) errEl.classList.remove('visible');
-
+  async function loadBackupAll(refreshLocal) {
+    const permBanner = document.getElementById('backupPermBanner');
+    if (permBanner) {
+      const hasPerm = window.MyServerAndroidBridge.backupHasPermission();
+      permBanner.style.display = hasPerm ? 'none' : 'flex';
+    }
     try {
-      const st = await window.MyServerAndroidBridge.syncthingGetState();
-      androidState.syncthingState = st;
-      renderSyncthingState(st);
+      const [cfg, st] = await Promise.all([
+        window.MyServerAndroidBridge.backupGetConfig(),
+        window.MyServerAndroidBridge.backupGetStatus(),
+      ]);
+      androidState.backupConfig = cfg;
+      androidState.backupStatus = st;
+      renderBackupConfig(cfg);
+      renderBackupStatus(st);
+      if (refreshLocal) {
+        await refreshLocalBackupFolders();
+      } else {
+        renderLocalBackupFoldersList();
+      }
     } catch (err) {
+      const errEl = document.getElementById('backupErrorBanner');
       if (errEl) {
-        errEl.textContent = err.message || 'Could not load native Syncthing status.';
+        errEl.textContent = err.message || 'Could not load backup configuration.';
         errEl.classList.add('visible');
       }
-    } finally {
-      if (loadingEl) loadingEl.style.display = 'none';
     }
   }
 
-  function renderSyncthingState(st) {
-    const badge = document.getElementById('syncStatusBadge');
-    const verEl = document.getElementById('syncVersionChip');
-    const idEl = document.getElementById('syncDeviceIdValue');
-    const inEl = document.getElementById('syncSpeedIn');
-    const outEl = document.getElementById('syncSpeedOut');
-    const startBtn = document.getElementById('btnSyncStart');
-    const stopBtn = document.getElementById('btnSyncStop');
-    const restartBtn = document.getElementById('btnSyncRestart');
-    const errEl = document.getElementById('syncErrorBanner');
-
-    if (badge) {
-      badge.className = `sync-status-badge ${st.running ? 'is-running' : 'is-stopped'}`;
-      badge.innerHTML = `<span class="sync-status-dot" aria-hidden="true"></span><span>${escapeHtml(st.running ? at('syncRunning') : at('syncStopped'))}</span>`;
+  async function refreshBackupStatusOnly() {
+    const permBanner = document.getElementById('backupPermBanner');
+    if (permBanner) {
+      const hasPerm = window.MyServerAndroidBridge.backupHasPermission();
+      permBanner.style.display = hasPerm ? 'none' : 'flex';
     }
-    if (verEl) verEl.textContent = st.version ? st.version : (st.binary_found ? 'Native binary ready' : 'Binary missing');
-    if (idEl) idEl.textContent = st.device_id || 'Start daemon to generate Device ID';
-    if (inEl) inEl.textContent = `${at('syncDownload')}: ${formatSpeed(st.in_bps)}`;
-    if (outEl) outEl.textContent = `${at('syncUpload')}: ${formatSpeed(st.out_bps)}`;
+    try {
+      const st = await window.MyServerAndroidBridge.backupGetStatus();
+      androidState.backupStatus = st;
+      renderBackupStatus(st);
+    } catch (_) {}
+  }
 
-    if (startBtn) startBtn.style.display = st.running ? 'none' : 'inline-flex';
-    if (stopBtn) stopBtn.style.display = st.running ? 'inline-flex' : 'none';
-    if (restartBtn) restartBtn.style.display = st.running ? 'inline-flex' : 'none';
+  function renderBackupConfig(cfg) {
+    if (!cfg) return;
+    const destEl = document.getElementById('backupDestPathDisplay');
+    if (destEl) destEl.textContent = cfg.targetFolder || 'Backups/Android';
+    const chkAuto = document.getElementById('chkBkpAutoEnabled');
+    if (chkAuto) chkAuto.checked = Boolean(cfg.enabled);
+    const selIv = document.getElementById('selBkpInterval');
+    if (selIv && cfg.intervalMinutes) selIv.value = String(cfg.intervalMinutes);
+    const chkWifi = document.getElementById('chkBkpWifiOnly');
+    if (chkWifi) chkWifi.checked = cfg.wifiOnly !== false;
+    const chkChg = document.getElementById('chkBkpChargingOnly');
+    if (chkChg) chkChg.checked = Boolean(cfg.chargingOnly);
+    const chkTree = document.getElementById('chkBkpPreserveStructure');
+    if (chkTree) chkTree.checked = cfg.preserveStructure !== false;
+    const chkVid = document.getElementById('chkBkpIncludeVideos');
+    if (chkVid) chkVid.checked = cfg.includeVideos !== false;
+  }
 
+  function renderBackupStatus(st) {
+    if (!st) return;
+    const stateLabels = {
+      idle: 'Idle',
+      scanning: 'Scanning',
+      hashing: 'Checking Changes',
+      uploading: 'Backing Up',
+      paused: 'Paused',
+      waiting_wifi: 'Waiting Wi-Fi',
+      waiting_charging: 'Waiting Charger',
+      completed: 'Up to Date',
+      error: 'Error',
+    };
+    const state = String(st.state || 'idle');
+    const isRunning = Boolean(st.running);
+    const isPaused = Boolean(st.paused || state === 'paused');
+
+    const badge = document.getElementById('backupStatusBadge');
+    const stTxt = document.getElementById('backupStatusText');
+    if (badge) {
+      badge.className = `sync-status-badge ${isRunning && !isPaused ? 'is-running' : 'is-stopped'}`;
+    }
+    if (stTxt) stTxt.textContent = stateLabels[state] || state;
+
+    const pct = Math.max(0, Math.min(100, Number(st.progressPct) || 0));
+    const chip = document.getElementById('backupProgressChip');
+    const fill = document.getElementById('backupProgressFill');
+    const track = document.getElementById('backupProgressTrack');
+    if (chip) chip.textContent = `${pct}%`;
+    if (fill) fill.style.width = `${pct}%`;
+    if (track) track.setAttribute('aria-valuenow', String(pct));
+
+    const counts = document.getElementById('backupCountsLine');
+    if (counts) {
+      counts.textContent = `${st.filesUploaded || 0} uploaded | ${st.filesSkipped || 0} skipped | ${st.filesFailed || 0} failed`;
+    }
+    const speedEl = document.getElementById('backupSpeedLine');
+    if (speedEl) {
+      speedEl.textContent = isRunning ? formatSpeed(st.speedBps || 0) : formatBackupBytes(st.bytesUploaded || 0);
+    }
+    const curFileEl = document.getElementById('backupCurrentFileValue');
+    if (curFileEl) {
+      curFileEl.textContent = st.currentFile
+        ? st.currentFile
+        : (st.lastError ? st.lastError : (state === 'completed' ? 'All selected folders backed up' : 'Ready to back up'));
+    }
+    const lastRunEl = document.getElementById('backupLastRunValue');
+    if (lastRunEl) {
+      lastRunEl.textContent = formatBackupRelTime(st.lastSuccessAt || st.lastRunAt);
+    }
+
+    const errEl = document.getElementById('backupErrorBanner');
     if (errEl) {
-      if (st.error) {
-        errEl.textContent = st.error;
+      if (st.lastError && state === 'error') {
+        errEl.textContent = st.lastError;
         errEl.classList.add('visible');
       } else {
         errEl.classList.remove('visible');
       }
     }
 
-    const logBox = document.getElementById('syncLogsOutput');
+    const btnNow = document.getElementById('btnBackupNow');
+    const btnPause = document.getElementById('btnBackupPause');
+    const btnResume = document.getElementById('btnBackupResume');
+    const btnStop = document.getElementById('btnBackupStop');
+    if (btnNow) btnNow.style.display = isRunning ? 'none' : 'inline-flex';
+    if (btnPause) btnPause.style.display = (isRunning && !isPaused) ? 'inline-flex' : 'none';
+    if (btnResume) btnResume.style.display = (isRunning && isPaused) ? 'inline-flex' : 'none';
+    if (btnStop) btnStop.style.display = isRunning ? 'inline-flex' : 'none';
+
+    const logBox = document.getElementById('backupLogsOutput');
     if (logBox) {
-      const lines = Array.isArray(st.last_logs) ? st.last_logs : [];
-      logBox.textContent = lines.length ? lines.join('\n') : 'No daemon logs yet.';
-    }
-
-    if (st.options) {
-      const o = st.options;
-      if (document.getElementById('syncOptRecvKbps')) document.getElementById('syncOptRecvKbps').value = o.max_recv_kbps || 0;
-      if (document.getElementById('syncOptSendKbps')) document.getElementById('syncOptSendKbps').value = o.max_send_kbps || 0;
-      if (document.getElementById('syncOptRelays')) document.getElementById('syncOptRelays').checked = Boolean(o.relays_enabled);
-      if (document.getElementById('syncOptGlobalDisc')) document.getElementById('syncOptGlobalDisc').checked = Boolean(o.global_announce_enabled);
-      if (document.getElementById('syncOptLocalDisc')) document.getElementById('syncOptLocalDisc').checked = Boolean(o.local_announce_enabled);
-      if (document.getElementById('syncOptNat')) document.getElementById('syncOptNat').checked = Boolean(o.nat_enabled);
-    }
-
-    const foldersWrap = document.getElementById('syncFoldersList');
-    if (foldersWrap) {
-      if (!st.folders || !st.folders.length) {
-        foldersWrap.innerHTML = `
-          <div class="sync-empty-box">
-            <span class="t-body-strong">${escapeHtml(at('syncEmptyFoldersTitle'))}</span>
-            <span class="t-meta">${escapeHtml(at('syncEmptyFoldersDesc'))}</span>
-            <button type="button" class="btn btn-primary btn-sm" onclick="window.MyServerAndroidUI.openAddSyncFolderModal()">${escapeHtml(at('syncAddFolder'))}</button>
-          </div>
-        `;
-      } else {
-        foldersWrap.innerHTML = st.folders
-          .map((f) => {
-            const pct = Math.round(Number(f.completion_pct) || 0);
-            const nextPause = !f.paused;
-            return `
-              <div class="sync-row-card">
-                <div class="sync-row-head">
-                  <div class="sync-row-meta">
-                    <span class="t-body-strong truncate">${escapeHtml(f.label)}</span>
-                    <span class="sync-row-path">${escapeHtml(f.path)}</span>
-                  </div>
-                  <span class="chip tabular-nums">${escapeHtml(f.state)} (${pct}%)</span>
-                </div>
-                <div class="sync-progress-track" role="progressbar" aria-valuenow="${pct}" aria-valuemin="0" aria-valuemax="100">
-                  <div class="sync-progress-fill" style="width:${pct}%"></div>
-                </div>
-                <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
-                  <span class="t-meta tabular-nums">${f.local_files}/${f.global_files} files</span>
-                  <div class="sync-row-actions">
-                    <button type="button" class="btn btn-sec btn-sm" onclick="window.MyServerAndroidUI.rescanFolder('${escapeHtml(f.id)}')">${escapeHtml(at('syncRescan'))}</button>
-                    <button type="button" class="btn btn-sec btn-sm" onclick="window.MyServerAndroidUI.toggleFolderPause('${escapeHtml(f.id)}', ${nextPause})">${escapeHtml(f.paused ? at('syncResume') : at('syncPause'))}</button>
-                    <button type="button" class="btn btn-sec btn-sm" onclick="window.MyServerAndroidUI.removeFolder('${escapeHtml(f.id)}')">${escapeHtml(at('syncRemove'))}</button>
-                  </div>
-                </div>
-              </div>
-            `;
-          })
-          .join('');
-      }
-    }
-
-    const devicesWrap = document.getElementById('syncDevicesList');
-    if (devicesWrap) {
-      if (!st.devices || !st.devices.length) {
-        devicesWrap.innerHTML = `
-          <div class="sync-empty-box">
-            <span class="t-body-strong">${escapeHtml(at('syncEmptyDevicesTitle'))}</span>
-            <span class="t-meta">${escapeHtml(at('syncEmptyDevicesDesc'))}</span>
-            <button type="button" class="btn btn-sec btn-sm" onclick="window.MyServerAndroidUI.openAddSyncDeviceModal()">${escapeHtml(at('syncAddDevice'))}</button>
-          </div>
-        `;
-      } else {
-        devicesWrap.innerHTML = st.devices
-          .map((d) => {
-            const nextPause = !d.paused;
-            const statusText = d.paused ? 'Paused' : (d.connected ? 'Connected' : 'Disconnected');
-            return `
-              <div class="sync-row-card">
-                <div class="sync-row-head">
-                  <div class="sync-row-meta">
-                    <span class="t-body-strong truncate">${escapeHtml(d.name)}</span>
-                    <span class="sync-row-path">${escapeHtml(d.device_id)}</span>
-                  </div>
-                  <span class="chip">${escapeHtml(statusText)}</span>
-                </div>
-                <div class="sync-row-actions">
-                  <button type="button" class="btn btn-sec btn-sm" onclick="window.MyServerAndroidUI.toggleDevicePause('${escapeHtml(d.device_id)}', ${nextPause})">${escapeHtml(d.paused ? at('syncResume') : at('syncPause'))}</button>
-                  <button type="button" class="btn btn-sec btn-sm" onclick="window.MyServerAndroidUI.removeDevice('${escapeHtml(d.device_id)}')">${escapeHtml(at('syncRemove'))}</button>
-                </div>
-              </div>
-            `;
-          })
-          .join('');
-      }
+      const lines = Array.isArray(st.logs) ? st.logs : [];
+      logBox.textContent = lines.length ? lines.join('\n') : 'No backup runs yet.';
     }
   }
 
-  async function daemonAction(action) {
+  async function refreshLocalBackupFolders() {
     try {
-      let st;
-      if (action === 'start') st = await window.MyServerAndroidBridge.syncthingStart();
-      else if (action === 'stop') st = await window.MyServerAndroidBridge.syncthingStop();
-      else if (action === 'rescan-all') st = await window.MyServerAndroidBridge.syncthingRescanAll();
-      else if (action === 'pause-all') st = await window.MyServerAndroidBridge.syncthingPauseAll(true);
-      else if (action === 'resume-all') st = await window.MyServerAndroidBridge.syncthingPauseAll(false);
-      else st = await window.MyServerAndroidBridge.syncthingRestart();
-      androidState.syncthingState = st;
-      renderSyncthingState(st);
-    } catch (err) {
-      notify(err.message || 'Syncthing daemon action failed.', 'error');
-    }
+      const list = await window.MyServerAndroidBridge.backupListLocalFolders();
+      androidState.backupLocalFolders = Array.isArray(list) ? list : [];
+      renderLocalBackupFoldersList();
+    } catch (_) {}
   }
 
-  async function saveSyncthingOptions(ev) {
-    if (ev) ev.preventDefault();
-    try {
-      const opts = {
-        device_name: (androidState.syncthingState?.options?.device_name) || 'MyServer Android',
-        max_recv_kbps: Number(document.getElementById('syncOptRecvKbps')?.value || 0),
-        max_send_kbps: Number(document.getElementById('syncOptSendKbps')?.value || 0),
-        relays_enabled: Boolean(document.getElementById('syncOptRelays')?.checked),
-        global_announce_enabled: Boolean(document.getElementById('syncOptGlobalDisc')?.checked),
-        local_announce_enabled: Boolean(document.getElementById('syncOptLocalDisc')?.checked),
-        nat_enabled: Boolean(document.getElementById('syncOptNat')?.checked),
-      };
-      const st = await window.MyServerAndroidBridge.syncthingUpdateOptions(opts);
-      androidState.syncthingState = st;
-      renderSyncthingState(st);
-      notify('Syncthing settings saved', 'ok');
-    } catch (err) {
-      notify(err.message || 'Failed to save Syncthing settings.', 'error');
-    }
-  }
-
-  async function copyDeviceId() {
-    const id = androidState.syncthingState && androidState.syncthingState.device_id;
-    if (!id) return;
-    try {
-      if (window.MyServerNativeAndroid && typeof window.MyServerNativeAndroid.setClipboardText === 'function') {
-        window.MyServerNativeAndroid.setClipboardText(id);
-        notify(at('syncCopied'), 'ok');
-        return;
+  function renderLocalBackupFoldersList() {
+    const wrap = document.getElementById('backupLocalFoldersList');
+    if (!wrap) return;
+    const cfg = androidState.backupConfig || {};
+    const selected = Array.isArray(cfg.sourceFolders) ? cfg.sourceFolders : [];
+    const byPath = new Map();
+    androidState.backupLocalFolders.forEach((f) => {
+      if (f && f.path) byPath.set(f.path, f);
+    });
+    selected.forEach((p) => {
+      if (p && !byPath.has(p)) {
+        const parts = p.split('/').filter(Boolean);
+        byPath.set(p, { path: p, name: parts[parts.length - 1] || p, fileCount: null, totalBytes: 0 });
       }
-      await navigator.clipboard.writeText(id);
-      notify(at('syncCopied'), 'ok');
-    } catch (_) {
-      notify(id, 'info');
-    }
-  }
-
-  async function openSyncQrModal() {
-    const id = androidState.syncthingState && androidState.syncthingState.device_id;
-    if (!id) {
-      notify('Start Syncthing daemon first to generate a Device ID.', 'warn');
+    });
+    const rows = Array.from(byPath.values());
+    if (!rows.length) {
+      wrap.innerHTML = `<div class="sync-empty-box"><span class="t-body-strong">No phone folders found</span><span class="t-meta">Grant storage access or tap + Add Folder to select folders manually.</span></div>`;
       return;
     }
+    wrap.innerHTML = rows.map((f) => {
+      const checked = selected.includes(f.path);
+      const countText = f.fileCount == null ? 'Custom folder' : `${f.fileCount} files (${formatBackupBytes(f.totalBytes)})`;
+      return `
+        <label class="sync-row-card" style="flex-direction:row;align-items:center;justify-content:space-between;gap:10px;cursor:pointer;">
+          <div class="sync-row-meta" style="min-width:0;flex:1;">
+            <span class="t-body-strong truncate">${escapeHtml(f.name || f.path)}</span>
+            <span class="sync-row-path truncate">${escapeHtml(f.path)}</span>
+            <span class="t-meta tabular-nums">${escapeHtml(countText)}</span>
+          </div>
+          <input type="checkbox" class="settings-switch" ${checked ? 'checked' : ''} onchange="window.MyServerAndroidUI.toggleLocalBackupFolder('${escapeHtml(f.path)}', this.checked)">
+        </label>
+      `;
+    }).join('');
+  }
+
+  async function toggleLocalBackupFolder(folderPath, checked) {
+    const cfg = androidState.backupConfig || await window.MyServerAndroidBridge.backupGetConfig();
+    const list = new Set(Array.isArray(cfg.sourceFolders) ? cfg.sourceFolders : []);
+    if (checked) list.add(folderPath);
+    else list.delete(folderPath);
+    const updated = await window.MyServerAndroidBridge.backupSaveConfig({
+      sourceFolders: Array.from(list),
+    });
+    androidState.backupConfig = updated;
+    renderLocalBackupFoldersList();
+  }
+
+  function pickLocalBackupFolder() {
+    window.__onNativeBackupFolderPicked = async function (pickedPath) {
+      if (!pickedPath) return;
+      await toggleLocalBackupFolder(pickedPath, true);
+      notify(`Added folder: ${pickedPath}`, 'ok');
+    };
+    const opened = window.MyServerAndroidBridge.backupPickLocalFolder();
+    if (!opened) {
+      notify('Folder picker is available in the Android app.', 'info');
+    }
+  }
+
+  async function saveBackupFormOptions() {
+    const enabled = Boolean(document.getElementById('chkBkpAutoEnabled')?.checked);
+    const intervalMinutes = Number(document.getElementById('selBkpInterval')?.value || 60);
+    const wifiOnly = Boolean(document.getElementById('chkBkpWifiOnly')?.checked);
+    const chargingOnly = Boolean(document.getElementById('chkBkpChargingOnly')?.checked);
+    const preserveStructure = Boolean(document.getElementById('chkBkpPreserveStructure')?.checked);
+    const includeVideos = Boolean(document.getElementById('chkBkpIncludeVideos')?.checked);
+
+    const activeUrl = (typeof window.__MYSERVER_ACTIVE_SERVER_URL__ === 'string' && window.__MYSERVER_ACTIVE_SERVER_URL__)
+      ? window.__MYSERVER_ACTIVE_SERVER_URL__.trim() : '';
+    const altUrl = (typeof window.__MYSERVER_ALT_SERVER_URL__ === 'string' && window.__MYSERVER_ALT_SERVER_URL__)
+      ? window.__MYSERVER_ALT_SERVER_URL__.trim() : '';
+    const tok = (typeof authToken !== 'undefined' && authToken) || localStorage.getItem('myserver_auth_token') || '';
+
+    try {
+      const updated = await window.MyServerAndroidBridge.backupSaveConfig({
+        enabled,
+        intervalMinutes,
+        wifiOnly,
+        chargingOnly,
+        preserveStructure,
+        includeVideos,
+        serverUrl: activeUrl,
+        fallbackServerUrl: altUrl,
+        authToken: tok,
+      });
+      androidState.backupConfig = updated;
+      notify('Backup settings saved', 'ok');
+    } catch (err) {
+      notify(err.message || 'Failed to save backup settings', 'error');
+    }
+  }
+
+  function requestBackupPermission() {
+    window.MyServerAndroidBridge.backupRequestPermission();
+    setTimeout(() => {
+      loadBackupAll(true);
+    }, 1500);
+  }
+
+  async function triggerBackupNow() {
+    if (!window.MyServerAndroidBridge.backupHasPermission()) {
+      requestBackupPermission();
+      notify('Grant storage access first to back up media and EXIF data.', 'warn');
+      return;
+    }
+    const activeUrl = (typeof window.__MYSERVER_ACTIVE_SERVER_URL__ === 'string' && window.__MYSERVER_ACTIVE_SERVER_URL__)
+      ? window.__MYSERVER_ACTIVE_SERVER_URL__.trim() : '';
+    const altUrl = (typeof window.__MYSERVER_ALT_SERVER_URL__ === 'string' && window.__MYSERVER_ALT_SERVER_URL__)
+      ? window.__MYSERVER_ALT_SERVER_URL__.trim() : '';
+    const tok = (typeof authToken !== 'undefined' && authToken) || localStorage.getItem('myserver_auth_token') || '';
+    if (!activeUrl || !tok) {
+      notify('Sign in to a MyServer backend first.', 'warn');
+      return;
+    }
+    const st = await window.MyServerAndroidBridge.backupStartNow(activeUrl, altUrl, tok);
+    androidState.backupStatus = st;
+    renderBackupStatus(st);
+  }
+
+  async function pauseBackup() {
+    const st = await window.MyServerAndroidBridge.backupPause();
+    androidState.backupStatus = st;
+    renderBackupStatus(st);
+  }
+
+  async function resumeBackup() {
+    const st = await window.MyServerAndroidBridge.backupResume();
+    androidState.backupStatus = st;
+    renderBackupStatus(st);
+  }
+
+  async function stopBackup() {
+    const st = await window.MyServerAndroidBridge.backupStop();
+    androidState.backupStatus = st;
+    renderBackupStatus(st);
+  }
+
+  async function openBackupDestModal() {
     androidState.lastFocusedTrigger = document.activeElement;
-    const modal = document.getElementById('syncQrModal');
-    const box = document.getElementById('syncQrPreviewBox');
-    if (box) {
-      try {
-        const mod = await import('/static/vendor/uqr.mjs');
-        const svg = mod.renderSVG(id, { border: 2 });
-        box.innerHTML = `${svg}<span class="mono" style="font-size:11px;word-break:break-all;text-align:center;">${escapeHtml(id)}</span>`;
-      } catch (_) {
-        box.innerHTML = `<span class="mono" style="font-size:12px;word-break:break-all;">${escapeHtml(id)}</span>`;
+    const cfg = androidState.backupConfig || await window.MyServerAndroidBridge.backupGetConfig();
+    const curTarget = String(cfg.targetFolder || 'Backups/Android').trim();
+    const inp = document.getElementById('backupDestManualInput');
+    if (inp) inp.value = curTarget;
+    const modal = document.getElementById('backupDestModal');
+    if (modal) modal.classList.add('active');
+    await loadBackupDestDir('');
+  }
+
+  function closeBackupDestModal() {
+    const modal = document.getElementById('backupDestModal');
+    if (modal) modal.classList.remove('active');
+  }
+
+  async function loadBackupDestDir(relPath) {
+    const clean = String(relPath || '').replace(/^\/+|\/+$/g, '');
+    androidState.backupBrowsePath = clean;
+    const bc = document.getElementById('backupDestBrowseBreadcrumb');
+    if (bc) bc.textContent = clean ? `/${clean}` : '/';
+    const inp = document.getElementById('backupDestManualInput');
+    if (inp && clean) inp.value = `${clean}/MobileBackup`;
+    const listEl = document.getElementById('backupDestFolderList');
+    if (!listEl) return;
+    listEl.innerHTML = '<div class="t-meta">Loading folders...</div>';
+    try {
+      const origin = typeof backendOrigin !== 'undefined' ? backendOrigin : '';
+      const fn = typeof authFetch === 'function' ? authFetch : fetch;
+      const res = await fn(`${origin}/api/v1/storage/browse-files?path=${encodeURIComponent(clean)}`);
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data = await res.json();
+      const dirs = (Array.isArray(data.items) ? data.items : []).filter((it) => it && it.is_dir && it.name !== '.trash');
+      let html = '';
+      if (clean) {
+        const parent = clean.includes('/') ? clean.slice(0, clean.lastIndexOf('/')) : '';
+        html += `<button type="button" class="server-card" style="width:100%;text-align:left;cursor:pointer;" onclick="window.MyServerAndroidUI.loadBackupDestDir('${escapeHtml(parent)}')"><span class="t-body-strong">.. (Up)</span></button>`;
       }
+      if (!dirs.length) {
+        html += '<div class="t-meta" style="padding:8px 4px;">No subfolders here. Type a folder path above or tap + Folder.</div>';
+      } else {
+        html += dirs.map((d) => {
+          const nextP = clean ? `${clean}/${d.name}` : d.name;
+          return `<div class="server-card" style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+            <button type="button" style="flex:1;text-align:left;background:none;border:0;color:var(--ink);cursor:pointer;padding:2px 0;" onclick="window.MyServerAndroidUI.loadBackupDestDir('${escapeHtml(nextP)}')">
+              <span class="t-body-strong truncate">${escapeHtml(d.name)}</span>
+            </button>
+            <button type="button" class="btn btn-sec btn-sm" onclick="document.getElementById('backupDestManualInput').value='${escapeHtml(nextP)}'">Select</button>
+          </div>`;
+        }).join('');
+      }
+      listEl.innerHTML = html;
+    } catch (err) {
+      listEl.innerHTML = `<div class="t-meta">Sign in to browse server folders or enter destination path above.</div>`;
     }
-    if (modal) modal.classList.add('active');
   }
 
-  function closeSyncQrModal() {
-    const modal = document.getElementById('syncQrModal');
-    if (modal) modal.classList.remove('active');
-  }
-
-  function openAddSyncFolderModal() {
-    androidState.lastFocusedTrigger = document.activeElement;
-    const pathEl = document.getElementById('syncFolderPathInput');
-    if (pathEl && !pathEl.value && androidState.syncthingState && androidState.syncthingState.default_sync_path) {
-      pathEl.value = androidState.syncthingState.default_sync_path;
-    }
-    const modal = document.getElementById('addSyncFolderModal');
-    if (modal) modal.classList.add('active');
-  }
-
-  function closeAddSyncFolderModal() {
-    const modal = document.getElementById('addSyncFolderModal');
-    if (modal) modal.classList.remove('active');
-  }
-
-  async function submitAddSyncFolder(ev) {
-    if (ev) ev.preventDefault();
-    const label = (document.getElementById('syncFolderLabelInput')?.value || '').trim();
-    const path = (document.getElementById('syncFolderPathInput')?.value || '').trim();
-    const folderType = document.getElementById('syncFolderTypeSelect')?.value || 'sendreceive';
-    if (!label || !path) return;
+  async function createBackupDestSubfolder() {
+    const inp = document.getElementById('backupDestManualInput');
+    const raw = (inp?.value || '').trim().replace(/^\/+|\/+$/g, '');
+    if (!raw) return;
     try {
-      const st = await window.MyServerAndroidBridge.syncthingAddFolder({
-        label,
-        path,
-        folder_type: folderType,
+      const origin = typeof backendOrigin !== 'undefined' ? backendOrigin : '';
+      const fn = typeof authFetch === 'function' ? authFetch : fetch;
+      const res = await fn(`${origin}/api/v1/storage/mkdir`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ path: raw }),
       });
-      androidState.syncthingState = st;
-      renderSyncthingState(st);
-      closeAddSyncFolderModal();
-      notify(`Folder "${label}" added`, 'ok');
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      notify(`Created folder "${raw}"`, 'ok');
+      const parent = raw.includes('/') ? raw.slice(0, raw.lastIndexOf('/')) : '';
+      await loadBackupDestDir(parent);
+      if (inp) inp.value = raw;
     } catch (err) {
-      notify(err.message || 'Failed to add folder.', 'error');
+      notify(err.message || 'Could not create server folder', 'error');
     }
   }
 
-  function openAddSyncDeviceModal() {
-    androidState.lastFocusedTrigger = document.activeElement;
-    const modal = document.getElementById('addSyncDeviceModal');
-    if (modal) modal.classList.add('active');
-  }
-
-  function closeAddSyncDeviceModal() {
-    const modal = document.getElementById('addSyncDeviceModal');
-    if (modal) modal.classList.remove('active');
-  }
-
-  async function submitAddSyncDevice(ev) {
-    if (ev) ev.preventDefault();
-    const deviceId = (document.getElementById('syncDeviceIdInput')?.value || '').trim();
-    const name = (document.getElementById('syncDeviceNameInput')?.value || '').trim();
-    const autoAccept = Boolean(document.getElementById('syncDeviceAutoAccept')?.checked);
-    if (!deviceId || !name) return;
-    try {
-      const st = await window.MyServerAndroidBridge.syncthingAddDevice({
-        device_id: deviceId,
-        name,
-        auto_accept_folders: autoAccept,
-      });
-      androidState.syncthingState = st;
-      renderSyncthingState(st);
-      closeAddSyncDeviceModal();
-      notify(`Device "${name}" paired`, 'ok');
-    } catch (err) {
-      notify(err.message || 'Failed to add device.', 'error');
+  async function confirmBackupDestFolder() {
+    const inp = document.getElementById('backupDestManualInput');
+    const clean = (inp?.value || '').trim().replace(/^\/+|\/+$/g, '');
+    if (!clean || clean.includes('..')) {
+      notify('Enter a valid destination folder path.', 'warn');
+      return;
     }
-  }
-
-  async function rescanFolder(folderId) {
-    try {
-      const st = await window.MyServerAndroidBridge.syncthingRescanFolder(folderId);
-      androidState.syncthingState = st;
-      renderSyncthingState(st);
-      notify('Folder rescan triggered', 'info');
-    } catch (err) {
-      notify(err.message || 'Rescan failed.', 'error');
-    }
-  }
-
-  async function toggleFolderPause(folderId, paused) {
-    try {
-      const st = await window.MyServerAndroidBridge.syncthingToggleFolderPause(folderId, paused);
-      androidState.syncthingState = st;
-      renderSyncthingState(st);
-    } catch (err) {
-      notify(err.message || 'Failed to update folder.', 'error');
-    }
-  }
-
-  async function removeFolder(folderId) {
-    try {
-      const st = await window.MyServerAndroidBridge.syncthingRemoveFolder(folderId);
-      androidState.syncthingState = st;
-      renderSyncthingState(st);
-    } catch (err) {
-      notify(err.message || 'Failed to remove folder.', 'error');
-    }
-  }
-
-  async function toggleDevicePause(deviceId, paused) {
-    try {
-      const st = await window.MyServerAndroidBridge.syncthingToggleDevicePause(deviceId, paused);
-      androidState.syncthingState = st;
-      renderSyncthingState(st);
-    } catch (err) {
-      notify(err.message || 'Failed to update device.', 'error');
-    }
-  }
-
-  async function removeDevice(deviceId) {
-    try {
-      const st = await window.MyServerAndroidBridge.syncthingRemoveDevice(deviceId);
-      androidState.syncthingState = st;
-      renderSyncthingState(st);
-    } catch (err) {
-      notify(err.message || 'Failed to remove device.', 'error');
-    }
+    const updated = await window.MyServerAndroidBridge.backupSaveConfig({ targetFolder: clean });
+    androidState.backupConfig = updated;
+    renderBackupConfig(updated);
+    closeBackupDestModal();
+    notify(`Backup destination set to "${clean}"`, 'ok');
   }
 
   // Route external target="_blank" links to Android's native browser in WebView APK
@@ -1232,9 +1207,7 @@
   // Global Escape key handler for Android modals (R-32)
   document.addEventListener('keydown', (e) => {
     if (e.key !== 'Escape') return;
-    if (document.getElementById('syncQrModal')?.classList.contains('active')) closeSyncQrModal();
-    else if (document.getElementById('addSyncFolderModal')?.classList.contains('active')) closeAddSyncFolderModal();
-    else if (document.getElementById('addSyncDeviceModal')?.classList.contains('active')) closeAddSyncDeviceModal();
+    if (document.getElementById('backupDestModal')?.classList.contains('active')) closeBackupDestModal();
     else if (document.getElementById('serverManagerModal')?.classList.contains('active')) closeServerManagerModal();
     else if (androidState.wizardCanCancel && document.getElementById('setupWizardOverlay')?.classList.contains('active')) closeSetupWizard();
   });
@@ -1313,7 +1286,7 @@
 
   window.bootstrapAndroidShell = bootstrapAndroidShell;
   window.applyAndroidTranslations = applyAndroidTranslations;
-  window.openSyncthingView = openSyncthingView;
+  window.openBackupView = openBackupView;
   window.MyServerAndroidUI = {
     openSetupWizard,
     editServer,
@@ -1332,23 +1305,21 @@
     refreshEasyTierState,
     startEasyTierMesh,
     stopEasyTierMesh,
-    openSyncthingView,
-    daemonAction,
-    saveSyncthingOptions,
-    copyDeviceId,
-    openSyncQrModal,
-    closeSyncQrModal,
-    openAddSyncFolderModal,
-    closeAddSyncFolderModal,
-    submitAddSyncFolder,
-    openAddSyncDeviceModal,
-    closeAddSyncDeviceModal,
-    submitAddSyncDevice,
-    rescanFolder,
-    toggleFolderPause,
-    removeFolder,
-    toggleDevicePause,
-    removeDevice,
+    openBackupView,
+    refreshLocalBackupFolders,
+    toggleLocalBackupFolder,
+    pickLocalBackupFolder,
+    saveBackupFormOptions,
+    requestBackupPermission,
+    triggerBackupNow,
+    pauseBackup,
+    resumeBackup,
+    stopBackup,
+    openBackupDestModal,
+    closeBackupDestModal,
+    loadBackupDestDir,
+    createBackupDestSubfolder,
+    confirmBackupDestFolder,
   };
 
   if (document.readyState === 'loading') {

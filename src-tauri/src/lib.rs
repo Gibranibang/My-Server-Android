@@ -4,7 +4,6 @@ mod android_bridge;
 mod easytier;
 mod proxy;
 mod servers;
-mod syncthing;
 
 use easytier::{EasyTierManager, EasyTierStartInput, EasyTierState};
 
@@ -17,15 +16,11 @@ use servers::{
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Instant;
-use syncthing::{
-    SyncDeviceInput, SyncFolderInput, SyncthingManager, SyncthingOptions, SyncthingState,
-};
 use tauri::{Manager, State};
 use tokio::sync::{Mutex, RwLock};
 
 pub struct AppState {
     pub servers: Arc<RwLock<ServerStore>>,
-    pub syncthing: Arc<Mutex<SyncthingManager>>,
     pub easytier: Arc<Mutex<EasyTierManager>>,
     pub route_cache: Arc<RwLock<HashMap<String, CachedRoute>>>,
     pub proxy_port: u16,
@@ -157,87 +152,6 @@ async fn set_server_route_preference(
 }
 
 #[tauri::command]
-async fn syncthing_get_state(state: State<'_, AppState>) -> Result<SyncthingState, String> {
-    let mut mgr = state.syncthing.lock().await;
-    Ok(mgr.get_state().await)
-}
-
-#[tauri::command]
-async fn syncthing_start(state: State<'_, AppState>) -> Result<SyncthingState, String> {
-    let mut mgr = state.syncthing.lock().await;
-    mgr.start_daemon().await?;
-    Ok(mgr.get_state().await)
-}
-
-#[tauri::command]
-async fn syncthing_stop(state: State<'_, AppState>) -> Result<SyncthingState, String> {
-    let mut mgr = state.syncthing.lock().await;
-    mgr.stop_daemon()?;
-    Ok(mgr.get_state().await)
-}
-
-#[tauri::command]
-async fn syncthing_restart(state: State<'_, AppState>) -> Result<SyncthingState, String> {
-    let mut mgr = state.syncthing.lock().await;
-    mgr.restart_daemon().await?;
-    Ok(mgr.get_state().await)
-}
-
-#[tauri::command]
-async fn syncthing_rescan_all(state: State<'_, AppState>) -> Result<SyncthingState, String> {
-    let mut mgr = state.syncthing.lock().await;
-    mgr.rescan_all().await?;
-    Ok(mgr.get_state().await)
-}
-
-#[tauri::command]
-async fn syncthing_pause_all(state: State<'_, AppState>, paused: bool) -> Result<SyncthingState, String> {
-    let mut mgr = state.syncthing.lock().await;
-    mgr.set_all_paused(paused).await?;
-    Ok(mgr.get_state().await)
-}
-
-#[tauri::command]
-async fn syncthing_update_options(
-    state: State<'_, AppState>,
-    options: SyncthingOptions,
-) -> Result<SyncthingState, String> {
-    let mut mgr = state.syncthing.lock().await;
-    mgr.update_options(options).await?;
-    Ok(mgr.get_state().await)
-}
-
-#[tauri::command]
-async fn syncthing_add_folder(
-    state: State<'_, AppState>,
-    input: SyncFolderInput,
-) -> Result<SyncthingState, String> {
-    let mut mgr = state.syncthing.lock().await;
-    mgr.add_folder(input).await?;
-    Ok(mgr.get_state().await)
-}
-
-#[tauri::command]
-async fn syncthing_update_folder(
-    state: State<'_, AppState>,
-    input: SyncFolderInput,
-) -> Result<SyncthingState, String> {
-    let mut mgr = state.syncthing.lock().await;
-    mgr.update_folder(input).await?;
-    Ok(mgr.get_state().await)
-}
-
-#[tauri::command]
-async fn syncthing_test_remote_server(
-    state: State<'_, AppState>,
-    url: String,
-    api_key: String,
-) -> Result<serde_json::Value, String> {
-    let mgr = state.syncthing.lock().await;
-    mgr.test_remote_server(&url, &api_key).await
-}
-
-#[tauri::command]
 async fn easytier_get_state(state: State<'_, AppState>) -> Result<EasyTierState, String> {
     let mut mgr = state.easytier.lock().await;
     Ok(mgr.get_state())
@@ -260,68 +174,6 @@ async fn easytier_stop(state: State<'_, AppState>) -> Result<EasyTierState, Stri
     Ok(mgr.get_state())
 }
 
-#[tauri::command]
-async fn syncthing_remove_folder(
-    state: State<'_, AppState>,
-    folder_id: String,
-) -> Result<SyncthingState, String> {
-    let mut mgr = state.syncthing.lock().await;
-    mgr.remove_folder(&folder_id).await?;
-    Ok(mgr.get_state().await)
-}
-
-#[tauri::command]
-async fn syncthing_toggle_folder_pause(
-    state: State<'_, AppState>,
-    folder_id: String,
-    paused: bool,
-) -> Result<SyncthingState, String> {
-    let mut mgr = state.syncthing.lock().await;
-    mgr.toggle_folder_pause(&folder_id, paused).await?;
-    Ok(mgr.get_state().await)
-}
-
-#[tauri::command]
-async fn syncthing_rescan_folder(
-    state: State<'_, AppState>,
-    folder_id: String,
-) -> Result<SyncthingState, String> {
-    let mut mgr = state.syncthing.lock().await;
-    mgr.rescan_folder(&folder_id).await?;
-    Ok(mgr.get_state().await)
-}
-
-#[tauri::command]
-async fn syncthing_add_device(
-    state: State<'_, AppState>,
-    input: SyncDeviceInput,
-) -> Result<SyncthingState, String> {
-    let mut mgr = state.syncthing.lock().await;
-    mgr.add_device(input).await?;
-    Ok(mgr.get_state().await)
-}
-
-#[tauri::command]
-async fn syncthing_remove_device(
-    state: State<'_, AppState>,
-    device_id: String,
-) -> Result<SyncthingState, String> {
-    let mut mgr = state.syncthing.lock().await;
-    mgr.remove_device(&device_id).await?;
-    Ok(mgr.get_state().await)
-}
-
-#[tauri::command]
-async fn syncthing_toggle_device_pause(
-    state: State<'_, AppState>,
-    device_id: String,
-    paused: bool,
-) -> Result<SyncthingState, String> {
-    let mut mgr = state.syncthing.lock().await;
-    mgr.toggle_device_pause(&device_id, paused).await?;
-    Ok(mgr.get_state().await)
-}
-
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -333,7 +185,6 @@ pub fn run() {
                 .unwrap_or_else(|_| std::env::temp_dir().join("myserver-android"));
 
             let servers = Arc::new(RwLock::new(ServerStore::load(&data_dir)));
-            let syncthing = Arc::new(Mutex::new(SyncthingManager::new(&data_dir)));
             let easytier = Arc::new(Mutex::new(EasyTierManager::new(&data_dir)));
             let route_cache = Arc::new(RwLock::new(HashMap::new()));
 
@@ -346,7 +197,6 @@ pub fn run() {
 
             app.manage(AppState {
                 servers,
-                syncthing,
                 easytier,
                 route_cache,
                 proxy_port,
@@ -362,25 +212,9 @@ pub fn run() {
             delete_server,
             resolve_active_server_route,
             set_server_route_preference,
-            syncthing_get_state,
-            syncthing_start,
-            syncthing_stop,
-            syncthing_restart,
-            syncthing_rescan_all,
-            syncthing_pause_all,
-            syncthing_update_options,
-            syncthing_add_folder,
-            syncthing_update_folder,
-            syncthing_test_remote_server,
-            syncthing_remove_folder,
             easytier_get_state,
             easytier_start,
             easytier_stop,
-            syncthing_toggle_folder_pause,
-            syncthing_rescan_folder,
-            syncthing_add_device,
-            syncthing_remove_device,
-            syncthing_toggle_device_pause,
         ])
         .run(tauri::generate_context!())
         .expect("error while running MyServer Android");

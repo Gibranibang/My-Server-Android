@@ -28,20 +28,30 @@ const MIME = {
 const state = {
   active_server_id: null,
   servers: [],
-  syncthing: {
+  backupConfig: {
+    enabled: false,
+    intervalMinutes: 60,
+    wifiOnly: true,
+    chargingOnly: false,
+    preserveStructure: true,
+    includeVideos: true,
+    targetFolder: 'Backups/PreviewPhone',
+    sourceFolders: ['/storage/emulated/0/DCIM/Camera'],
+  },
+  backupStatus: {
+    state: 'idle',
     running: false,
-    binary_found: true,
-    binary_path: '/data/app/com.algithaproject.myserver.android/lib/arm64/libsyncthing.so',
-    device_id: 'MYSERVR-ANDROID-PREVIEW-7K9P2QX-4M8N1VW-3J6H5TZ-2B4C8DF-9A1E3GH',
-    version: 'v1.28.1',
-    gui_url: 'http://127.0.0.1:8384',
-    uptime_secs: 0,
-    in_bps: 0,
-    out_bps: 0,
-    default_sync_path: '/storage/emulated/0/MyServerSync',
-    folders: [],
-    devices: [],
-    error: null,
+    paused: false,
+    currentFile: '',
+    progressPct: 0,
+    filesUploaded: 0,
+    filesSkipped: 0,
+    filesFailed: 0,
+    bytesUploaded: 0,
+    bytesTotal: 0,
+    speedBps: 0,
+    lastError: '',
+    logs: [],
   },
 };
 
@@ -172,83 +182,34 @@ const server = http.createServer(async (req, res) => {
     });
   }
 
-  // Syncthing preview endpoints
-  if (p === '/_android/syncthing/state' && req.method === 'GET') {
-    return sendJson(res, 200, state.syncthing);
+  // Native Backup preview endpoints
+  if (p === '/_android/backup/config' && req.method === 'GET') {
+    return sendJson(res, 200, state.backupConfig);
   }
-  if (p === '/_android/syncthing/start' && req.method === 'POST') {
-    state.syncthing.running = true;
-    return sendJson(res, 200, state.syncthing);
-  }
-  if (p === '/_android/syncthing/stop' && req.method === 'POST') {
-    state.syncthing.running = false;
-    return sendJson(res, 200, state.syncthing);
-  }
-  if (p === '/_android/syncthing/restart' && req.method === 'POST') {
-    state.syncthing.running = true;
-    return sendJson(res, 200, state.syncthing);
-  }
-  if (p === '/_android/syncthing/folders' && req.method === 'POST') {
+  if (p === '/_android/backup/config' && req.method === 'POST') {
     const body = await readBody(req);
-    const id = body.id || String(body.label || 'folder').toLowerCase().replace(/[^a-z0-9]+/g, '-');
-    state.syncthing.folders.push({
-      id,
-      label: body.label || id,
-      path: body.path || state.syncthing.default_sync_path,
-      folder_type: body.folder_type || 'sendreceive',
-      paused: false,
-      state: 'idle',
-      completion_pct: 100,
-      global_files: 0,
-      local_files: 0,
-      global_bytes: 0,
-      local_bytes: 0,
-      need_bytes: 0,
-    });
-    return sendJson(res, 200, state.syncthing);
+    Object.assign(state.backupConfig, body || {});
+    return sendJson(res, 200, state.backupConfig);
   }
-  const fPause = p.match(/^\/_android\/syncthing\/folders\/([^/]+)\/pause$/);
-  if (fPause && req.method === 'POST') {
-    const body = await readBody(req);
-    const f = state.syncthing.folders.find((x) => x.id === decodeURIComponent(fPause[1]));
-    if (f) { f.paused = Boolean(body.paused); f.state = f.paused ? 'paused' : 'idle'; }
-    return sendJson(res, 200, state.syncthing);
+  if (p === '/_android/backup/status' && req.method === 'GET') {
+    return sendJson(res, 200, state.backupStatus);
   }
-  const fScan = p.match(/^\/_android\/syncthing\/folders\/([^/]+)\/rescan$/);
-  if (fScan && req.method === 'POST') {
-    return sendJson(res, 200, state.syncthing);
+  if (p === '/_android/backup/folders' && req.method === 'GET') {
+    return sendJson(res, 200, [
+      { path: '/storage/emulated/0/DCIM/Camera', name: 'Camera (DCIM)', fileCount: 42, totalBytes: 184000000 },
+      { path: '/storage/emulated/0/Pictures/Screenshots', name: 'Screenshots', fileCount: 15, totalBytes: 22000000 },
+    ]);
   }
-  const fDel = p.match(/^\/_android\/syncthing\/folders\/([^/]+)$/);
-  if (fDel && req.method === 'DELETE') {
-    const id = decodeURIComponent(fDel[1]);
-    state.syncthing.folders = state.syncthing.folders.filter((x) => x.id !== id);
-    return sendJson(res, 200, state.syncthing);
+  if (p === '/_android/backup/start' && req.method === 'POST') {
+    state.backupStatus.state = 'completed';
+    state.backupStatus.progressPct = 100;
+    state.backupStatus.filesUploaded = 3;
+    return sendJson(res, 200, state.backupStatus);
   }
-  if (p === '/_android/syncthing/devices' && req.method === 'POST') {
-    const body = await readBody(req);
-    state.syncthing.devices.push({
-      device_id: body.device_id,
-      name: body.name,
-      paused: false,
-      connected: true,
-      address: '192.168.1.50:22000',
-      in_bytes_total: 0,
-      out_bytes_total: 0,
-    });
-    return sendJson(res, 200, state.syncthing);
-  }
-  const dPause = p.match(/^\/_android\/syncthing\/devices\/([^/]+)\/pause$/);
-  if (dPause && req.method === 'POST') {
-    const body = await readBody(req);
-    const d = state.syncthing.devices.find((x) => x.device_id === decodeURIComponent(dPause[1]));
-    if (d) d.paused = Boolean(body.paused);
-    return sendJson(res, 200, state.syncthing);
-  }
-  const dDel = p.match(/^\/_android\/syncthing\/devices\/([^/]+)$/);
-  if (dDel && req.method === 'DELETE') {
-    const id = decodeURIComponent(dDel[1]);
-    state.syncthing.devices = state.syncthing.devices.filter((x) => x.device_id !== id);
-    return sendJson(res, 200, state.syncthing);
+  if ((p === '/_android/backup/pause' || p === '/_android/backup/resume' || p === '/_android/backup/stop') && req.method === 'POST') {
+    state.backupStatus.state = p.endsWith('pause') ? 'paused' : 'idle';
+    state.backupStatus.paused = p.endsWith('pause');
+    return sendJson(res, 200, state.backupStatus);
   }
 
   // Minimal MyServer Backend API mocks for previewing Auth screen
