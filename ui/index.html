@@ -5879,6 +5879,11 @@
       transform: translateX(-50%);
       width: min(82vw, 450px);
       max-width: calc(100vw - 16px);
+      max-height: calc(100dvh - 16px);
+      overflow-y: auto;
+      overscroll-behavior: contain;
+      -webkit-overflow-scrolling: touch;
+      box-sizing: border-box;
       margin: 0;
       padding: 8px 10px;
       gap: 6px;
@@ -5886,6 +5891,27 @@
       border-radius: 14px;
       box-shadow: 0 12px 32px rgba(0, 0, 0, 0.28);
       transition: opacity 140ms ease;
+    }
+    #remoteTouchpadModal.is-gamepad-fullscreen .xb-editor-bar > * {
+      flex-shrink: 0;
+    }
+    #remoteTouchpadModal.is-gamepad-fullscreen .xb-editor-bar > .xb-editor-dropdown {
+      flex-shrink: 1;
+      min-height: 0;
+    }
+    #remoteTouchpadModal.is-gamepad-fullscreen .xb-editor-dropdown {
+      max-height: min(32dvh, 140px);
+    }
+    @media (max-height: 460px) {
+      #remoteTouchpadModal.is-gamepad-fullscreen .xb-editor-bar.is-visible {
+        top: 6px;
+        padding: 6px 8px;
+        gap: 4px;
+        max-height: calc(100dvh - 12px);
+      }
+      #remoteTouchpadModal.is-gamepad-fullscreen .xb-editor-dropdown {
+        max-height: min(30dvh, 118px);
+      }
     }
     #remoteTouchpadModal.is-gamepad-fullscreen .xb-shell.is-dragging-ctrl .xb-editor-bar.is-visible {
       opacity: 0.14 !important;
@@ -6317,6 +6343,7 @@
       touch-action: none;
       user-select: none;
       -webkit-user-select: none;
+      -webkit-touch-callout: none;
       transition: border-color 120ms ease, background-color 120ms ease;
     }
     .xb-canvas.is-editing .xb-touch-area {
@@ -24377,20 +24404,24 @@
     }
 
     let rcGamepadMountedOnServer = false;
+    let rcPcEnsureDisconnected = false;
 
     function syncRemoteXboxLifecycle() {
       const connected = Boolean(remoteCtrlWs && remoteCtrlWs.readyState === WebSocket.OPEN);
       if (!connected) {
         rcGamepadMountedOnServer = false;
+        rcPcEnsureDisconnected = false;
         return;
       }
       if (remoteLayoutId === 'xbox') {
+        rcPcEnsureDisconnected = false;
         if (!rcGamepadMountedOnServer) {
           rcGamepadMountedOnServer = true;
           sendRemoteEvent({ type: 'gamepad_prepare' });
         }
-      } else if (rcGamepadMountedOnServer) {
+      } else if (rcGamepadMountedOnServer || (remoteLayoutId === 'pc_gaming' && !rcPcEnsureDisconnected)) {
         rcGamepadMountedOnServer = false;
+        if (remoteLayoutId === 'pc_gaming') rcPcEnsureDisconnected = true;
         remoteGamepadBackendLabel = '';
         sendRemoteEvent({ type: 'gamepad_disconnect' });
       }
@@ -25945,12 +25976,34 @@
       });
     }
 
+    function clampXboxEditorBarInViewport() {
+      if (!remoteGamepadFullscreen) return;
+      const bar = document.getElementById('xbEditorBar');
+      const shell = document.getElementById('xbControllerShell');
+      if (!bar || !shell) return;
+      const sRect = shell.getBoundingClientRect();
+      if (!sRect.height || !sRect.width) return;
+      if (bar.style.top) {
+        const curTop = parseFloat(bar.style.top);
+        if (Number.isFinite(curTop)) {
+          bar.style.top = `${Math.max(6, Math.min(Math.max(6, sRect.height - bar.offsetHeight - 6), curTop))}px`;
+        }
+      }
+      if (bar.style.left) {
+        const curLeft = parseFloat(bar.style.left);
+        if (Number.isFinite(curLeft)) {
+          bar.style.left = `${Math.max(6, Math.min(Math.max(6, sRect.width - bar.offsetWidth - 6), curLeft))}px`;
+        }
+      }
+    }
+
     function toggleXboxAddMenu(forceOpen) {
       const next = typeof forceOpen === 'boolean' ? forceOpen : !xbAddMenuOpen;
       closeEditorSubMenus();
       xbAddMenuOpen = next;
       const box = document.getElementById('xbAddCtrlMenu');
       if (box) box.classList.toggle('is-open', xbAddMenuOpen);
+      if (xbAddMenuOpen && typeof requestAnimationFrame === 'function') requestAnimationFrame(clampXboxEditorBarInViewport);
     }
 
     function toggleXboxToolsMenu(forceOpen) {
@@ -25959,6 +26012,7 @@
       xbToolsMenuOpen = next;
       const tools = document.getElementById('xbEditorToolsMenu');
       if (tools) tools.classList.toggle('is-open', xbToolsMenuOpen);
+      if (xbToolsMenuOpen && typeof requestAnimationFrame === 'function') requestAnimationFrame(clampXboxEditorBarInViewport);
     }
 
     function toggleXboxShareMenu(forceOpen) {
@@ -25967,6 +26021,7 @@
       xbShareMenuOpen = next;
       const el = document.getElementById('xbPresetShareMenu');
       if (el) el.classList.toggle('is-open', xbShareMenuOpen);
+      if (xbShareMenuOpen && typeof requestAnimationFrame === 'function') requestAnimationFrame(clampXboxEditorBarInViewport);
     }
 
     function addXboxControl(ctrlId) {
@@ -26144,7 +26199,10 @@
           xbGyroWebZeroDeg = 0;
           xbGyroFilteredNorm = 0;
           xbWebEuro.init = false;
-          if (remoteLayoutId === 'xbox' || remoteLayoutId === 'pc_gaming') applyXboxLayoutToDom();
+          if (remoteLayoutId === 'xbox' || remoteLayoutId === 'pc_gaming') {
+            applyXboxLayoutToDom();
+            if (typeof requestAnimationFrame === 'function') requestAnimationFrame(clampXboxEditorBarInViewport);
+          }
         };
         window.addEventListener('resize', onOrientRefresh);
         window.addEventListener('orientationchange', onOrientRefresh);
@@ -26314,6 +26372,9 @@
           btn.addEventListener('pointerup', relKey);
           btn.addEventListener('pointercancel', relKey);
           btn.addEventListener('lostpointercapture', relKey);
+          ['click', 'contextmenu'].forEach((evName) => {
+            btn.addEventListener(evName, (e) => { e.preventDefault(); e.stopPropagation(); });
+          });
         });
 
         shell.querySelectorAll('[data-pc-mouse]').forEach((btn) => {
@@ -26344,6 +26405,9 @@
           btn.addEventListener('pointerup', relMouse);
           btn.addEventListener('pointercancel', relMouse);
           btn.addEventListener('lostpointercapture', relMouse);
+          ['click', 'contextmenu'].forEach((evName) => {
+            btn.addEventListener(evName, (e) => { e.preventDefault(); e.stopPropagation(); });
+          });
         });
 
         shell.querySelectorAll('[data-pc-wheel]').forEach((btn) => {
@@ -26472,6 +26536,8 @@
             if (mx !== 0 || my !== 0) sendMouseMoveDelta(mx, my);
           });
           const endLook = (e) => {
+            if (e && typeof e.preventDefault === 'function') e.preventDefault();
+            if (e && typeof e.stopPropagation === 'function') e.stopPropagation();
             if (activePtr !== e.pointerId) return;
             activePtr = null;
             accX = 0; accY = 0;
@@ -26480,6 +26546,13 @@
           lookArea.addEventListener('pointerup', endLook);
           lookArea.addEventListener('pointercancel', endLook);
           lookArea.addEventListener('lostpointercapture', endLook);
+          // Isolate look surface so swipes/taps never synthesize browser LMB clicks or context menus.
+          ['click', 'dblclick', 'contextmenu', 'mousedown', 'mouseup'].forEach((evName) => {
+            lookArea.addEventListener(evName, (e) => {
+              e.preventDefault();
+              e.stopPropagation();
+            });
+          });
         }
 
         applyXboxLayoutToDom();
@@ -27456,7 +27529,7 @@
       } catch (_) {}
     };
 
-    const FALLBACK_ANDROID_APP_VERSION = '0.2.25';
+    const FALLBACK_ANDROID_APP_VERSION = '0.2.26';
     let latestAndroidApkUrl = 'https://github.com/Gibranibang/My-Server-Android/releases/latest';
 
     function getInstalledAndroidAppVersion() {
