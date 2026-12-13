@@ -236,5 +236,21 @@
       }
       return invokeOrFetch('_preview_backup_stop', {}, 'POST', '/_android/backup/stop', {});
     },
+
+    async backupRetryFailed(serverUrl, fallbackUrl, authToken) {
+      if (window.MyServerNativeAndroid && typeof window.MyServerNativeAndroid.retryFailedNativeBackup === 'function') {
+        window.MyServerNativeAndroid.retryFailedNativeBackup(serverUrl || '', fallbackUrl || '', authToken || '');
+        return this.backupGetStatus();
+      }
+      return invokeOrFetch('_preview_backup_retry_failed', {}, 'POST', '/_android/backup/retry-failed', {});
+    },
+
+    async backupClearFailed() {
+      if (window.MyServerNativeAndroid && typeof window.MyServerNativeAndroid.clearFailedNativeBackup === 'function') {
+        window.MyServerNativeAndroid.clearFailedNativeBackup();
+        return this.backupGetStatus();
+      }
+      return invokeOrFetch('_preview_backup_clear_failed', {}, 'POST', '/_android/backup/clear-failed', {});
+    },
   };
 })();

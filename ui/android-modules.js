@@ -888,6 +888,7 @@
 
   function renderBackupStatus(st) {
     if (!st) return;
+    const failedList = Array.isArray(st.failedItems) ? st.failedItems : [];
     const stateLabels = {
       idle: 'Idle',
       scanning: 'Scanning',
@@ -897,6 +898,8 @@
       waiting_wifi: 'Waiting Wi-Fi',
       waiting_charging: 'Waiting Charger',
       completed: 'Up to Date',
+      partial: `Completed (${st.filesFailed || failedList.length || 0} failed)`,
+      auth_required: 'Sign-in Required',
       error: 'Error',
     };
     const state = String(st.state || 'idle');
@@ -930,7 +933,11 @@
     if (curFileEl) {
       curFileEl.textContent = st.currentFile
         ? st.currentFile
-        : (st.lastError ? st.lastError : (state === 'completed' ? 'All selected folders backed up' : 'Ready to back up'));
+        : (st.lastError
+          ? st.lastError
+          : (state === 'completed'
+            ? 'All selected folders backed up'
+            : (state === 'partial' ? `${failedList.length || st.filesFailed || 0} file(s) need attention` : 'Ready to back up')));
     }
     const lastRunEl = document.getElementById('backupLastRunValue');
     if (lastRunEl) {
@@ -939,11 +946,42 @@
 
     const errEl = document.getElementById('backupErrorBanner');
     if (errEl) {
-      if (st.lastError && state === 'error') {
+      if (st.lastError && (state === 'error' || state === 'auth_required' || state === 'partial')) {
         errEl.textContent = st.lastError;
         errEl.classList.add('visible');
       } else {
         errEl.classList.remove('visible');
+      }
+    }
+
+    const failedCard = document.getElementById('backupFailedCard');
+    const failedCountBadge = document.getElementById('backupFailedCountBadge');
+    const failedListEl = document.getElementById('backupFailedList');
+    const btnRetry = document.getElementById('btnBackupRetryFailed');
+    const btnClear = document.getElementById('btnBackupClearFailed');
+    if (failedCard && failedListEl) {
+      if (failedList.length > 0) {
+        failedCard.style.display = '';
+        if (failedCountBadge) failedCountBadge.textContent = String(failedList.length);
+        if (btnRetry) btnRetry.disabled = isRunning;
+        if (btnClear) btnClear.disabled = isRunning;
+        failedListEl.innerHTML = failedList.slice(0, 25).map((item) => {
+          const name = escapeHtml(item.name || item.relativePath || 'Unknown file');
+          const reason = escapeHtml(item.reason || 'Transfer interrupted');
+          const sz = item.sizeBytes ? formatBackupBytes(item.sizeBytes) : '';
+          return `
+            <div class="sync-row-card" style="gap:4px;padding:10px 12px;">
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;min-width:0;">
+                <span class="t-body-strong truncate" style="min-width:0;flex:1;">${name}</span>
+                ${sz ? `<span class="t-meta tabular-nums" style="flex-shrink:0;">${escapeHtml(sz)}</span>` : ''}
+              </div>
+              <span class="t-meta" style="color:var(--danger-text);overflow-wrap:anywhere;">${reason}</span>
+            </div>
+          `;
+        }).join('');
+      } else {
+        failedCard.style.display = 'none';
+        failedListEl.innerHTML = '';
       }
     }
 
@@ -1128,6 +1166,30 @@
     const st = await window.MyServerAndroidBridge.backupStop();
     androidState.backupStatus = st;
     renderBackupStatus(st);
+  }
+
+  async function retryFailedBackup() {
+    if (!window.MyServerAndroidBridge.backupHasPermission()) {
+      requestBackupPermission();
+      notify('Grant storage access first to retry failed backups.', 'warn');
+      return;
+    }
+    const routes = _resolveBackupRouteUrls();
+    const tok = (typeof authToken !== 'undefined' && authToken) || localStorage.getItem('myserver_auth_token') || '';
+    if (!routes.primary || !tok) {
+      notify('Sign in to a MyServer backend first.', 'warn');
+      return;
+    }
+    const st = await window.MyServerAndroidBridge.backupRetryFailed(routes.primary, routes.fallback, tok);
+    androidState.backupStatus = st;
+    renderBackupStatus(st);
+  }
+
+  async function clearFailedBackup() {
+    const st = await window.MyServerAndroidBridge.backupClearFailed();
+    androidState.backupStatus = st;
+    renderBackupStatus(st);
+    notify('Cleared failed backup list', 'ok');
   }
 
   async function openBackupDestModal() {
@@ -1353,6 +1415,8 @@
     pauseBackup,
     resumeBackup,
     stopBackup,
+    retryFailedBackup,
+    clearFailedBackup,
     openBackupDestModal,
     closeBackupDestModal,
     loadBackupDestDir,

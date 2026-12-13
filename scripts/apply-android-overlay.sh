@@ -46,6 +46,8 @@ existing_perms = {
 required_perms = [
     ("android.permission.INTERNET", None),
     ("android.permission.ACCESS_NETWORK_STATE", None),
+    ("android.permission.ACCESS_WIFI_STATE", None),
+    ("android.permission.RECEIVE_BOOT_COMPLETED", None),
     ("android.permission.FOREGROUND_SERVICE", None),
     ("android.permission.FOREGROUND_SERVICE_DATA_SYNC", None),
     ("android.permission.POST_NOTIFICATIONS", None),
@@ -312,6 +314,15 @@ dependencies {
 }
 EOF
     echo "Added AndroidX Media3 1.4.1 dependencies to ${APP_GRADLE}."
+  fi
+  if ! grep -q "androidx.work:work-runtime-ktx" "${APP_GRADLE}"; then
+    cat >> "${APP_GRADLE}" <<'EOF'
+
+dependencies {
+    implementation("androidx.work:work-runtime-ktx:2.9.1")
+}
+EOF
+    echo "Added AndroidX WorkManager 2.9.1 dependency to ${APP_GRADLE}."
   fi
 fi
 

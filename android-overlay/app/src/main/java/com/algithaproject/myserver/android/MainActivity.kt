@@ -3167,5 +3167,30 @@ class MainActivity : TauriActivity() {
             }
             try { activity.startService(svcIntent) } catch (_: Exception) {}
         }
+
+        @JavascriptInterface
+        fun retryFailedNativeBackup(serverUrl: String, fallbackUrl: String, authToken: String) {
+            NativeBackupService.syncAuthContext(activity, serverUrl, fallbackUrl, authToken)
+            val svcIntent = Intent(activity, NativeBackupService::class.java).apply {
+                action = NativeBackupService.ACTION_RETRY_FAILED
+            }
+            try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    activity.startForegroundService(svcIntent)
+                } else {
+                    activity.startService(svcIntent)
+                }
+            } catch (_: Exception) {
+            }
+        }
+
+        @JavascriptInterface
+        fun clearFailedNativeBackup() {
+            NativeBackupService.clearFailedItems(activity)
+            val svcIntent = Intent(activity, NativeBackupService::class.java).apply {
+                action = NativeBackupService.ACTION_CLEAR_FAILED
+            }
+            try { activity.startService(svcIntent) } catch (_: Exception) {}
+        }
     }
 }
