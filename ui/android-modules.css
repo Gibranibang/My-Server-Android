@@ -413,11 +413,16 @@ button:active:not(:disabled):not([data-xb-bit]):not([data-xb-trig]):not(.xb-fs-b
   box-sizing: border-box;
 }
 
+.sync-content > * {
+  flex-shrink: 0;
+}
+
 .sync-content .panel-card {
   min-width: 0;
   max-width: 100%;
   box-sizing: border-box;
-  overflow: hidden;
+  flex-shrink: 0;
+  overflow-x: hidden;
 }
 
 .sync-hero-card {
@@ -431,7 +436,8 @@ button:active:not(:disabled):not([data-xb-bit]):not([data-xb-trig]):not(.xb-fs-b
   min-width: 0;
   max-width: 100%;
   box-sizing: border-box;
-  overflow: hidden;
+  flex-shrink: 0;
+  overflow-x: hidden;
 }
 
 .sync-hero-top {
@@ -509,7 +515,8 @@ button:active:not(:disabled):not([data-xb-bit]):not([data-xb-trig]):not(.xb-fs-b
   min-width: 0;
   max-width: 100%;
   box-sizing: border-box;
-  overflow: hidden;
+  flex-shrink: 0;
+  overflow-x: hidden;
 }
 
 .sync-id-code {
@@ -553,7 +560,8 @@ button:active:not(:disabled):not([data-xb-bit]):not([data-xb-trig]):not(.xb-fs-b
   min-width: 0;
   max-width: 100%;
   box-sizing: border-box;
-  overflow: hidden;
+  flex-shrink: 0;
+  overflow-x: hidden;
 }
 
 .sync-row-head {

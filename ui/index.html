@@ -2665,7 +2665,8 @@
       border-bottom: 1px solid var(--line);
       min-width: 0;
       max-width: 100%;
-      overflow: hidden;
+      flex-shrink: 0;
+      overflow-x: hidden;
     }
     .transfer-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: 12px; min-width: 0; width: 100%; }
     .transfer-head .file-name { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -28639,7 +28640,7 @@
       } catch (_) {}
     };
 
-    const FALLBACK_ANDROID_APP_VERSION = '0.2.32';
+    const FALLBACK_ANDROID_APP_VERSION = '0.2.33';
     let latestAndroidApkUrl = 'https://github.com/Gibranibang/My-Server-Android/releases/latest';
 
     function getInstalledAndroidAppVersion() {

@@ -1012,9 +1012,9 @@ class NativeBackupService : Service() {
     ): String {
         val devName = (Build.MODEL ?: "Android Phone").trim().ifEmpty { "Android Phone" }
         val appVer = try {
-            packageManager.getPackageInfo(packageName, 0).versionName ?: "0.2.32"
+            packageManager.getPackageInfo(packageName, 0).versionName ?: "0.2.33"
         } catch (_: Exception) {
-            "0.2.32"
+            "0.2.33"
         }
         val devPayload = JSONObject().apply {
             put("device_id", deviceId)
