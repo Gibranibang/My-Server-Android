@@ -1394,7 +1394,8 @@ class NativeBackupService : Service() {
         val deviceId = cfg.optString("deviceId", getOrCreateDeviceId(this))
         val devPart = deviceId.replace(Regex("[^A-Za-z0-9_-]"), "").take(12).ifEmpty { "android" }
         val profPart = sanitizeProfileHash(runProfileKey).take(8)
-        val taskId = "android_backup_${devPart}_${profPart}"
+        var taskId = "android_backup_${devPart}"
+        val fallbackTaskId = "android_backup_${devPart}_${profPart}"
         livePrimaryUrl = serverUrl
         liveFallbackUrl = fallbackUrl
         liveToken = token
@@ -1426,8 +1427,8 @@ class NativeBackupService : Service() {
             return
         }
 
-        val canonicalDeviceId = try {
-            registerDeviceAndTask(serverUrl, fallbackUrl, token, deviceId, taskId, targetFolder)
+        val (canonicalDeviceId, effectiveTaskId) = try {
+            registerDeviceAndTask(serverUrl, fallbackUrl, token, deviceId, taskId, fallbackTaskId, targetFolder)
         } catch (e: Exception) {
             val friendly = friendlyMessageFromException(e)
             val isAuth = e is BackupHttpException && (e.httpCode == 401 || e.httpCode == 403)
@@ -1439,7 +1440,9 @@ class NativeBackupService : Service() {
             reportLiveProgress(force = true)
             return
         }
+        taskId = effectiveTaskId
         liveDeviceId = canonicalDeviceId
+        liveTaskId = taskId
         reportLiveProgress(force = true)
 
         // Hash & deduplicate in batches using persistent local SHA-256 cache
@@ -1981,13 +1984,14 @@ class NativeBackupService : Service() {
         token: String,
         deviceId: String,
         taskId: String,
+        fallbackTaskId: String,
         targetFolder: String
-    ): String {
+    ): Pair<String, String> {
         val devName = (Build.MODEL ?: "Android Phone").trim().ifEmpty { "Android Phone" }
         val appVer = try {
-            packageManager.getPackageInfo(packageName, 0).versionName ?: "0.2.38"
+            packageManager.getPackageInfo(packageName, 0).versionName ?: "0.2.39"
         } catch (_: Exception) {
-            "0.2.38"
+            "0.2.39"
         }
         val devPayload = JSONObject().apply {
             put("device_id", deviceId)
@@ -2006,8 +2010,24 @@ class NativeBackupService : Service() {
             put("target_folder", targetFolder)
             put("sync_mode", "one_way")
         }
-        executeJsonRequest(primaryBase, fallbackBase, token, "POST", "/api/v1/tasks", taskPayload)
-        return canonicalDeviceId
+        return try {
+            executeJsonRequest(primaryBase, fallbackBase, token, "POST", "/api/v1/tasks", taskPayload)
+            canonicalDeviceId to taskId
+        } catch (e: BackupHttpException) {
+            if (e.httpCode == 403 && fallbackTaskId != taskId) {
+                val fallbackPayload = JSONObject().apply {
+                    put("task_id", fallbackTaskId)
+                    put("device_id", canonicalDeviceId)
+                    put("task_name", "$devName Backup")
+                    put("target_folder", targetFolder)
+                    put("sync_mode", "one_way")
+                }
+                executeJsonRequest(primaryBase, fallbackBase, token, "POST", "/api/v1/tasks", fallbackPayload)
+                canonicalDeviceId to fallbackTaskId
+            } else {
+                throw e
+            }
+        }
     }
 
     private fun checkHashesOnServer(
