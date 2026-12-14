@@ -666,8 +666,34 @@
     await refreshServerManagerList();
   }
 
+  function getBackupProfileKey() {
+    const active = getActiveServer();
+    const srvKey = String((active && (active.id || active.base_url)) || androidState.activeServerId || '').trim();
+    const userKey = (typeof currentUser === 'string' && currentUser.trim())
+      ? currentUser.trim().toLowerCase()
+      : '';
+    if (!srvKey) return userKey ? `u:${userKey}` : '';
+    return userKey ? `srv:${srvKey}|u:${userKey}` : `srv:${srvKey}`;
+  }
+  window.__getMyServerBackupProfileKey = getBackupProfileKey;
+
+  function _syncActiveBackupProfileSession() {
+    const routes = _resolveBackupRouteUrls();
+    const tok = (typeof authToken !== 'undefined' && authToken) || localStorage.getItem('myserver_auth_token') || '';
+    const pk = getBackupProfileKey();
+    if (!routes.primary || !tok || !pk) {
+      window.MyServerAndroidBridge.backupClearSession();
+      return '';
+    }
+    window.MyServerAndroidBridge.backupSyncAuth(pk, routes.primary, routes.fallback, tok);
+    return pk;
+  }
+
   async function switchServer(serverId) {
     try {
+      androidState.backupConfig = null;
+      androidState.backupStatus = null;
+      window.MyServerAndroidBridge.backupClearSession();
       if (androidState.activeServerId) {
         const remEl = document.getElementById('loginRememberServer');
         window.MyServerAndroidBridge.stashSessionForServer(
@@ -824,6 +850,7 @@
   }
 
   async function loadBackupAll(refreshLocal) {
+    _syncActiveBackupProfileSession();
     const permBanner = document.getElementById('backupPermBanner');
     if (permBanner) {
       const hasPerm = window.MyServerAndroidBridge.backupHasPermission();
@@ -1051,11 +1078,18 @@
   }
 
   async function toggleLocalBackupFolder(folderPath, checked) {
+    const pk = _syncActiveBackupProfileSession();
+    const routes = _resolveBackupRouteUrls();
+    const tok = (typeof authToken !== 'undefined' && authToken) || localStorage.getItem('myserver_auth_token') || '';
     const cfg = androidState.backupConfig || await window.MyServerAndroidBridge.backupGetConfig();
     const list = new Set(Array.isArray(cfg.sourceFolders) ? cfg.sourceFolders : []);
     if (checked) list.add(folderPath);
     else list.delete(folderPath);
     const updated = await window.MyServerAndroidBridge.backupSaveConfig({
+      profileKey: pk,
+      serverUrl: routes.primary,
+      fallbackServerUrl: routes.fallback,
+      authToken: tok,
       sourceFolders: Array.from(list),
     });
     androidState.backupConfig = updated;
@@ -1106,9 +1140,11 @@
 
     const routes = _resolveBackupRouteUrls();
     const tok = (typeof authToken !== 'undefined' && authToken) || localStorage.getItem('myserver_auth_token') || '';
+    const pk = getBackupProfileKey();
 
     try {
       const updated = await window.MyServerAndroidBridge.backupSaveConfig({
+        profileKey: pk,
         enabled,
         intervalMinutes,
         wifiOnly,
@@ -1141,11 +1177,12 @@
     }
     const routes = _resolveBackupRouteUrls();
     const tok = (typeof authToken !== 'undefined' && authToken) || localStorage.getItem('myserver_auth_token') || '';
+    const pk = getBackupProfileKey();
     if (!routes.primary || !tok) {
       notify('Sign in to a MyServer backend first.', 'warn');
       return;
     }
-    const st = await window.MyServerAndroidBridge.backupStartNow(routes.primary, routes.fallback, tok);
+    const st = await window.MyServerAndroidBridge.backupStartNow(routes.primary, routes.fallback, tok, pk);
     androidState.backupStatus = st;
     renderBackupStatus(st);
   }
@@ -1176,11 +1213,12 @@
     }
     const routes = _resolveBackupRouteUrls();
     const tok = (typeof authToken !== 'undefined' && authToken) || localStorage.getItem('myserver_auth_token') || '';
+    const pk = getBackupProfileKey();
     if (!routes.primary || !tok) {
       notify('Sign in to a MyServer backend first.', 'warn');
       return;
     }
-    const st = await window.MyServerAndroidBridge.backupRetryFailed(routes.primary, routes.fallback, tok);
+    const st = await window.MyServerAndroidBridge.backupRetryFailed(routes.primary, routes.fallback, tok, pk);
     androidState.backupStatus = st;
     renderBackupStatus(st);
   }
@@ -1278,7 +1316,16 @@
       notify('Enter a valid destination folder path.', 'warn');
       return;
     }
-    const updated = await window.MyServerAndroidBridge.backupSaveConfig({ targetFolder: clean });
+    const pk = _syncActiveBackupProfileSession();
+    const routes = _resolveBackupRouteUrls();
+    const tok = (typeof authToken !== 'undefined' && authToken) || localStorage.getItem('myserver_auth_token') || '';
+    const updated = await window.MyServerAndroidBridge.backupSaveConfig({
+      profileKey: pk,
+      serverUrl: routes.primary,
+      fallbackServerUrl: routes.fallback,
+      authToken: tok,
+      targetFolder: clean,
+    });
     androidState.backupConfig = updated;
     renderBackupConfig(updated);
     closeBackupDestModal();

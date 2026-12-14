@@ -205,12 +205,40 @@
       return false;
     },
 
-    async backupStartNow(serverUrl, fallbackUrl, authToken) {
-      if (window.MyServerNativeAndroid && typeof window.MyServerNativeAndroid.startNativeBackupNow === 'function') {
-        window.MyServerNativeAndroid.startNativeBackupNow(serverUrl || '', fallbackUrl || '', authToken || '');
-        return this.backupGetStatus();
+    async backupStartNow(serverUrl, fallbackUrl, authToken, profileKey) {
+      if (window.MyServerNativeAndroid) {
+        if (typeof window.MyServerNativeAndroid.startNativeBackupNowV2 === 'function') {
+          window.MyServerNativeAndroid.startNativeBackupNowV2(profileKey || '', serverUrl || '', fallbackUrl || '', authToken || '');
+          return this.backupGetStatus();
+        }
+        if (typeof window.MyServerNativeAndroid.startNativeBackupNow === 'function') {
+          window.MyServerNativeAndroid.startNativeBackupNow(serverUrl || '', fallbackUrl || '', authToken || '');
+          return this.backupGetStatus();
+        }
       }
       return invokeOrFetch('_preview_backup_start', {}, 'POST', '/_android/backup/start', {});
+    },
+
+    backupSyncAuth(profileKey, serverUrl, fallbackUrl, authToken) {
+      if (window.MyServerNativeAndroid) {
+        if (typeof window.MyServerNativeAndroid.syncNativeBackupAuthV2 === 'function') {
+          window.MyServerNativeAndroid.syncNativeBackupAuthV2(profileKey || '', serverUrl || '', fallbackUrl || '', authToken || '');
+          return true;
+        }
+        if (typeof window.MyServerNativeAndroid.syncNativeBackupAuth === 'function') {
+          window.MyServerNativeAndroid.syncNativeBackupAuth(serverUrl || '', fallbackUrl || '', authToken || '');
+          return true;
+        }
+      }
+      return false;
+    },
+
+    backupClearSession() {
+      if (window.MyServerNativeAndroid && typeof window.MyServerNativeAndroid.clearNativeBackupSession === 'function') {
+        window.MyServerNativeAndroid.clearNativeBackupSession();
+        return true;
+      }
+      return false;
     },
 
     async backupPause() {
@@ -237,10 +265,16 @@
       return invokeOrFetch('_preview_backup_stop', {}, 'POST', '/_android/backup/stop', {});
     },
 
-    async backupRetryFailed(serverUrl, fallbackUrl, authToken) {
-      if (window.MyServerNativeAndroid && typeof window.MyServerNativeAndroid.retryFailedNativeBackup === 'function') {
-        window.MyServerNativeAndroid.retryFailedNativeBackup(serverUrl || '', fallbackUrl || '', authToken || '');
-        return this.backupGetStatus();
+    async backupRetryFailed(serverUrl, fallbackUrl, authToken, profileKey) {
+      if (window.MyServerNativeAndroid) {
+        if (typeof window.MyServerNativeAndroid.retryFailedNativeBackupV2 === 'function') {
+          window.MyServerNativeAndroid.retryFailedNativeBackupV2(profileKey || '', serverUrl || '', fallbackUrl || '', authToken || '');
+          return this.backupGetStatus();
+        }
+        if (typeof window.MyServerNativeAndroid.retryFailedNativeBackup === 'function') {
+          window.MyServerNativeAndroid.retryFailedNativeBackup(serverUrl || '', fallbackUrl || '', authToken || '');
+          return this.backupGetStatus();
+        }
       }
       return invokeOrFetch('_preview_backup_retry_failed', {}, 'POST', '/_android/backup/retry-failed', {});
     },

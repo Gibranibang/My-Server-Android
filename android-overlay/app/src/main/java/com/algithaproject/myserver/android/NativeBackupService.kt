@@ -83,6 +83,9 @@ class NativeBackupService : Service() {
         private const val CHANNEL_ID = "myserver_native_backup"
         private const val NOTIF_ID = 4902
         private const val PREFS_NAME = "myserver_native_backup_prefs"
+        private const val PREF_ACTIVE_PROFILE = "activeProfileKey"
+        private const val PREF_LEGACY_MIGRATED = "legacyMigrated"
+        private const val PREFS_UNSCOPED_EMPTY = "myserver_native_backup_unscoped"
         private const val HASH_CACHE_FILE = "backup_hash_cache.tsv"
         private const val JOB_ID_PERIODIC = 4903
         private const val KEYSTORE_PROVIDER = "AndroidKeyStore"
@@ -122,7 +125,13 @@ class NativeBackupService : Service() {
         private val stopRequested = AtomicBoolean(false)
         private val runActive = AtomicBoolean(false)
         private val activeWorkerFiles = ConcurrentHashMap<Int, JSONObject>()
+        private val activeProfileRef = AtomicReference<String>("")
         private val cachedLocalFoldersJson = AtomicReference<String>("[]")
+        @Volatile private var livePrimaryUrl: String = ""
+        @Volatile private var liveFallbackUrl: String = ""
+        @Volatile private var liveToken: String = ""
+        @Volatile private var liveDeviceId: String = ""
+        @Volatile private var liveTaskId: String = ""
         private val localScanExecutor = Executors.newSingleThreadExecutor()
 
         private data class CachedHash(
@@ -143,6 +152,94 @@ class NativeBackupService : Service() {
         private var hashCacheLoaded = false
         private val failedItemsLock = Any()
         private val tokenCryptoLock = Any()
+        private val profileLock = Any()
+
+        private fun normalizeOriginHostPort(rawUrl: String): String {
+            return try {
+                val u = URL(rawUrl.trim())
+                val host = (u.host ?: "").trim().lowercase(Locale.ROOT)
+                val port = if (u.port > 0) u.port else u.defaultPort
+                if (host.isEmpty()) "" else "$host:$port"
+            } catch (_: Exception) {
+                ""
+            }
+        }
+
+        private fun sanitizeProfileHash(rawKey: String): String {
+            val md = MessageDigest.getInstance("SHA-256")
+            val digest = md.digest(rawKey.trim().lowercase(Locale.ROOT).toByteArray(Charsets.UTF_8))
+            val sb = StringBuilder(24)
+            for (i in 0 until minOf(12, digest.size)) {
+                sb.append(String.format(Locale.US, "%02x", digest[i].toInt() and 0xff))
+            }
+            return sb.toString()
+        }
+
+        private fun getActiveProfileKey(ctx: Context): String {
+            val cached = activeProfileRef.get()
+            if (cached.isNotBlank()) return cached
+            val root = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            val saved = root.getString(PREF_ACTIVE_PROFILE, "")?.trim().orEmpty()
+            if (saved.isNotEmpty()) activeProfileRef.set(saved)
+            return saved
+        }
+
+        private fun getProfilePrefs(
+            ctx: Context,
+            profileKey: String = getActiveProfileKey(ctx)
+        ): android.content.SharedPreferences {
+            val clean = profileKey.trim()
+            if (clean.isEmpty()) {
+                return ctx.getSharedPreferences(PREFS_UNSCOPED_EMPTY, Context.MODE_PRIVATE)
+            }
+            return ctx.getSharedPreferences(
+                "myserver_native_backup_p_${sanitizeProfileHash(clean)}",
+                Context.MODE_PRIVATE
+            )
+        }
+
+        private fun resetInMemoryProgressState() {
+            stopRequested.set(true)
+            pauseRequested.set(false)
+            activeWorkerFiles.clear()
+            livePrimaryUrl = ""
+            liveFallbackUrl = ""
+            liveToken = ""
+            liveDeviceId = ""
+            liveTaskId = ""
+            synchronized(statusLock) {
+                if (!runActive.get()) {
+                    currentState = "idle"
+                } else {
+                    currentState = "idle"
+                }
+                currentFile = ""
+                filesScanned = 0
+                filesTotal = 0
+                filesUploaded = 0
+                filesSkipped = 0
+                filesFailed = 0
+                bytesUploaded.set(0L)
+                bytesTotal.set(0L)
+                speedBps.set(0L)
+                lastError = ""
+                lastRunAt = 0L
+                lastSuccessAt = 0L
+                logsQueue.clear()
+            }
+        }
+
+        private fun cancelGlobalBackupNotification(ctx: Context) {
+            try {
+                val mgr = ctx.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+                mgr?.cancel(NOTIF_ID)
+            } catch (_: Exception) {
+            }
+        }
+
+        fun clearActiveSession(ctx: Context) {
+            syncAuthContext(ctx, "", "", "", "")
+        }
 
         private fun getOrCreateTokenKey(): SecretKey? {
             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return null
@@ -167,10 +264,14 @@ class NativeBackupService : Service() {
             }
         }
 
-        private fun storeEncryptedToken(ctx: Context, plainToken: String) {
+        private fun storeEncryptedToken(
+            ctx: Context,
+            plainToken: String,
+            profileKey: String = getActiveProfileKey(ctx)
+        ) {
             val clean = plainToken.trim()
-            if (clean.isEmpty()) return
-            val prefs = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            if (clean.isEmpty() || profileKey.isBlank()) return
+            val prefs = getProfilePrefs(ctx, profileKey)
             synchronized(tokenCryptoLock) {
                 val key = getOrCreateTokenKey()
                 if (key != null) {
@@ -195,8 +296,12 @@ class NativeBackupService : Service() {
             }
         }
 
-        private fun loadDecryptedToken(ctx: Context): String {
-            val prefs = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        private fun loadDecryptedToken(
+            ctx: Context,
+            profileKey: String = getActiveProfileKey(ctx)
+        ): String {
+            if (profileKey.isBlank()) return ""
+            val prefs = getProfilePrefs(ctx, profileKey)
             synchronized(tokenCryptoLock) {
                 val enc = prefs.getString(PREF_AUTH_TOKEN_ENC, "")?.trim().orEmpty()
                 if (enc.isNotEmpty()) {
@@ -218,7 +323,7 @@ class NativeBackupService : Service() {
                 }
                 val legacyPlain = prefs.getString(PREF_AUTH_TOKEN_PLAIN, "")?.trim().orEmpty()
                 if (legacyPlain.isNotEmpty()) {
-                    storeEncryptedToken(ctx, legacyPlain)
+                    storeEncryptedToken(ctx, legacyPlain, profileKey)
                     return legacyPlain
                 }
                 return ""
@@ -229,8 +334,13 @@ class NativeBackupService : Service() {
             try {
                 val appCtx = ctx.applicationContext
                 val js = appCtx.getSystemService(Context.JOB_SCHEDULER_SERVICE) as? JobScheduler ?: return
+                val activeKey = getActiveProfileKey(appCtx)
+                if (activeKey.isBlank()) {
+                    js.cancel(JOB_ID_PERIODIC)
+                    return
+                }
                 val cfg = getConfigJson(appCtx)
-                if (!cfg.optBoolean("enabled", false)) {
+                if (!cfg.optBoolean("enabled", false) || !cfg.optBoolean("hasAuthToken", false)) {
                     js.cancel(JOB_ID_PERIODIC)
                     return
                 }
@@ -378,8 +488,12 @@ class NativeBackupService : Service() {
             }
         }
 
-        private fun loadFailedItemsArray(ctx: Context): JSONArray {
-            val prefs = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        private fun loadFailedItemsArray(
+            ctx: Context,
+            profileKey: String = getActiveProfileKey(ctx)
+        ): JSONArray {
+            if (profileKey.isBlank()) return JSONArray()
+            val prefs = getProfilePrefs(ctx, profileKey)
             synchronized(failedItemsLock) {
                 val raw = prefs.getString("failedItemsJson", "[]").orEmpty()
                 return try {
@@ -390,8 +504,13 @@ class NativeBackupService : Service() {
             }
         }
 
-        private fun saveFailedItemsArrayLocked(ctx: Context, arr: JSONArray) {
-            val prefs = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        private fun saveFailedItemsArrayLocked(
+            ctx: Context,
+            arr: JSONArray,
+            profileKey: String = getActiveProfileKey(ctx)
+        ) {
+            if (profileKey.isBlank()) return
+            val prefs = getProfilePrefs(ctx, profileKey)
             val out = JSONArray()
             val start = maxOf(0, arr.length() - MAX_FAILED_ITEMS)
             for (i in start until arr.length()) {
@@ -401,10 +520,16 @@ class NativeBackupService : Service() {
             prefs.edit().putString("failedItemsJson", out.toString()).apply()
         }
 
-        private fun recordFailedItem(ctx: Context, file: File, relPath: String, reason: String) {
+        private fun recordFailedItem(
+            ctx: Context,
+            file: File,
+            relPath: String,
+            reason: String,
+            profileKey: String = getActiveProfileKey(ctx)
+        ) {
             val abs = file.absolutePath
             synchronized(failedItemsLock) {
-                val arr = loadFailedItemsArray(ctx)
+                val arr = loadFailedItemsArray(ctx, profileKey)
                 val out = JSONArray()
                 for (i in 0 until arr.length()) {
                     val obj = arr.optJSONObject(i) ?: continue
@@ -420,13 +545,17 @@ class NativeBackupService : Service() {
                     put("sizeBytes", file.length())
                     put("atMs", System.currentTimeMillis())
                 })
-                saveFailedItemsArrayLocked(ctx, out)
+                saveFailedItemsArrayLocked(ctx, out, profileKey)
             }
         }
 
-        private fun removeFailedItem(ctx: Context, absPath: String) {
+        private fun removeFailedItem(
+            ctx: Context,
+            absPath: String,
+            profileKey: String = getActiveProfileKey(ctx)
+        ) {
             synchronized(failedItemsLock) {
-                val arr = loadFailedItemsArray(ctx)
+                val arr = loadFailedItemsArray(ctx, profileKey)
                 if (arr.length() == 0) return
                 val out = JSONArray()
                 var changed = false
@@ -439,15 +568,20 @@ class NativeBackupService : Service() {
                     }
                 }
                 if (changed) {
-                    saveFailedItemsArrayLocked(ctx, out)
+                    saveFailedItemsArrayLocked(ctx, out, profileKey)
                 }
             }
         }
 
-        fun clearFailedItems(ctx: Context) {
-            val prefs = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            synchronized(failedItemsLock) {
-                prefs.edit().putString("failedItemsJson", "[]").apply()
+        fun clearFailedItems(
+            ctx: Context,
+            profileKey: String = getActiveProfileKey(ctx)
+        ) {
+            if (profileKey.isNotBlank()) {
+                val prefs = getProfilePrefs(ctx, profileKey)
+                synchronized(failedItemsLock) {
+                    prefs.edit().putString("failedItemsJson", "[]").apply()
+                }
             }
             synchronized(statusLock) {
                 if (!runActive.get() && currentState in listOf("partial", "error", "auth_required")) {
@@ -490,7 +624,8 @@ class NativeBackupService : Service() {
         }
 
         fun getConfigJson(ctx: Context): JSONObject {
-            val prefs = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            val activeKey = getActiveProfileKey(ctx)
+            val prefs = getProfilePrefs(ctx, activeKey)
             val deviceId = getOrCreateDeviceId(ctx)
             val rawSources = prefs.getString("sourceFolders", "")?.trim().orEmpty()
             val sourcesArr = try {
@@ -499,7 +634,8 @@ class NativeBackupService : Service() {
                 JSONArray(defaultSourceFoldersJson())
             }
             val obj = JSONObject()
-            obj.put("enabled", prefs.getBoolean("enabled", false))
+            obj.put("profileKey", activeKey)
+            obj.put("enabled", if (activeKey.isBlank()) false else prefs.getBoolean("enabled", false))
             obj.put("intervalMinutes", prefs.getInt("intervalMinutes", 60))
             obj.put("wifiOnly", prefs.getBoolean("wifiOnly", true))
             obj.put("chargingOnly", prefs.getBoolean("chargingOnly", false))
@@ -508,18 +644,36 @@ class NativeBackupService : Service() {
             obj.put("targetFolder", prefs.getString("targetFolder", defaultTargetFolder()) ?: defaultTargetFolder())
             obj.put("sourceFolders", sourcesArr)
             obj.put("deviceId", deviceId)
-            obj.put("serverUrl", prefs.getString("serverUrl", "") ?: "")
-            obj.put("fallbackServerUrl", prefs.getString("fallbackServerUrl", "") ?: "")
-            obj.put("hasAuthToken", !prefs.getString(PREF_AUTH_TOKEN_ENC, "").isNullOrBlank() || !prefs.getString(PREF_AUTH_TOKEN_PLAIN, "").isNullOrBlank())
-            obj.put("lastRunAt", prefs.getLong("lastRunAt", 0L))
-            obj.put("lastSuccessAt", prefs.getLong("lastSuccessAt", 0L))
+            obj.put("serverUrl", if (activeKey.isBlank()) "" else (prefs.getString("serverUrl", "") ?: ""))
+            obj.put("fallbackServerUrl", if (activeKey.isBlank()) "" else (prefs.getString("fallbackServerUrl", "") ?: ""))
+            obj.put(
+                "hasAuthToken",
+                activeKey.isNotBlank() && (!prefs.getString(PREF_AUTH_TOKEN_ENC, "").isNullOrBlank() || !prefs.getString(PREF_AUTH_TOKEN_PLAIN, "").isNullOrBlank())
+            )
+            obj.put("lastRunAt", if (activeKey.isBlank()) 0L else prefs.getLong("lastRunAt", 0L))
+            obj.put("lastSuccessAt", if (activeKey.isBlank()) 0L else prefs.getLong("lastSuccessAt", 0L))
             return obj
         }
 
         fun saveConfigJson(ctx: Context, jsonStr: String): JSONObject {
-            val prefs = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             val incoming = JSONObject(jsonStr)
+            val incomingPk = incoming.optString("profileKey", "").trim()
+            val incomingSrv = incoming.optString("serverUrl", "").trim().trimEnd('/')
+            val incomingFb = incoming.optString("fallbackServerUrl", "").trim().trimEnd('/')
+            val incomingTok = incoming.optString("authToken", "").trim()
+            if (incomingPk.isNotEmpty()) {
+                syncAuthContext(ctx, incomingSrv, incomingFb, incomingTok, incomingPk)
+            } else if (getActiveProfileKey(ctx).isBlank() && (incomingSrv.startsWith("http://") || incomingSrv.startsWith("https://"))) {
+                syncAuthContext(ctx, incomingSrv, incomingFb, incomingTok, "")
+            }
+
+            val activeKey = getActiveProfileKey(ctx)
+            if (activeKey.isBlank()) {
+                return getConfigJson(ctx)
+            }
+            val prefs = getProfilePrefs(ctx, activeKey)
             val ed = prefs.edit()
+            ed.putBoolean("initialized", true)
             if (incoming.has("enabled")) ed.putBoolean("enabled", incoming.optBoolean("enabled", false))
             if (incoming.has("intervalMinutes")) {
                 val iv = incoming.optInt("intervalMinutes", 60).coerceIn(15, 1440)
@@ -546,21 +700,16 @@ class NativeBackupService : Service() {
                 }
                 ed.putString("sourceFolders", clean.toString())
             }
-            if (incoming.has("serverUrl")) {
-                val su = incoming.optString("serverUrl", "").trim().trimEnd('/')
-                if (su.startsWith("http://") || su.startsWith("https://")) {
-                    ed.putString("serverUrl", su)
-                }
+            if (incoming.has("serverUrl") && (incomingSrv.startsWith("http://") || incomingSrv.startsWith("https://"))) {
+                ed.putString("serverUrl", incomingSrv)
             }
             if (incoming.has("fallbackServerUrl")) {
-                val fu = incoming.optString("fallbackServerUrl", "").trim().trimEnd('/')
-                ed.putString("fallbackServerUrl", if (fu.startsWith("http://") || fu.startsWith("https://")) fu else "")
-            }
-            if (incoming.has("authToken")) {
-                val tok = incoming.optString("authToken", "").trim()
-                if (tok.isNotEmpty()) storeEncryptedToken(ctx, tok)
+                ed.putString("fallbackServerUrl", if (incomingFb.startsWith("http://") || incomingFb.startsWith("https://")) incomingFb else "")
             }
             ed.apply()
+            if (incomingTok.isNotEmpty()) {
+                storeEncryptedToken(ctx, incomingTok, activeKey)
+            }
             val scheduleChanged = incoming.has("enabled") ||
                 incoming.has("intervalMinutes") ||
                 incoming.has("wifiOnly") ||
@@ -569,23 +718,84 @@ class NativeBackupService : Service() {
             return getConfigJson(ctx)
         }
 
-        fun syncAuthContext(ctx: Context, serverUrl: String, fallbackUrl: String, authToken: String) {
-            val prefs = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            val ed = prefs.edit()
+        fun syncAuthContext(
+            ctx: Context,
+            serverUrl: String,
+            fallbackUrl: String,
+            authToken: String,
+            profileKey: String = ""
+        ) {
             val cleanPrimary = serverUrl.trim().trimEnd('/')
             val cleanFallback = fallbackUrl.trim().trimEnd('/')
             val cleanTok = authToken.trim()
-            if (cleanPrimary.startsWith("http://") || cleanPrimary.startsWith("https://")) {
-                ed.putString("serverUrl", cleanPrimary)
-            }
-            if (cleanFallback.startsWith("http://") || cleanFallback.startsWith("https://")) {
-                ed.putString("fallbackServerUrl", cleanFallback)
+            val explicitKey = profileKey.trim()
+            val derivedKey = if (explicitKey.isNotEmpty()) {
+                explicitKey
+            } else if (cleanPrimary.startsWith("http://") || cleanPrimary.startsWith("https://")) {
+                val origin = normalizeOriginHostPort(cleanPrimary)
+                if (origin.isNotEmpty()) "origin_$origin" else ""
             } else {
-                ed.putString("fallbackServerUrl", "")
+                ""
             }
-            ed.apply()
-            if (cleanTok.isNotEmpty()) {
-                storeEncryptedToken(ctx, cleanTok)
+
+            synchronized(profileLock) {
+                val root = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                val prevKey = getActiveProfileKey(ctx)
+                val switched = prevKey != derivedKey
+
+                if (switched) {
+                    resetInMemoryProgressState()
+                    cancelGlobalBackupNotification(ctx)
+                    root.edit().putString(PREF_ACTIVE_PROFILE, derivedKey).apply()
+                    activeProfileRef.set(derivedKey)
+                }
+
+                if (derivedKey.isBlank() || cleanTok.isBlank()) {
+                    syncPeriodicJobScheduler(ctx, forceReschedule = true)
+                    return
+                }
+
+                val profilePrefs = getProfilePrefs(ctx, derivedKey)
+                val alreadyInit = profilePrefs.getBoolean("initialized", false)
+                val pEd = profilePrefs.edit()
+                pEd.putBoolean("initialized", true)
+
+                if (!alreadyInit && !root.getBoolean(PREF_LEGACY_MIGRATED, false)) {
+                    val legacySrv = root.getString("serverUrl", "")?.trim().orEmpty()
+                    val legacyOrigin = normalizeOriginHostPort(legacySrv)
+                    val curOrigin = normalizeOriginHostPort(cleanPrimary)
+                    val fbOrigin = normalizeOriginHostPort(cleanFallback)
+                    if (legacyOrigin.isNotEmpty() && (legacyOrigin == curOrigin || (fbOrigin.isNotEmpty() && legacyOrigin == fbOrigin))) {
+                        pEd.putBoolean("enabled", root.getBoolean("enabled", false))
+                        pEd.putInt("intervalMinutes", root.getInt("intervalMinutes", 60))
+                        pEd.putBoolean("wifiOnly", root.getBoolean("wifiOnly", true))
+                        pEd.putBoolean("chargingOnly", root.getBoolean("chargingOnly", false))
+                        pEd.putBoolean("preserveStructure", root.getBoolean("preserveStructure", true))
+                        pEd.putBoolean("includeVideos", root.getBoolean("includeVideos", true))
+                        val legacyTarget = root.getString("targetFolder", "")?.trim().orEmpty()
+                        if (legacyTarget.isNotEmpty()) pEd.putString("targetFolder", legacyTarget)
+                        val legacySources = root.getString("sourceFolders", "")?.trim().orEmpty()
+                        if (legacySources.isNotEmpty()) pEd.putString("sourceFolders", legacySources)
+                        pEd.putLong("lastRunAt", root.getLong("lastRunAt", 0L))
+                        pEd.putLong("lastSuccessAt", root.getLong("lastSuccessAt", 0L))
+                        val legacyFailed = root.getString("failedItemsJson", "")?.trim().orEmpty()
+                        if (legacyFailed.isNotEmpty()) pEd.putString("failedItemsJson", legacyFailed)
+                        root.edit().putBoolean(PREF_LEGACY_MIGRATED, true).apply()
+                    }
+                }
+
+                if (cleanPrimary.startsWith("http://") || cleanPrimary.startsWith("https://")) {
+                    pEd.putString("serverUrl", cleanPrimary)
+                }
+                if (cleanFallback.startsWith("http://") || cleanFallback.startsWith("https://")) {
+                    pEd.putString("fallbackServerUrl", cleanFallback)
+                } else {
+                    pEd.putString("fallbackServerUrl", "")
+                }
+                pEd.apply()
+
+                storeEncryptedToken(ctx, cleanTok, derivedKey)
+                syncPeriodicJobScheduler(ctx, forceReschedule = switched)
             }
         }
 
@@ -598,7 +808,8 @@ class NativeBackupService : Service() {
         }
 
         fun getStatusJson(ctx: Context): JSONObject {
-            val prefs = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            val activeKey = getActiveProfileKey(ctx)
+            val prefs = getProfilePrefs(ctx, activeKey)
             synchronized(statusLock) {
                 val totalB = bytesTotal.get()
                 val upB = bytesUploaded.get()
@@ -615,6 +826,7 @@ class NativeBackupService : Service() {
                 }
 
                 return JSONObject().apply {
+                    put("profileKey", activeKey)
                     put("state", currentState)
                     put("running", runActive.get())
                     put("paused", pauseRequested.get())
@@ -630,9 +842,9 @@ class NativeBackupService : Service() {
                     put("bytesTotal", totalB)
                     put("speedBps", speedBps.get())
                     put("lastError", lastError)
-                    put("lastRunAt", if (lastRunAt > 0L) lastRunAt else prefs.getLong("lastRunAt", 0L))
-                    put("lastSuccessAt", if (lastSuccessAt > 0L) lastSuccessAt else prefs.getLong("lastSuccessAt", 0L))
-                    put("failedItems", loadFailedItemsArray(ctx))
+                    put("lastRunAt", if (activeKey.isBlank()) 0L else if (lastRunAt > 0L) lastRunAt else prefs.getLong("lastRunAt", 0L))
+                    put("lastSuccessAt", if (activeKey.isBlank()) 0L else if (lastSuccessAt > 0L) lastSuccessAt else prefs.getLong("lastSuccessAt", 0L))
+                    put("failedItems", loadFailedItemsArray(ctx, activeKey))
                     put("logs", arr)
                 }
             }
@@ -714,11 +926,6 @@ class NativeBackupService : Service() {
     private val notifMgr by lazy { getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager }
     private val activeRouteRef = AtomicReference<String>("")
     @Volatile private var lastProgressSentAt: Long = 0L
-    @Volatile private var livePrimaryUrl: String = ""
-    @Volatile private var liveFallbackUrl: String = ""
-    @Volatile private var liveToken: String = ""
-    @Volatile private var liveDeviceId: String = ""
-    @Volatile private var liveTaskId: String = ""
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -776,7 +983,7 @@ class NativeBackupService : Service() {
                     if (!runActive.get()) currentState = "idle"
                 }
                 reportLiveProgressAsync(force = true, overrideState = "idle")
-                stopForegroundSafe()
+                cancelBackupNotification()
                 return START_NOT_STICKY
             }
             ACTION_START_NOW -> {
@@ -787,16 +994,28 @@ class NativeBackupService : Service() {
                 return START_STICKY
             }
             ACTION_SCHEDULED_RUN -> {
+                val activeKey = getActiveProfileKey(this)
+                if (activeKey.isBlank()) {
+                    syncPeriodicJobScheduler(this, forceReschedule = true)
+                    if (!runActive.get()) {
+                        cancelBackupNotification()
+                        stopSelf()
+                    }
+                    return START_NOT_STICKY
+                }
                 val cfg = getConfigJson(this)
-                if (!cfg.optBoolean("enabled", false)) {
+                if (!cfg.optBoolean("enabled", false) || !cfg.optBoolean("hasAuthToken", false)) {
                     syncPeriodicJobScheduler(this)
-                    if (!runActive.get()) stopSelf()
+                    if (!runActive.get()) {
+                        cancelBackupNotification()
+                        stopSelf()
+                    }
                     return START_NOT_STICKY
                 }
                 if (runActive.get()) {
                     return START_STICKY
                 }
-                val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                val prefs = getProfilePrefs(this, activeKey)
                 val intervalMin = cfg.optInt("intervalMinutes", 60).coerceIn(15, 1440).toLong()
                 val cooldownMs = (intervalMin * 60_000L * 8L) / 10L
                 val lastRun = maxOf(lastRunAt, prefs.getLong("lastRunAt", 0L))
@@ -860,56 +1079,85 @@ class NativeBackupService : Service() {
         }
     }
 
-    private fun stopForegroundSafe() {
+    private fun stopForegroundSafe(detachOnly: Boolean = false) {
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-                stopForeground(STOP_FOREGROUND_REMOVE)
+                stopForeground(if (detachOnly) STOP_FOREGROUND_DETACH else STOP_FOREGROUND_REMOVE)
             } else {
                 @Suppress("DEPRECATION")
-                stopForeground(true)
+                stopForeground(!detachOnly)
             }
         } catch (_: Exception) {
         }
     }
 
-    private fun buildNotification(title: String, text: String, progress: Int, max: Int, isPaused: Boolean): Notification {
+    private fun cancelBackupNotification() {
+        stopForegroundSafe(detachOnly = false)
+        try {
+            notifMgr.cancel(NOTIF_ID)
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun buildNotification(
+        title: String,
+        text: String,
+        progress: Int,
+        max: Int,
+        isPaused: Boolean,
+        showControls: Boolean = true,
+        ongoing: Boolean = runActive.get()
+    ): Notification {
         val openIntent = Intent(this, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
         }
         val piFlags = PendingIntent.FLAG_UPDATE_CURRENT or if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) PendingIntent.FLAG_IMMUTABLE else 0
         val openPi = PendingIntent.getActivity(this, 10, openIntent, piFlags)
 
-        val toggleIntent = Intent(this, NativeBackupService::class.java).apply {
-            action = if (isPaused) ACTION_RESUME else ACTION_PAUSE
-        }
-        val togglePi = PendingIntent.getService(this, 11, toggleIntent, piFlags)
-
-        val stopIntent = Intent(this, NativeBackupService::class.java).apply {
-            action = ACTION_STOP
-        }
-        val stopPi = PendingIntent.getService(this, 12, stopIntent, piFlags)
-
         val builder = NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.stat_sys_upload)
             .setContentTitle(title)
             .setContentText(text)
             .setContentIntent(openPi)
-            .setOngoing(runActive.get())
+            .setOngoing(ongoing)
+            .setAutoCancel(!ongoing)
             .setOnlyAlertOnce(true)
-            .addAction(0, if (isPaused) "Resume" else "Pause", togglePi)
-            .addAction(0, "Stop", stopPi)
 
-        if (max > 0) {
-            builder.setProgress(max, progress.coerceIn(0, max), false)
-        } else if (runActive.get() && !isPaused) {
-            builder.setProgress(0, 0, true)
+        if (showControls) {
+            val toggleIntent = Intent(this, NativeBackupService::class.java).apply {
+                action = if (isPaused) ACTION_RESUME else ACTION_PAUSE
+            }
+            val togglePi = PendingIntent.getService(this, 11, toggleIntent, piFlags)
+
+            val stopIntent = Intent(this, NativeBackupService::class.java).apply {
+                action = ACTION_STOP
+            }
+            val stopPi = PendingIntent.getService(this, 12, stopIntent, piFlags)
+
+            builder
+                .addAction(0, if (isPaused) "Resume" else "Pause", togglePi)
+                .addAction(0, "Stop", stopPi)
+
+            if (max > 0) {
+                builder.setProgress(max, progress.coerceIn(0, max), false)
+            } else if (runActive.get() && !isPaused) {
+                builder.setProgress(0, 0, true)
+            }
         }
         return builder.build()
     }
 
-    private fun updateNotification(title: String, text: String, isPaused: Boolean, progress: Int = 0, max: Int = 0) {
+    private fun updateNotification(
+        title: String,
+        text: String,
+        isPaused: Boolean,
+        progress: Int = 0,
+        max: Int = 0,
+        showControls: Boolean = true,
+        ongoing: Boolean = runActive.get()
+    ) {
         try {
-            notifMgr.notify(NOTIF_ID, buildNotification(title, text, progress, max, isPaused))
+            notifMgr.notify(NOTIF_ID, buildNotification(title, text, progress, max, isPaused, showControls, ongoing))
         } catch (_: Exception) {
         }
     }
@@ -981,8 +1229,14 @@ class NativeBackupService : Service() {
                 } catch (_: Exception) {
                 }
                 runActive.set(false)
-                if (!getConfigJson(this).optBoolean("enabled", false)) {
-                    stopForegroundSafe()
+                val keepNotice = synchronized(statusLock) {
+                    currentState in setOf("partial", "error", "auth_required") ||
+                        (manual && currentState in setOf("waiting_wifi", "waiting_charging"))
+                }
+                if (keepNotice) {
+                    stopForegroundSafe(detachOnly = true)
+                } else {
+                    cancelBackupNotification()
                 }
             }
         }
@@ -1027,12 +1281,21 @@ class NativeBackupService : Service() {
         var sha256: String = ""
     )
 
+    private fun isProfileMismatch(runProfileKey: String): Boolean {
+        return runProfileKey.isBlank() || getActiveProfileKey(this) != runProfileKey
+    }
+
     private fun executeBackupCycle(manual: Boolean, retryOnlyFailed: Boolean = false) {
-        val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val runProfileKey = getActiveProfileKey(this)
+        if (runProfileKey.isBlank()) {
+            cancelBackupNotification()
+            return
+        }
+        val prefs = getProfilePrefs(this, runProfileKey)
         val cfg = getConfigJson(this)
         val serverUrl = cfg.optString("serverUrl", "").trim().trimEnd('/')
         val fallbackUrl = cfg.optString("fallbackServerUrl", "").trim().trimEnd('/')
-        val token = loadDecryptedToken(this)
+        val token = loadDecryptedToken(this, runProfileKey)
 
         if (serverUrl.isEmpty() || token.isEmpty()) {
             synchronized(statusLock) {
@@ -1040,6 +1303,7 @@ class NativeBackupService : Service() {
                 lastError = "Sign in to a MyServer backend first."
             }
             appendLog("Skipped: missing server URL or session token")
+            cancelBackupNotification()
             return
         }
 
@@ -1049,7 +1313,12 @@ class NativeBackupService : Service() {
                 lastError = "Waiting for Wi-Fi connection (Wi-Fi only enabled)."
             }
             appendLog("Waiting for Wi-Fi network...")
-            if (manual) updateNotification("MyServer Backup", "Waiting for Wi-Fi...", false)
+            if (manual) {
+                stopForegroundSafe()
+                updateNotification("MyServer Backup", "Waiting for Wi-Fi...", false, 0, 0, showControls = false, ongoing = false)
+            } else {
+                cancelBackupNotification()
+            }
             return
         }
 
@@ -1059,7 +1328,12 @@ class NativeBackupService : Service() {
                 lastError = "Waiting for device charger (Charging only enabled)."
             }
             appendLog("Waiting for charger...")
-            if (manual) updateNotification("MyServer Backup", "Waiting for charger...", false)
+            if (manual) {
+                stopForegroundSafe()
+                updateNotification("MyServer Backup", "Waiting for charger...", false, 0, 0, showControls = false, ongoing = false)
+            } else {
+                cancelBackupNotification()
+            }
             return
         }
 
@@ -1078,6 +1352,7 @@ class NativeBackupService : Service() {
                 lastError = "Select at least one valid phone folder."
             }
             appendLog("Error: no readable source folders configured")
+            cancelBackupNotification()
             return
         }
 
@@ -1117,7 +1392,9 @@ class NativeBackupService : Service() {
         val includeVideos = cfg.optBoolean("includeVideos", true)
         val targetFolder = cfg.optString("targetFolder", defaultTargetFolder()).ifEmpty { defaultTargetFolder() }
         val deviceId = cfg.optString("deviceId", getOrCreateDeviceId(this))
-        val taskId = "android_backup_" + deviceId.replace(Regex("[^A-Za-z0-9_-]"), "").take(16)
+        val devPart = deviceId.replace(Regex("[^A-Za-z0-9_-]"), "").take(12).ifEmpty { "android" }
+        val profPart = sanitizeProfileHash(runProfileKey).take(8)
+        val taskId = "android_backup_${devPart}_${profPart}"
         livePrimaryUrl = serverUrl
         liveFallbackUrl = fallbackUrl
         liveToken = token
@@ -1126,13 +1403,16 @@ class NativeBackupService : Service() {
         reportLiveProgress(force = true)
 
         val scanned = if (retryOnlyFailed) {
-            buildRetryQueueFromFailedItems()
+            buildRetryQueueFromFailedItems(runProfileKey)
         } else {
             scanLocalFiles(sourceDirs, preserveStructure, includeVideos)
         }
-        if (stopRequested.get()) {
-            synchronized(statusLock) { currentState = "idle" }
-            reportLiveProgress(force = true, overrideState = "idle")
+        if (stopRequested.get() || isProfileMismatch(runProfileKey)) {
+            if (!isProfileMismatch(runProfileKey)) {
+                synchronized(statusLock) { currentState = "idle" }
+                reportLiveProgress(force = true, overrideState = "idle")
+            }
+            cancelBackupNotification()
             return
         }
 
@@ -1142,7 +1422,7 @@ class NativeBackupService : Service() {
         }
         appendLog("Found ${scanned.size} file(s) to verify")
         if (scanned.isEmpty()) {
-            markRunComplete(prefs)
+            markRunComplete(prefs, runProfileKey)
             return
         }
 
@@ -1169,24 +1449,31 @@ class NativeBackupService : Service() {
         var hashCacheDirty = false
         var idx = 0
         while (idx < scanned.size) {
-            if (stopRequested.get()) {
+            if (stopRequested.get() || isProfileMismatch(runProfileKey)) {
                 if (hashCacheDirty) saveHashCache(this)
-                synchronized(statusLock) { currentState = "idle" }
-                reportLiveProgress(force = true, overrideState = "idle")
+                if (!isProfileMismatch(runProfileKey)) {
+                    synchronized(statusLock) { currentState = "idle" }
+                    reportLiveProgress(force = true, overrideState = "idle")
+                }
+                cancelBackupNotification()
                 return
             }
             waitWhilePaused()
-            if (stopRequested.get()) {
+            if (stopRequested.get() || isProfileMismatch(runProfileKey)) {
                 if (hashCacheDirty) saveHashCache(this)
-                synchronized(statusLock) { currentState = "idle" }
-                reportLiveProgress(force = true, overrideState = "idle")
+                if (!isProfileMismatch(runProfileKey)) {
+                    synchronized(statusLock) { currentState = "idle" }
+                    reportLiveProgress(force = true, overrideState = "idle")
+                }
+                cancelBackupNotification()
                 return
             }
             val end = minOf(idx + HASH_BATCH_SIZE, scanned.size)
             val batch = scanned.subList(idx, end)
             for (item in batch) {
-                if (stopRequested.get()) {
+                if (stopRequested.get() || isProfileMismatch(runProfileKey)) {
                     if (hashCacheDirty) saveHashCache(this)
+                    cancelBackupNotification()
                     return
                 }
                 synchronized(statusLock) { currentFile = item.file.name }
@@ -1208,7 +1495,7 @@ class NativeBackupService : Service() {
                         filesFailed++
                         lastError = reason
                     }
-                    recordFailedItem(this, item.file, item.relativePath, reason)
+                    recordFailedItem(this, item.file, item.relativePath, reason, runProfileKey)
                     appendLog("Hash error (${item.file.name}): $reason")
                 }
             }
@@ -1220,7 +1507,7 @@ class NativeBackupService : Service() {
                         if (missingSet.contains(item.relativePath)) {
                             uploadQueue.add(item)
                         } else {
-                            removeFailedItem(this, item.file.absolutePath)
+                            removeFailedItem(this, item.file.absolutePath, runProfileKey)
                             synchronized(statusLock) {
                                 filesSkipped++
                                 bytesUploaded.addAndGet(item.fileSize)
@@ -1237,6 +1524,7 @@ class NativeBackupService : Service() {
                         }
                         appendLog("Authentication required: $msg")
                         reportLiveProgress(force = true)
+                        cancelBackupNotification()
                         return
                     }
                     appendLog("Dedup check failed: ${friendlyMessageFromException(e)}")
@@ -1258,7 +1546,7 @@ class NativeBackupService : Service() {
 
         appendLog("${filesSkipped} unchanged file(s) skipped, ${uploadQueue.size} queued for upload")
         if (uploadQueue.isEmpty()) {
-            markRunComplete(prefs)
+            markRunComplete(prefs, runProfileKey)
             return
         }
 
@@ -1277,9 +1565,9 @@ class NativeBackupService : Service() {
 
         for (wIdx in 0 until workerCount) {
             workers.add(uploadPool.submit {
-                while (!stopRequested.get() && !failFastAbort.get()) {
+                while (!stopRequested.get() && !failFastAbort.get() && !isProfileMismatch(runProfileKey)) {
                     waitWhilePaused()
-                    if (stopRequested.get() || failFastAbort.get()) break
+                    if (stopRequested.get() || failFastAbort.get() || isProfileMismatch(runProfileKey)) break
                     if (cfg.optBoolean("wifiOnly", true) && !isOnWifi()) {
                         if (wifiPausedMidRun.compareAndSet(false, true)) {
                             failFastAbort.set(true)
@@ -1312,52 +1600,56 @@ class NativeBackupService : Service() {
                     )
                     reportLiveProgress(force = false)
                     try {
-                        uploadItemWithRecovery(serverUrl, fallbackUrl, token, taskId, item, activeChunkBytes, wIdx)
-                        removeFailedItem(this, item.file.absolutePath)
+                        uploadItemWithRecovery(serverUrl, fallbackUrl, token, taskId, item, activeChunkBytes, wIdx, runProfileKey)
+                        removeFailedItem(this, item.file.absolutePath, runProfileKey)
                         synchronized(statusLock) { filesUploaded++ }
                         appendLog("Uploaded: ${item.relativePath}")
                         reportLiveProgress(force = false)
                     } catch (e: BackupHttpException) {
-                        val reason = friendlyMessageFromException(e)
-                        recordFailedItem(this, item.file, item.relativePath, reason)
-                        if (e.httpCode == 401 || e.httpCode == 403) {
-                            if (failFastAbort.compareAndSet(false, true)) {
-                                synchronized(statusLock) {
-                                    filesFailed++
-                                    currentState = "auth_required"
-                                    lastError = reason
-                                    speedBps.set(0L)
+                        if (!isProfileMismatch(runProfileKey)) {
+                            val reason = friendlyMessageFromException(e)
+                            recordFailedItem(this, item.file, item.relativePath, reason, runProfileKey)
+                            if (e.httpCode == 401 || e.httpCode == 403) {
+                                if (failFastAbort.compareAndSet(false, true)) {
+                                    synchronized(statusLock) {
+                                        filesFailed++
+                                        currentState = "auth_required"
+                                        lastError = reason
+                                        speedBps.set(0L)
+                                    }
+                                    appendLog("Backup paused (${item.file.name}): $reason")
+                                    stopForegroundSafe()
+                                    updateNotification("MyServer Backup", reason, false, 0, 0, showControls = false, ongoing = false)
+                                    reportLiveProgress(force = true)
                                 }
-                                appendLog("Backup paused (${item.file.name}): $reason")
-                                updateNotification("MyServer Backup", reason, false)
-                                reportLiveProgress(force = true)
+                                break
                             }
-                            break
-                        }
-                        if (e.httpCode == 507) {
-                            if (failFastAbort.compareAndSet(false, true)) {
-                                synchronized(statusLock) {
-                                    filesFailed++
-                                    currentState = "error"
-                                    lastError = reason
-                                    speedBps.set(0L)
+                            if (e.httpCode == 507) {
+                                if (failFastAbort.compareAndSet(false, true)) {
+                                    synchronized(statusLock) {
+                                        filesFailed++
+                                        currentState = "error"
+                                        lastError = reason
+                                        speedBps.set(0L)
+                                    }
+                                    appendLog("Backup stopped (${item.file.name}): $reason")
+                                    stopForegroundSafe()
+                                    updateNotification("MyServer Backup Error", reason, false, 0, 0, showControls = false, ongoing = false)
+                                    reportLiveProgress(force = true)
                                 }
-                                appendLog("Backup stopped (${item.file.name}): $reason")
-                                updateNotification("MyServer Backup Error", reason, false)
-                                reportLiveProgress(force = true)
+                                break
                             }
-                            break
+                            synchronized(statusLock) {
+                                filesFailed++
+                                lastError = reason
+                            }
+                            appendLog("Failed (${item.file.name}): $reason")
+                            reportLiveProgress(force = false)
                         }
-                        synchronized(statusLock) {
-                            filesFailed++
-                            lastError = reason
-                        }
-                        appendLog("Failed (${item.file.name}): $reason")
-                        reportLiveProgress(force = false)
                     } catch (e: Exception) {
                         val reason = friendlyMessageFromException(e)
-                        if (!stopRequested.get()) {
-                            recordFailedItem(this, item.file, item.relativePath, reason)
+                        if (!stopRequested.get() && !isProfileMismatch(runProfileKey)) {
+                            recordFailedItem(this, item.file, item.relativePath, reason, runProfileKey)
                             synchronized(statusLock) {
                                 filesFailed++
                                 lastError = reason
@@ -1384,9 +1676,14 @@ class NativeBackupService : Service() {
             uploadPool.shutdownNow()
         }
 
+        if (isProfileMismatch(runProfileKey)) {
+            cancelBackupNotification()
+            return
+        }
         if (stopRequested.get()) {
             synchronized(statusLock) { currentState = "idle" }
             reportLiveProgress(force = true, overrideState = "idle")
+            cancelBackupNotification()
             return
         }
         if (failFastAbort.get()) {
@@ -1394,11 +1691,11 @@ class NativeBackupService : Service() {
             return
         }
         speedBps.set(0L)
-        markRunComplete(prefs)
+        markRunComplete(prefs, runProfileKey)
     }
 
-    private fun buildRetryQueueFromFailedItems(): List<ScanItem> {
-        val arr = loadFailedItemsArray(this)
+    private fun buildRetryQueueFromFailedItems(profileKey: String): List<ScanItem> {
+        val arr = loadFailedItemsArray(this, profileKey)
         val out = mutableListOf<ScanItem>()
         for (i in 0 until arr.length()) {
             val obj = arr.optJSONObject(i) ?: continue
@@ -1407,7 +1704,7 @@ class NativeBackupService : Service() {
             if (abs.isEmpty() || rel.isEmpty()) continue
             val f = File(abs)
             if (!f.exists() || !f.isFile || f.length() <= 0L) {
-                removeFailedItem(this, abs)
+                removeFailedItem(this, abs, profileKey)
                 continue
             }
             val mtimeSec = (f.lastModified() / 1000L).coerceAtLeast(0L)
@@ -1423,25 +1720,30 @@ class NativeBackupService : Service() {
         taskId: String,
         item: ScanItem,
         chunkSizeBytes: Int,
-        workerIdx: Int = -1
+        workerIdx: Int = -1,
+        runProfileKey: String = ""
     ) {
         try {
-            uploadItemChunked(primaryBase, fallbackBase, token, taskId, item, chunkSizeBytes, forceReset = false, workerIdx = workerIdx)
+            uploadItemChunked(primaryBase, fallbackBase, token, taskId, item, chunkSizeBytes, forceReset = false, workerIdx = workerIdx, runProfileKey = runProfileKey)
         } catch (e: BackupHttpException) {
-            if (e.httpCode == 400 && !stopRequested.get()) {
+            if (e.httpCode == 400 && !stopRequested.get() && !isProfileMismatch(runProfileKey)) {
                 appendLog("Resetting stale session for ${item.file.name}")
                 val freshHash = sha256File(item.file)
                 item.sha256 = freshHash
                 putCachedSha256(this, item.file, freshHash)
                 saveHashCache(this)
-                uploadItemChunked(primaryBase, fallbackBase, token, taskId, item, chunkSizeBytes, forceReset = true, workerIdx = workerIdx)
+                uploadItemChunked(primaryBase, fallbackBase, token, taskId, item, chunkSizeBytes, forceReset = true, workerIdx = workerIdx, runProfileKey = runProfileKey)
             } else {
                 throw e
             }
         }
     }
 
-    private fun markRunComplete(prefs: android.content.SharedPreferences) {
+    private fun markRunComplete(prefs: android.content.SharedPreferences, runProfileKey: String) {
+        if (isProfileMismatch(runProfileKey)) {
+            cancelBackupNotification()
+            return
+        }
         val now = System.currentTimeMillis()
         synchronized(statusLock) {
             if (filesFailed == 0) {
@@ -1464,13 +1766,20 @@ class NativeBackupService : Service() {
         }
         val summary = "$filesUploaded uploaded, $filesSkipped skipped" + if (filesFailed > 0) ", $filesFailed failed" else ""
         appendLog("Backup finished: $summary")
-        updateNotification(
-            if (filesFailed > 0) "MyServer Backup Needs Attention" else "MyServer Backup Complete",
-            summary,
-            false,
-            100,
-            100
-        )
+        if (filesFailed > 0) {
+            stopForegroundSafe(detachOnly = true)
+            updateNotification(
+                "MyServer Backup Needs Attention",
+                "$filesFailed file(s) failed to back up.",
+                isPaused = false,
+                progress = 0,
+                max = 0,
+                showControls = false,
+                ongoing = false
+            )
+        } else {
+            cancelBackupNotification()
+        }
         reportLiveProgress(force = true)
     }
 
@@ -1676,9 +1985,9 @@ class NativeBackupService : Service() {
     ): String {
         val devName = (Build.MODEL ?: "Android Phone").trim().ifEmpty { "Android Phone" }
         val appVer = try {
-            packageManager.getPackageInfo(packageName, 0).versionName ?: "0.2.37"
+            packageManager.getPackageInfo(packageName, 0).versionName ?: "0.2.38"
         } catch (_: Exception) {
-            "0.2.37"
+            "0.2.38"
         }
         val devPayload = JSONObject().apply {
             put("device_id", deviceId)
@@ -1750,7 +2059,8 @@ class NativeBackupService : Service() {
         item: ScanItem,
         chunkSizeBytes: Int,
         forceReset: Boolean = false,
-        workerIdx: Int = -1
+        workerIdx: Int = -1,
+        runProfileKey: String = ""
     ) {
         val totalChunks = ((item.fileSize + chunkSizeBytes - 1L) / chunkSizeBytes).toInt().coerceAtLeast(1)
         val initPayload = JSONObject().apply {
@@ -1777,9 +2087,9 @@ class NativeBackupService : Service() {
         var totalBytesRead = 0L
         FileInputStream(item.file).use { fis ->
             for (chunkIdx in 0 until totalChunks) {
-                if (stopRequested.get()) throw RuntimeException("Backup stopped")
+                if (stopRequested.get() || (runProfileKey.isNotEmpty() && isProfileMismatch(runProfileKey))) throw RuntimeException("Backup stopped")
                 waitWhilePaused()
-                if (stopRequested.get()) throw RuntimeException("Backup stopped")
+                if (stopRequested.get() || (runProfileKey.isNotEmpty() && isProfileMismatch(runProfileKey))) throw RuntimeException("Backup stopped")
 
                 var offset = 0
                 while (offset < chunkSizeBytes) {

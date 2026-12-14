@@ -3032,7 +3032,17 @@ class MainActivity : TauriActivity() {
 
         @JavascriptInterface
         fun syncNativeBackupAuth(serverUrl: String, fallbackUrl: String, authToken: String) {
-            NativeBackupService.syncAuthContext(activity, serverUrl, fallbackUrl, authToken)
+            NativeBackupService.syncAuthContext(activity, serverUrl, fallbackUrl, authToken, "")
+        }
+
+        @JavascriptInterface
+        fun syncNativeBackupAuthV2(profileKey: String, serverUrl: String, fallbackUrl: String, authToken: String) {
+            NativeBackupService.syncAuthContext(activity, serverUrl, fallbackUrl, authToken, profileKey)
+        }
+
+        @JavascriptInterface
+        fun clearNativeBackupSession() {
+            NativeBackupService.clearActiveSession(activity)
         }
 
         @JavascriptInterface
@@ -3124,7 +3134,12 @@ class MainActivity : TauriActivity() {
 
         @JavascriptInterface
         fun startNativeBackupNow(serverUrl: String, fallbackUrl: String, authToken: String) {
-            NativeBackupService.syncAuthContext(activity, serverUrl, fallbackUrl, authToken)
+            startNativeBackupNowV2("", serverUrl, fallbackUrl, authToken)
+        }
+
+        @JavascriptInterface
+        fun startNativeBackupNowV2(profileKey: String, serverUrl: String, fallbackUrl: String, authToken: String) {
+            NativeBackupService.syncAuthContext(activity, serverUrl, fallbackUrl, authToken, profileKey)
             val svcIntent = Intent(activity, NativeBackupService::class.java).apply {
                 action = NativeBackupService.ACTION_START_NOW
             }
@@ -3170,7 +3185,12 @@ class MainActivity : TauriActivity() {
 
         @JavascriptInterface
         fun retryFailedNativeBackup(serverUrl: String, fallbackUrl: String, authToken: String) {
-            NativeBackupService.syncAuthContext(activity, serverUrl, fallbackUrl, authToken)
+            retryFailedNativeBackupV2("", serverUrl, fallbackUrl, authToken)
+        }
+
+        @JavascriptInterface
+        fun retryFailedNativeBackupV2(profileKey: String, serverUrl: String, fallbackUrl: String, authToken: String) {
+            NativeBackupService.syncAuthContext(activity, serverUrl, fallbackUrl, authToken, profileKey)
             val svcIntent = Intent(activity, NativeBackupService::class.java).apply {
                 action = NativeBackupService.ACTION_RETRY_FAILED
             }
