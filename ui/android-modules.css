@@ -853,7 +853,7 @@ button:active:not(:disabled):not([data-xb-bit]):not([data-xb-trig]):not(.xb-fs-b
   }
 }
 
-/* --- MyServer v1.0 Modern Flat-Card Harmonization for Native Android Views & Sheets --- */
+/* --- MyServer v1.0.1 Modern Flat-Card Harmonization for Native Android Views & Sheets --- */
 #backupView .panel-card,
 #settingsView .panel-card,
 #serverManagerModal .modal-dialog,
@@ -861,14 +861,38 @@ button:active:not(:disabled):not([data-xb-bit]):not([data-xb-trig]):not(.xb-fs-b
 #clipboardSyncModal .modal-dialog,
 #protectedAppsModal .modal-dialog,
 .server-item-card,
-.wizard-route-card,
-.settings-action-card,
-.settings-autodel-card,
-.backup-folder-item {
+.wizard-route-card {
   border-radius: var(--radius-card, 24px) !important;
   background: var(--card, var(--bg-card)) !important;
   border: none !important;
   box-shadow: var(--shadow-card) !important;
+}
+
+#settingsView .panel-card-header {
+  flex-wrap: nowrap;
+  justify-content: flex-start;
+  gap: 10px;
+}
+
+#settingsView .panel-card-header > div {
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.settings-action-card,
+.settings-autodel-card,
+.backup-folder-item {
+  border-radius: 0 !important;
+  background: transparent !important;
+  border: none !important;
+  border-bottom: 1px solid var(--line) !important;
+  box-shadow: none !important;
+  padding: 12px 0 !important;
+}
+.settings-action-card:last-child,
+.settings-autodel-card:last-child,
+.backup-folder-item:last-child {
+  border-bottom: none !important;
 }
 
 html[data-theme="dark"] #backupView .panel-card,
