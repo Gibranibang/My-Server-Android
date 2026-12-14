@@ -852,3 +852,63 @@ button:active:not(:disabled):not([data-xb-bit]):not([data-xb-trig]):not(.xb-fs-b
     transform: none !important;
   }
 }
+
+/* --- MyServer v1.0 Modern Flat-Card Harmonization for Native Android Views & Sheets --- */
+#backupView .panel-card,
+#settingsView .panel-card,
+#serverManagerModal .modal-dialog,
+#backupDestModal .modal-dialog,
+#clipboardSyncModal .modal-dialog,
+#protectedAppsModal .modal-dialog,
+.server-item-card,
+.wizard-route-card,
+.settings-action-card,
+.settings-autodel-card,
+.backup-folder-item {
+  border-radius: var(--radius-card, 24px) !important;
+  background: var(--card, var(--bg-card)) !important;
+  border: none !important;
+  box-shadow: var(--shadow-card) !important;
+}
+
+html[data-theme="dark"] #backupView .panel-card,
+html[data-theme="dark"] #settingsView .panel-card,
+html[data-theme="dark"] #serverManagerModal .modal-dialog,
+html[data-theme="dark"] #backupDestModal .modal-dialog,
+html[data-theme="dark"] #clipboardSyncModal .modal-dialog,
+html[data-theme="dark"] #protectedAppsModal .modal-dialog,
+html[data-theme="dark"] .server-item-card {
+  border: 1px solid var(--line) !important;
+}
+
+#settingsView .panel-stack {
+  display: grid !important;
+  grid-template-columns: 1fr;
+  gap: 12px;
+}
+
+@media (min-width: 880px) {
+  #settingsView .panel-stack {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 14px;
+  }
+}
+
+.settings-toggle-row {
+  border-bottom: 1px solid var(--line) !important;
+  border-radius: 0 !important;
+  background: transparent !important;
+  padding: 12px 0 !important;
+}
+.settings-toggle-row:last-child { border-bottom: none !important; }
+.settings-toggle-copy { min-width: 0; flex: 1 1 auto; }
+.settings-toggle-copy .t-meta { overflow-wrap: anywhere; }
+
+.settings-switch {
+  accent-color: var(--brand-green);
+}
+
+.sync-progress-fill,
+.backup-progress-fill {
+  background: var(--brand-green) !important;
+}
