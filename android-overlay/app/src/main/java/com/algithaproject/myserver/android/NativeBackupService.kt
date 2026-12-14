@@ -1392,7 +1392,7 @@ class NativeBackupService : Service() {
         val includeVideos = cfg.optBoolean("includeVideos", true)
         val targetFolder = cfg.optString("targetFolder", defaultTargetFolder()).ifEmpty { defaultTargetFolder() }
         val deviceId = cfg.optString("deviceId", getOrCreateDeviceId(this))
-        val devPart = deviceId.replace(Regex("[^A-Za-z0-9_-]"), "").take(12).ifEmpty { "android" }
+        val devPart = deviceId.replace(Regex("[^A-Za-z0-9_-]"), "").take(16).ifEmpty { "android" }
         val profPart = sanitizeProfileHash(runProfileKey).take(8)
         var taskId = "android_backup_${devPart}"
         val fallbackTaskId = "android_backup_${devPart}_${profPart}"
@@ -1989,9 +1989,9 @@ class NativeBackupService : Service() {
     ): Pair<String, String> {
         val devName = (Build.MODEL ?: "Android Phone").trim().ifEmpty { "Android Phone" }
         val appVer = try {
-            packageManager.getPackageInfo(packageName, 0).versionName ?: "0.2.39"
+            packageManager.getPackageInfo(packageName, 0).versionName ?: "0.2.40"
         } catch (_: Exception) {
-            "0.2.39"
+            "0.2.40"
         }
         val devPayload = JSONObject().apply {
             put("device_id", deviceId)
@@ -2011,8 +2011,9 @@ class NativeBackupService : Service() {
             put("sync_mode", "one_way")
         }
         return try {
-            executeJsonRequest(primaryBase, fallbackBase, token, "POST", "/api/v1/tasks", taskPayload)
-            canonicalDeviceId to taskId
+            val taskResp = executeJsonRequest(primaryBase, fallbackBase, token, "POST", "/api/v1/tasks", taskPayload)
+            val serverTaskId = taskResp.optString("task_id", taskId).trim().ifEmpty { taskId }
+            canonicalDeviceId to serverTaskId
         } catch (e: BackupHttpException) {
             if (e.httpCode == 403 && fallbackTaskId != taskId) {
                 val fallbackPayload = JSONObject().apply {
@@ -2022,8 +2023,9 @@ class NativeBackupService : Service() {
                     put("target_folder", targetFolder)
                     put("sync_mode", "one_way")
                 }
-                executeJsonRequest(primaryBase, fallbackBase, token, "POST", "/api/v1/tasks", fallbackPayload)
-                canonicalDeviceId to fallbackTaskId
+                val fbResp = executeJsonRequest(primaryBase, fallbackBase, token, "POST", "/api/v1/tasks", fallbackPayload)
+                val serverTaskId = fbResp.optString("task_id", fallbackTaskId).trim().ifEmpty { fallbackTaskId }
+                canonicalDeviceId to serverTaskId
             } else {
                 throw e
             }
