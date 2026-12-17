@@ -4,7 +4,6 @@
 //! multi-GB chunked uploads, and media Range requests) directly to the currently
 //! active MyServer Backend profile with DefaultBodyLimit disabled.
 
-use crate::easytier::EasyTierManager;
 use crate::servers::{resolve_server_route, ServerProfile, ServerStore};
 use axum::body::Body;
 use axum::extract::{DefaultBodyLimit, State};
@@ -18,7 +17,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::net::TcpListener;
-use tokio::sync::{Mutex, RwLock};
+use tokio::sync::RwLock;
 use tower_http::cors::{AllowHeaders, AllowMethods, AllowOrigin, CorsLayer};
 
 #[derive(Debug, Clone)]
@@ -31,16 +30,9 @@ pub struct CachedRoute {
 #[derive(Clone)]
 pub struct ProxyState {
     pub servers: Arc<RwLock<ServerStore>>,
-    pub easytier: Arc<Mutex<EasyTierManager>>,
     pub route_cache: Arc<RwLock<HashMap<String, CachedRoute>>>,
     pub client: Client,
-    pub socks_client: Option<Client>,
     pub proxy_port: u16,
-}
-
-fn is_mesh_or_private_url(base_url: &str) -> bool {
-    let lower = base_url.to_ascii_lowercase();
-    lower.contains("://10.") || lower.contains("://100.") || lower.contains("://172.")
 }
 
 async fn resolve_proxy_route(state: &ProxyState, profile: &ServerProfile) -> (String, String) {
@@ -87,19 +79,10 @@ async fn build_outgoing_request(
     state: &ProxyState,
     reqwest_method: reqwest::Method,
     target_url: &str,
-    base_url: &str,
+    _base_url: &str,
     headers: &HeaderMap,
 ) -> reqwest::RequestBuilder {
-    let use_socks = {
-        let mut et = state.easytier.lock().await;
-        et.is_running() && state.socks_client.is_some() && is_mesh_or_private_url(base_url)
-    };
-    let active_client = if use_socks {
-        state.socks_client.as_ref().unwrap_or(&state.client)
-    } else {
-        &state.client
-    };
-    let mut outgoing = active_client.request(reqwest_method, target_url);
+    let mut outgoing = state.client.request(reqwest_method, target_url);
     for (name, value) in headers.iter() {
         let lower = name.as_str().to_ascii_lowercase();
         if lower == "host" || lower == "connection" || lower == "transfer-encoding" {
@@ -299,7 +282,6 @@ async fn forward_to_active_server(
 /// Starts the local loopback proxy on `127.0.0.1:0` and returns the bound port.
 pub async fn start_local_proxy(
     servers: Arc<RwLock<ServerStore>>,
-    easytier: Arc<Mutex<EasyTierManager>>,
     route_cache: Arc<RwLock<HashMap<String, CachedRoute>>>,
 ) -> Result<u16, String> {
     let listener = TcpListener::bind("127.0.0.1:0")
@@ -315,22 +297,10 @@ pub async fn start_local_proxy(
         .build()
         .map_err(|e| format!("Failed to create proxy HTTP client: {}", e))?;
 
-    let socks_client = reqwest::Proxy::all("socks5h://127.0.0.1:10808")
-        .ok()
-        .and_then(|p| {
-            Client::builder()
-                .proxy(p)
-                .danger_accept_invalid_certs(true)
-                .build()
-                .ok()
-        });
-
     let state = ProxyState {
         servers,
-        easytier,
         route_cache,
         client,
-        socks_client,
         proxy_port: port,
     };
 

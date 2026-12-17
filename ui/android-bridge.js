@@ -134,18 +134,6 @@
       );
     },
 
-    easytierGetState() {
-      return invokeOrFetch('easytier_get_state', {}, 'GET', '/_android/easytier/state');
-    },
-
-    easytierStart(input) {
-      return invokeOrFetch('easytier_start', { input }, 'POST', '/_android/easytier/start', input);
-    },
-
-    easytierStop() {
-      return invokeOrFetch('easytier_stop', {}, 'POST', '/_android/easytier/stop', {});
-    },
-
     async backupGetConfig() {
       if (window.MyServerNativeAndroid && typeof window.MyServerNativeAndroid.getNativeBackupConfig === 'function') {
         return JSON.parse(window.MyServerNativeAndroid.getNativeBackupConfig() || '{}');

@@ -12,7 +12,7 @@
       navBackup: 'Backup',
       navSettings: 'Settings',
       settingsAppearanceTitle: 'Appearance & Connection',
-      settingsAppearanceSub: 'Theme, language, saved servers, and mesh VPN.',
+      settingsAppearanceSub: 'Theme, language, and saved servers.',
       settingsClipTitle: 'Clipboard Sync',
       settingsClipSub: 'Sync copied text and screenshots between this phone and your desktop.',
       clipSendText: 'Send copied text',
@@ -72,7 +72,7 @@
       navBackup: 'Cadangan',
       navSettings: 'Pengaturan',
       settingsAppearanceTitle: 'Tampilan & Koneksi',
-      settingsAppearanceSub: 'Tema, bahasa, daftar server, dan mesh VPN.',
+      settingsAppearanceSub: 'Tema, bahasa, dan daftar server tersimpan.',
       settingsClipTitle: 'Sinkronisasi Clipboard',
       settingsClipSub: 'Sinkronkan teks dan screenshot antara HP ini dan desktop.',
       clipSendText: 'Kirim teks yang disalin',
@@ -526,33 +526,12 @@
   }
 
   // ---------------- Multi-Server Manager ----------------
-  function switchServerModalTab(tab) {
-    const isEt = tab === 'easytier';
-    const btnSrv = document.getElementById('btnSrvTabServers');
-    const btnEt = document.getElementById('btnSrvTabEasyTier');
-    const pnlSrv = document.getElementById('serverTabPanelServers');
-    const pnlEt = document.getElementById('serverTabPanelEasyTier');
-    const addBtn = document.getElementById('btnOpenWizardFromManager');
-    if (btnSrv) {
-      btnSrv.classList.toggle('is-active', !isEt);
-      btnSrv.setAttribute('aria-selected', String(!isEt));
-    }
-    if (btnEt) {
-      btnEt.classList.toggle('is-active', isEt);
-      btnEt.setAttribute('aria-selected', String(isEt));
-    }
-    if (pnlSrv) pnlSrv.classList.toggle('is-active', !isEt);
-    if (pnlEt) pnlEt.classList.toggle('is-active', isEt);
-    if (addBtn) addBtn.style.display = isEt ? 'none' : 'inline-flex';
-  }
-
-  async function openServerManagerModal(initialTab) {
+  async function openServerManagerModal() {
     androidState.lastFocusedTrigger = document.activeElement;
     if (typeof closeMobileDrawer === 'function') closeMobileDrawer();
-    switchServerModalTab(initialTab === 'easytier' ? 'easytier' : 'servers');
     const modal = document.getElementById('serverManagerModal');
     if (modal) modal.classList.add('active');
-    await Promise.all([refreshServerManagerList(), refreshEasyTierState()]);
+    await refreshServerManagerList();
   }
 
   function closeServerManagerModal() {
@@ -577,45 +556,60 @@
         return;
       }
 
-      container.innerHTML = androidState.servers
+      const sortedServers = androidState.servers.slice().sort((a, b) => {
+        const aAct = a.id === androidState.activeServerId ? 0 : 1;
+        const bAct = b.id === androidState.activeServerId ? 0 : 1;
+        return aAct - bAct;
+      });
+
+      container.innerHTML = sortedServers
         .map((srv) => {
           const isActive = srv.id === androidState.activeServerId;
-          const latChip = srv.last_latency_ms != null ? `<span class="chip tabular-nums">${srv.last_latency_ms} ms</span>` : '';
-          const activeChip = isActive ? `<span class="chip" style="background:var(--ok-bg);border-color:var(--ok-border);color:var(--ok-ink);">${escapeHtml(at('activeBadge'))}</span>` : '';
+          const latChip = srv.last_latency_ms != null ? `<span class="server-pill tabular-nums">${srv.last_latency_ms} ms</span>` : '';
+          const activeChip = isActive ? `<span class="server-pill is-active">${escapeHtml(at('activeBadge'))}</span>` : '';
           const hasSec = Boolean(srv.secondary_base_url);
           const curRouteLabel = srv.active_route === 'secondary' ? 'WAN' : 'LAN';
           const routePref = srv.route_preference || (hasSec ? 'auto' : 'primary');
           const routeChip = hasSec
-            ? `<span class="chip">${routePref === 'auto' ? `Auto: ${curRouteLabel}` : curRouteLabel}</span>`
+            ? `<span class="server-pill">${routePref === 'auto' ? `Auto: ${curRouteLabel}` : curRouteLabel}</span>`
             : '';
           const routeControls = hasSec
-            ? `<div class="server-route-bar">
-                <select class="server-route-select" aria-label="Route preference" onchange="window.MyServerAndroidUI.setServerRoutePref('${escapeHtml(srv.id)}', this.value)">
+            ? `<span class="select-pill-wrap settings-select-full">
+                <select class="settings-select" aria-label="Route preference" onchange="window.MyServerAndroidUI.setServerRoutePref('${escapeHtml(srv.id)}', this.value)">
                   <option value="auto" ${routePref === 'auto' ? 'selected' : ''}>${escapeHtml(at('routeAuto'))}</option>
                   <option value="primary" ${routePref === 'primary' ? 'selected' : ''}>${escapeHtml(at('routePrimary'))}</option>
                   <option value="secondary" ${routePref === 'secondary' ? 'selected' : ''}>${escapeHtml(at('routeSecondary'))}</option>
                 </select>
-                ${isActive ? `<button type="button" class="btn btn-sec btn-sm" onclick="window.MyServerAndroidUI.checkActiveServerRoute()">${escapeHtml(at('checkRouteBtn'))}</button>` : ''}
-              </div>`
+                <svg class="select-pill-chevron" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+              </span>`
             : '';
 
           return `
             <div class="server-item ${isActive ? 'is-active' : ''}">
               <div class="server-item-main">
                 <div class="server-item-head">
-                  <span class="t-body-strong truncate">${escapeHtml(srv.name)}</span>
-                  ${activeChip}
-                  ${routeChip}
-                  ${latChip}
+                  <span class="server-item-title truncate">${escapeHtml(srv.name)}</span>
+                  <div class="server-item-badges">
+                    ${activeChip}
+                    ${routeChip}
+                    ${latChip}
+                  </div>
                 </div>
-                <span class="sync-row-path">1: ${escapeHtml(srv.base_url)}</span>
-                ${hasSec ? `<span class="sync-row-path">2: ${escapeHtml(srv.secondary_base_url)}</span>` : ''}
+                <div class="server-routes-meta">
+                  <div class="server-route-line">
+                    <span class="server-route-tag">LAN</span>
+                    <span class="server-route-url">${escapeHtml(srv.base_url)}</span>
+                  </div>
+                  ${hasSec ? `<div class="server-route-line"><span class="server-route-tag">WAN</span><span class="server-route-url">${escapeHtml(srv.secondary_base_url)}</span></div>` : ''}
+                </div>
                 ${routeControls}
               </div>
-              <div class="server-item-actions">
-                ${isActive ? '' : `<button type="button" class="btn btn-primary btn-sm" onclick="window.MyServerAndroidUI.switchServer('${escapeHtml(srv.id)}')">${escapeHtml(at('switchBtn'))}</button>`}
-                <button type="button" class="btn btn-sec btn-sm" onclick="window.MyServerAndroidUI.editServer('${escapeHtml(srv.id)}')">${escapeHtml(at('editBtn'))}</button>
-                <button type="button" class="btn btn-sec btn-sm" onclick="window.MyServerAndroidUI.deleteServer('${escapeHtml(srv.id)}')">${escapeHtml(at('deleteBtn'))}</button>
+              <div class="server-item-actions settings-btn-flex-row">
+                ${isActive
+                  ? (hasSec ? `<button type="button" class="btn-sm" onclick="window.MyServerAndroidUI.checkActiveServerRoute()">${escapeHtml(at('checkRouteBtn'))}</button>` : '')
+                  : `<button type="button" class="btn-sm primary" onclick="window.MyServerAndroidUI.switchServer('${escapeHtml(srv.id)}')">${escapeHtml(at('switchBtn'))}</button>`}
+                <button type="button" class="btn-sm" onclick="window.MyServerAndroidUI.editServer('${escapeHtml(srv.id)}')">${escapeHtml(at('editBtn'))}</button>
+                <button type="button" class="btn-sm danger" onclick="window.MyServerAndroidUI.deleteServer('${escapeHtml(srv.id)}')">${escapeHtml(at('deleteBtn'))}</button>
               </div>
             </div>
           `;
@@ -738,63 +732,6 @@
       }
     } catch (err) {
       notify(err.message || 'Failed to remove server.', 'error');
-    }
-  }
-
-  async function refreshEasyTierState() {
-    try {
-      const saved = JSON.parse(localStorage.getItem('myserver_easytier_cfg_v1') || '{}');
-      const nameEl = document.getElementById('etNetworkNameInput');
-      const secEl = document.getElementById('etNetworkSecretInput');
-      if (nameEl && !nameEl.value && saved.network_name) nameEl.value = saved.network_name;
-      if (secEl && !secEl.value && saved.network_secret) secEl.value = saved.network_secret;
-
-      const st = await window.MyServerAndroidBridge.easytierGetState();
-      const badge = document.getElementById('easyTierStatusBadge');
-      const errBox = document.getElementById('easyTierErrorBox');
-      const btnOn = document.getElementById('btnEtConnect');
-      const btnOff = document.getElementById('btnEtDisconnect');
-      const logsEl = document.getElementById('easyTierLogsOutput');
-      if (badge) badge.textContent = st.running ? `Running (${st.network_name || 'mesh'})` : (st.binary_found ? 'Stopped' : 'Binary missing');
-      if (btnOn) btnOn.style.display = st.running ? 'none' : 'inline-flex';
-      if (btnOff) btnOff.style.display = st.running ? 'inline-flex' : 'none';
-      if (errBox) {
-        if (st.error) { errBox.textContent = st.error; errBox.classList.add('visible'); }
-        else { errBox.classList.remove('visible'); }
-      }
-      if (logsEl) {
-        const lines = Array.isArray(st.last_logs) ? st.last_logs : [];
-        logsEl.textContent = lines.length ? lines.join('\n') : (st.running ? 'EasyTier running on socks5h://127.0.0.1:10808' : 'EasyTier idle.');
-      }
-    } catch (_) {}
-  }
-
-  async function startEasyTierMesh() {
-    const network_name = (document.getElementById('etNetworkNameInput')?.value || '').trim();
-    const network_secret = (document.getElementById('etNetworkSecretInput')?.value || '').trim();
-    if (!network_name) { notify('Enter Network Name / Remote ID first.', 'warn'); return; }
-    try {
-      localStorage.setItem('myserver_easytier_cfg_v1', JSON.stringify({ network_name, network_secret }));
-      await window.MyServerAndroidBridge.easytierStart({
-        network_name,
-        network_secret: network_secret || null,
-        custom_peer: null,
-      });
-      notify('EasyTier mesh started', 'ok');
-      await refreshEasyTierState();
-    } catch (err) {
-      notify(err.message || 'Failed to start EasyTier.', 'error');
-      await refreshEasyTierState();
-    }
-  }
-
-  async function stopEasyTierMesh() {
-    try {
-      await window.MyServerAndroidBridge.easytierStop();
-      notify('EasyTier mesh stopped', 'info');
-      await refreshEasyTierState();
-    } catch (err) {
-      notify(err.message || 'Failed to stop EasyTier.', 'error');
     }
   }
 
@@ -1289,11 +1226,11 @@
       } else {
         html += dirs.map((d) => {
           const nextP = clean ? `${clean}/${d.name}` : d.name;
-          return `<div class="server-card" style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
-            <button type="button" style="flex:1;text-align:left;background:none;border:0;color:var(--ink);cursor:pointer;padding:2px 0;" onclick="window.MyServerAndroidUI.loadBackupDestDir('${escapeHtml(nextP)}')">
-              <span class="t-body-strong truncate">${escapeHtml(d.name)}</span>
+          return `<div class="clip-row" style="align-items:center;padding:10px 4px;">
+            <button type="button" style="flex:1;min-width:0;text-align:left;background:none;border:0;color:var(--ink);cursor:pointer;padding:2px 0;" onclick="window.MyServerAndroidUI.loadBackupDestDir('${escapeHtml(nextP)}')">
+              <span class="t-body-strong truncate" style="display:block;">${escapeHtml(d.name)}</span>
             </button>
-            <button type="button" class="btn btn-sec btn-sm" onclick="document.getElementById('backupDestManualInput').value='${escapeHtml(nextP)}'">Select</button>
+            <button type="button" class="btn btn-sec btn-sm" style="flex-shrink:0;" onclick="document.getElementById('backupDestManualInput').value='${escapeHtml(nextP)}'">Select</button>
           </div>`;
         }).join('');
       }
@@ -1461,15 +1398,11 @@
     runWizardConnectionTest,
     submitWizardSave,
     openServerManagerModal,
-    switchServerModalTab,
     closeServerManagerModal,
     switchServer,
     setServerRoutePref,
     checkActiveServerRoute,
     deleteServer,
-    refreshEasyTierState,
-    startEasyTierMesh,
-    stopEasyTierMesh,
     openBackupView,
     refreshLocalBackupFolders,
     toggleLocalBackupFolder,

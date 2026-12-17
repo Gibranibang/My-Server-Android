@@ -74,25 +74,6 @@ button:active:not(:disabled):not([data-xb-bit]):not([data-xb-trig]):not(.xb-fs-b
   color: var(--ink-subtle);
 }
 
-.server-route-bar {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-  margin-top: 6px;
-}
-
-.server-route-select {
-  min-height: 40px;
-  padding: 4px 10px;
-  border-radius: 8px;
-  border: 1px solid var(--line-strong);
-  background: var(--bg-surface);
-  color: var(--ink);
-  font-size: 12px;
-  font-weight: 600;
-}
-
 .sb-server-btn {
   width: 100%;
   display: flex;
@@ -351,51 +332,6 @@ button:active:not(:disabled):not([data-xb-bit]):not([data-xb-trig]):not(.xb-fs-b
   align-items: center;
   gap: 8px;
   margin-left: auto;
-}
-
-/* --- Multi-Server Manager Modal List --- */
-.server-list {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-
-.server-item {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 12px 14px;
-  border-radius: 12px;
-  border: 1px solid var(--line);
-  background: var(--bg-surface);
-}
-
-.server-item.is-active {
-  border-color: var(--accent-border);
-  background: var(--accent-soft);
-}
-
-.server-item-main {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  min-width: 0;
-  flex: 1;
-}
-
-.server-item-head {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-}
-
-.server-item-actions {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-shrink: 0;
 }
 
 /* --- Native Syncthing Workspace View --- */

@@ -1,11 +1,8 @@
 //! MyServer Android (Tauri v2 Rust Core) entrypoint and IPC commands.
 
 mod android_bridge;
-mod easytier;
 mod proxy;
 mod servers;
-
-use easytier::{EasyTierManager, EasyTierStartInput, EasyTierState};
 
 use proxy::CachedRoute;
 use serde::Serialize;
@@ -17,11 +14,10 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Instant;
 use tauri::{Manager, State};
-use tokio::sync::{Mutex, RwLock};
+use tokio::sync::RwLock;
 
 pub struct AppState {
     pub servers: Arc<RwLock<ServerStore>>,
-    pub easytier: Arc<Mutex<EasyTierManager>>,
     pub route_cache: Arc<RwLock<HashMap<String, CachedRoute>>>,
     pub proxy_port: u16,
 }
@@ -151,29 +147,6 @@ async fn set_server_route_preference(
     Ok(updated)
 }
 
-#[tauri::command]
-async fn easytier_get_state(state: State<'_, AppState>) -> Result<EasyTierState, String> {
-    let mut mgr = state.easytier.lock().await;
-    Ok(mgr.get_state())
-}
-
-#[tauri::command]
-async fn easytier_start(
-    state: State<'_, AppState>,
-    input: EasyTierStartInput,
-) -> Result<EasyTierState, String> {
-    let mut mgr = state.easytier.lock().await;
-    mgr.start(input)?;
-    Ok(mgr.get_state())
-}
-
-#[tauri::command]
-async fn easytier_stop(state: State<'_, AppState>) -> Result<EasyTierState, String> {
-    let mut mgr = state.easytier.lock().await;
-    mgr.stop()?;
-    Ok(mgr.get_state())
-}
-
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -185,19 +158,16 @@ pub fn run() {
                 .unwrap_or_else(|_| std::env::temp_dir().join("myserver-android"));
 
             let servers = Arc::new(RwLock::new(ServerStore::load(&data_dir)));
-            let easytier = Arc::new(Mutex::new(EasyTierManager::new(&data_dir)));
             let route_cache = Arc::new(RwLock::new(HashMap::new()));
 
             let proxy_port = tauri::async_runtime::block_on(proxy::start_local_proxy(
                 Arc::clone(&servers),
-                Arc::clone(&easytier),
                 Arc::clone(&route_cache),
             ))
             .expect("Failed to start local MyServer proxy");
 
             app.manage(AppState {
                 servers,
-                easytier,
                 route_cache,
                 proxy_port,
             });
@@ -212,9 +182,6 @@ pub fn run() {
             delete_server,
             resolve_active_server_route,
             set_server_route_preference,
-            easytier_get_state,
-            easytier_start,
-            easytier_stop,
         ])
         .run(tauri::generate_context!())
         .expect("error while running MyServer Android");

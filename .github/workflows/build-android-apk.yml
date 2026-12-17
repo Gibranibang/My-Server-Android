@@ -95,10 +95,6 @@ jobs:
       - name: Apply MyServer Android overlay (Manifest, NativeBackupService, SDK 35)
         run: bash scripts/apply-android-overlay.sh
 
-      - name: Bundle native EasyTier Android binary
-        run: |
-          bash android-overlay/scripts/fetch-easytier-android.sh "v2.2.4"
-
       - name: Build Android APK
         run: |
           PROFILE="${{ inputs.build_profile || 'release' }}"
