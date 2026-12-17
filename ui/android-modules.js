@@ -212,6 +212,9 @@
     if (effectiveUrl && effectiveUrl !== prevUrl && typeof syncBackgroundClipboardConfig === 'function') {
       setTimeout(syncBackgroundClipboardConfig, 50);
     }
+    if (typeof window.v3SyncLiveViews === 'function') {
+      window.v3SyncLiveViews();
+    }
   }
 
   function applyAndroidTranslations() {
@@ -936,7 +939,7 @@
     const badge = document.getElementById('backupStatusBadge');
     const stTxt = document.getElementById('backupStatusText');
     if (badge) {
-      badge.className = `sync-status-badge ${isRunning && !isPaused ? 'is-running' : 'is-stopped'}`;
+      badge.className = `status-pill ${isRunning && !isPaused ? '' : 'neutral'}`;
     }
     if (stTxt) stTxt.textContent = stateLabels[state] || state;
 
@@ -944,9 +947,20 @@
     const chip = document.getElementById('backupProgressChip');
     const fill = document.getElementById('backupProgressFill');
     const track = document.getElementById('backupProgressTrack');
+    const dotBar = document.getElementById('v3BackupDotBar');
     if (chip) chip.textContent = `${pct}%`;
     if (fill) fill.style.width = `${pct}%`;
     if (track) track.setAttribute('aria-valuenow', String(pct));
+    if (dotBar) {
+      dotBar.dataset.dots = String(pct);
+      dotBar.setAttribute('aria-label', `Backup progress ${pct}%`);
+      if (typeof renderDotBars === 'function') renderDotBars();
+    }
+    const toolBkpBadge = document.getElementById('v3ToolBackupStatus');
+    if (toolBkpBadge) {
+      toolBkpBadge.textContent = isRunning ? (isPaused ? 'Paused' : `${pct}%`) : `${pct}%`;
+      toolBkpBadge.classList.toggle('live', Boolean(isRunning && !isPaused));
+    }
 
     const counts = document.getElementById('backupCountsLine');
     if (counts) {
@@ -1065,14 +1079,16 @@
       const checked = selected.includes(f.path);
       const countText = f.fileCount == null ? 'Custom folder' : `${f.fileCount} files (${formatBackupBytes(f.totalBytes)})`;
       return `
-        <label class="sync-row-card" style="flex-direction:row;align-items:center;justify-content:space-between;gap:10px;cursor:pointer;min-width:0;max-width:100%;overflow:hidden;">
-          <div class="sync-row-meta" style="min-width:0;flex:1;overflow:hidden;">
-            <span class="t-body-strong truncate">${escapeHtml(f.name || f.path)}</span>
-            <span class="sync-row-path truncate">${escapeHtml(f.path)}</span>
-            <span class="t-meta tabular-nums">${escapeHtml(countText)}</span>
+        <div class="switch-row">
+          <div class="switch-info">
+            <strong class="truncate">${escapeHtml(f.name || f.path)}</strong>
+            <span class="truncate">${escapeHtml(f.path)} · ${escapeHtml(countText)}</span>
           </div>
-          <input type="checkbox" class="settings-switch" style="flex-shrink:0;" ${checked ? 'checked' : ''} onchange="window.MyServerAndroidUI.toggleLocalBackupFolder('${escapeHtml(f.path)}', this.checked)">
-        </label>
+          <label class="toggle-pill-wrap">
+            <input type="checkbox" class="sr-only toggle-pill-input" ${checked ? 'checked' : ''} onchange="window.MyServerAndroidUI.toggleLocalBackupFolder('${escapeHtml(f.path)}', this.checked)">
+            <span class="toggle-pill" aria-hidden="true"></span>
+          </label>
+        </div>
       `;
     }).join('');
   }
