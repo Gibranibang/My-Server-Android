@@ -25,7 +25,7 @@
       clipReceiveImageSub: 'Save desktop screenshots to Pictures/MyServer with a notification.',
       clipAutoDelete: 'Auto-delete received screenshots',
       clipAutoDeleteSub: 'Deletes only screenshots saved by MyServer in Pictures/MyServer. Never touches your other photos.',
-      settingsUpdateTitle: 'App Updates',
+      settingsUpdateTitle: 'App & Backend Updates',
       serverSwitcherTitle: 'Switch or manage servers',
       noServerSelected: 'No server configured',
       activeServerLabel: 'Connected Server',
@@ -85,7 +85,7 @@
       clipReceiveImageSub: 'Simpan screenshot dari desktop ke Pictures/MyServer dengan notifikasi.',
       clipAutoDelete: 'Hapus otomatis screenshot diterima',
       clipAutoDeleteSub: 'Hanya menghapus screenshot dari MyServer di Pictures/MyServer. Tidak menyentuh foto lain.',
-      settingsUpdateTitle: 'Pembaruan Aplikasi',
+      settingsUpdateTitle: 'Pembaruan Aplikasi & Backend',
       serverSwitcherTitle: 'Ganti atau kelola server',
       noServerSelected: 'Belum ada server',
       activeServerLabel: 'Server Aktif',
@@ -1392,6 +1392,7 @@
       if (androidState.activeServerId) {
         window.MyServerAndroidBridge.restoreSessionForServer(androidState.activeServerId);
       }
+      updateServerIndicators();
       applyAndroidTranslations();
       if (!androidState.servers.length) {
         document.getElementById('authOverlay')?.classList.remove('active');
@@ -1454,6 +1455,7 @@
     openSetupWizard,
     editServer,
     closeSetupWizard,
+    getActiveServer,
     getActiveServerId: () => androidState.activeServerId || '',
     setWizardStep,
     runWizardConnectionTest,
