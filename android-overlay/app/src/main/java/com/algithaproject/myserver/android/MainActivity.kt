@@ -71,6 +71,7 @@ import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsAnimationCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import org.json.JSONArray
@@ -467,6 +468,8 @@ class MainActivity : TauriActivity() {
 
     private var lastReportedKbRawPx = -1
     private var imeTrackerAttached = false
+    @Volatile
+    private var imeAnimating = false
     private var networkCallbackRegistered = false
     private var netRouteCallback: ConnectivityManager.NetworkCallback? = null
     private var lastNetworkTransportSig = ""
@@ -561,25 +564,93 @@ class MainActivity : TauriActivity() {
         if (imeTrackerAttached) return
         val decor = window?.decorView ?: return
         imeTrackerAttached = true
-        ViewCompat.setOnApplyWindowInsetsListener(decor) { v, insets ->
-            val wv = activeWebView
-            val rootInsets = ViewCompat.getRootWindowInsets(decor) ?: insets
-            val imeVisible = rootInsets.isVisible(WindowInsetsCompat.Type.ime())
-            val imeBottom = rootInsets.getInsets(WindowInsetsCompat.Type.ime()).bottom
-            var wvGapBelow = 0
-            if (wv != null && wv.height > 0 && decor.height > 0) {
-                val loc = IntArray(2)
-                wv.getLocationInWindow(loc)
-                wvGapBelow = maxOf(0, decor.height - (loc[1] + wv.height))
+        ViewCompat.setWindowInsetsAnimationCallback(
+            decor,
+            object : WindowInsetsAnimationCompat.Callback(DISPATCH_MODE_CONTINUE_ON_SUBTREE) {
+                override fun onStart(
+                    animation: WindowInsetsAnimationCompat,
+                    bounds: WindowInsetsAnimationCompat.BoundsCompat
+                ): WindowInsetsAnimationCompat.BoundsCompat {
+                    if ((animation.typeMask and WindowInsetsCompat.Type.ime()) != 0) {
+                        imeAnimating = true
+                    }
+                    return super.onStart(animation, bounds)
+                }
+
+                override fun onProgress(
+                    insets: WindowInsetsCompat,
+                    runningAnimations: MutableList<WindowInsetsAnimationCompat>
+                ): WindowInsetsCompat {
+                    val hasImeAnim = runningAnimations.any {
+                        (it.typeMask and WindowInsetsCompat.Type.ime()) != 0
+                    }
+                    if (!hasImeAnim) return insets
+                    val wv = activeWebView ?: return insets
+                    val imeBottom = insets.getInsets(WindowInsetsCompat.Type.ime()).bottom
+                    var wvGapBelow = 0
+                    if (wv.height > 0 && decor.height > 0) {
+                        val loc = IntArray(2)
+                        wv.getLocationInWindow(loc)
+                        wvGapBelow = maxOf(0, decor.height - (loc[1] + wv.height))
+                    }
+                    val rawKbPx = maxOf(0, imeBottom - wvGapBelow)
+                    if (rawKbPx != lastReportedKbRawPx && (rawKbPx == 0 || kotlin.math.abs(rawKbPx - lastReportedKbRawPx) >= 3)) {
+                        lastReportedKbRawPx = rawKbPx
+                        wv.evaluateJavascript(
+                            "if(window.__setNativeKeyboardRawPx){window.__setNativeKeyboardRawPx($rawKbPx,true);}",
+                            null
+                        )
+                    }
+                    return insets
+                }
+
+                override fun onEnd(animation: WindowInsetsAnimationCompat) {
+                    if ((animation.typeMask and WindowInsetsCompat.Type.ime()) != 0) {
+                        imeAnimating = false
+                        val wv = activeWebView ?: return
+                        val rootInsets = ViewCompat.getRootWindowInsets(decor)
+                        val imeVisible = rootInsets?.isVisible(WindowInsetsCompat.Type.ime()) == true
+                        val imeBottom = rootInsets?.getInsets(WindowInsetsCompat.Type.ime())?.bottom ?: 0
+                        var wvGapBelow = 0
+                        if (wv.height > 0 && decor.height > 0) {
+                            val loc = IntArray(2)
+                            wv.getLocationInWindow(loc)
+                            wvGapBelow = maxOf(0, decor.height - (loc[1] + wv.height))
+                        }
+                        val rawKbPx = if (imeVisible) maxOf(0, imeBottom - wvGapBelow) else 0
+                        lastReportedKbRawPx = rawKbPx
+                        wv.post {
+                            wv.evaluateJavascript(
+                                "if(window.__setNativeKeyboardRawPx){window.__setNativeKeyboardRawPx($rawKbPx,false);}",
+                                null
+                            )
+                        }
+                    }
+                    super.onEnd(animation)
+                }
             }
-            val rawKbPx = if (imeVisible) maxOf(0, imeBottom - wvGapBelow) else 0
-            if (rawKbPx != lastReportedKbRawPx) {
-                lastReportedKbRawPx = rawKbPx
-                wv?.post {
-                    wv.evaluateJavascript(
-                        "if(window.__setNativeKeyboardRawPx){window.__setNativeKeyboardRawPx($rawKbPx);}",
-                        null
-                    )
+        )
+        ViewCompat.setOnApplyWindowInsetsListener(decor) { v, insets ->
+            if (!imeAnimating) {
+                val wv = activeWebView
+                val rootInsets = ViewCompat.getRootWindowInsets(decor) ?: insets
+                val imeVisible = rootInsets.isVisible(WindowInsetsCompat.Type.ime())
+                val imeBottom = rootInsets.getInsets(WindowInsetsCompat.Type.ime()).bottom
+                var wvGapBelow = 0
+                if (wv != null && wv.height > 0 && decor.height > 0) {
+                    val loc = IntArray(2)
+                    wv.getLocationInWindow(loc)
+                    wvGapBelow = maxOf(0, decor.height - (loc[1] + wv.height))
+                }
+                val rawKbPx = if (imeVisible) maxOf(0, imeBottom - wvGapBelow) else 0
+                if (rawKbPx != lastReportedKbRawPx) {
+                    lastReportedKbRawPx = rawKbPx
+                    wv?.post {
+                        wv.evaluateJavascript(
+                            "if(window.__setNativeKeyboardRawPx){window.__setNativeKeyboardRawPx($rawKbPx,false);}",
+                            null
+                        )
+                    }
                 }
             }
             ViewCompat.onApplyWindowInsets(v, insets)
