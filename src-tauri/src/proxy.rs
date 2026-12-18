@@ -178,6 +178,7 @@ async fn forward_to_active_server(
         outgoing = outgoing.body(reqwest::Body::wrap_stream(req_stream));
     }
 
+    let mut effective_route = chosen_route.clone();
     let upstream = match outgoing.send().await {
         Ok(r) => r,
         Err(primary_err) => {
@@ -223,7 +224,10 @@ async fn forward_to_active_server(
                     )
                     .await;
                     match retry_req.send().await {
-                        Ok(r) => r,
+                        Ok(r) => {
+                            effective_route = alt_name.to_string();
+                            r
+                        }
                         Err(e2) => {
                             return (
                                 StatusCode::BAD_GATEWAY,
@@ -272,6 +276,10 @@ async fn forward_to_active_server(
         }
     }
 
+    if let Ok(hv) = HeaderValue::from_str(&effective_route) {
+        resp_builder = resp_builder.header(HeaderName::from_static("x-myserver-active-route"), hv);
+    }
+
     let stream = upstream.bytes_stream();
     let body = Body::from_stream(stream);
     resp_builder
@@ -293,6 +301,7 @@ pub async fn start_local_proxy(
         .port();
 
     let client = Client::builder()
+        .connect_timeout(Duration::from_millis(2200))
         .danger_accept_invalid_certs(true)
         .build()
         .map_err(|e| format!("Failed to create proxy HTTP client: {}", e))?;
@@ -308,7 +317,8 @@ pub async fn start_local_proxy(
         .allow_origin(AllowOrigin::mirror_request())
         .allow_credentials(true)
         .allow_methods(AllowMethods::mirror_request())
-        .allow_headers(AllowHeaders::mirror_request());
+        .allow_headers(AllowHeaders::mirror_request())
+        .expose_headers([HeaderName::from_static("x-myserver-active-route")]);
 
     let app = Router::new()
         .route("/_android/health", get(proxy_health))

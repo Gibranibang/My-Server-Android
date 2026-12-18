@@ -114,14 +114,18 @@ async fn resolve_active_server_route(
     let res = resolve_server_route(&active).await;
     {
         let mut cache = state.route_cache.write().await;
-        cache.insert(
-            res.server_id.clone(),
-            CachedRoute {
-                route_name: res.active_route.clone(),
-                base_url: res.active_base_url.clone(),
-                checked_at: Instant::now(),
-            },
-        );
+        if res.primary_ok || res.secondary_ok {
+            cache.insert(
+                res.server_id.clone(),
+                CachedRoute {
+                    route_name: res.active_route.clone(),
+                    base_url: res.active_base_url.clone(),
+                    checked_at: Instant::now(),
+                },
+            );
+        } else {
+            cache.remove(&res.server_id);
+        }
     }
     {
         let mut store = state.servers.write().await;

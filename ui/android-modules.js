@@ -629,26 +629,74 @@
     }
   }
 
-  async function resolveActiveRouteAndSync(silent = true) {
+  let _resolveRouteInFlight = null;
+  let _resolveRouteRetryTimer = null;
+  let _netChangedDebounceTimer = null;
+
+  function syncRouteFromHeader(hdrRoute) {
+    const clean = String(hdrRoute || '').trim().toLowerCase();
+    if (clean !== 'primary' && clean !== 'secondary') return;
+    const srv = getActiveServer();
+    if (!srv) return;
+    if (clean === 'secondary' && !srv.secondary_base_url) return;
+    const targetUrl = clean === 'secondary' ? srv.secondary_base_url : srv.base_url;
+    if (srv.active_route === clean && (!targetUrl || srv.active_base_url === targetUrl)) return;
+    srv.active_route = clean;
+    if (targetUrl) srv.active_base_url = targetUrl;
+    updateServerIndicators();
+  }
+
+  async function resolveActiveRouteAndSync(silent = true, allowRetry = true) {
     if (!androidState.activeServerId) return null;
-    try {
-      const res = await window.MyServerAndroidBridge.resolveActiveServerRoute();
-      if (res && res.server_id) {
-        const srv = androidState.servers.find((s) => s.id === res.server_id);
-        if (srv) {
-          srv.active_route = res.active_route;
-          srv.active_base_url = res.active_base_url;
+    if (_resolveRouteInFlight) return _resolveRouteInFlight;
+    _resolveRouteInFlight = (async () => {
+      try {
+        const res = await window.MyServerAndroidBridge.resolveActiveServerRoute();
+        if (res && res.server_id) {
+          const srv = androidState.servers.find((s) => s.id === res.server_id);
+          const prevRoute = srv ? srv.active_route : '';
+          if (srv) {
+            srv.active_route = res.active_route;
+            srv.active_base_url = res.active_base_url;
+          }
+          updateServerIndicators();
+          if (prevRoute && res.active_route && prevRoute !== res.active_route) {
+            if (typeof fetchDashboardSummary === 'function' && typeof authToken !== 'undefined' && authToken) {
+              fetchDashboardSummary(true);
+            }
+            if (typeof refreshServerManagerList === 'function') {
+              const smModal = document.getElementById('serverManagerModal');
+              if (smModal && smModal.classList.contains('active')) refreshServerManagerList();
+            }
+          }
+          if (allowRetry && !res.primary_ok && !res.secondary_ok) {
+            if (_resolveRouteRetryTimer) clearTimeout(_resolveRouteRetryTimer);
+            _resolveRouteRetryTimer = setTimeout(() => {
+              _resolveRouteRetryTimer = null;
+              resolveActiveRouteAndSync(true, false);
+            }, 1600);
+          }
         }
-        updateServerIndicators();
+        if (!silent && res) {
+          const label = res.active_route === 'secondary' ? 'WAN' : 'LAN';
+          notify(`Active route: ${label} (${res.active_base_url})`, 'info');
+        }
+        return res;
+      } catch (_) {
+        return null;
+      } finally {
+        _resolveRouteInFlight = null;
       }
-      if (!silent && res) {
-        const label = res.active_route === 'secondary' ? 'WAN' : 'LAN';
-        notify(`Active route: ${label} (${res.active_base_url})`, 'info');
-      }
-      return res;
-    } catch (_) {
-      return null;
-    }
+    })();
+    return _resolveRouteInFlight;
+  }
+
+  function onNetworkChanged() {
+    if (_netChangedDebounceTimer) clearTimeout(_netChangedDebounceTimer);
+    _netChangedDebounceTimer = setTimeout(() => {
+      _netChangedDebounceTimer = null;
+      resolveActiveRouteAndSync(true, true);
+    }, 260);
   }
 
   async function setServerRoutePref(serverId, pref) {
@@ -1390,9 +1438,25 @@
     }
   });
 
-  window.addEventListener('online', () => {
-    resolveActiveRouteAndSync(true);
+  window.addEventListener('online', onNetworkChanged);
+  window.addEventListener('offline', onNetworkChanged);
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) onNetworkChanged();
   });
+  try {
+    const netConn = navigator.connection || navigator.mozConnection || navigator.webkitConnection;
+    if (netConn && typeof netConn.addEventListener === 'function') {
+      netConn.addEventListener('change', onNetworkChanged);
+    }
+  } catch (_) {}
+  setInterval(() => {
+    if (!document.hidden && androidState.activeServerId) {
+      const active = getActiveServer();
+      if (active && active.secondary_base_url) {
+        resolveActiveRouteAndSync(true, false);
+      }
+    }
+  }, 35000);
 
   window.bootstrapAndroidShell = bootstrapAndroidShell;
   window.applyAndroidTranslations = applyAndroidTranslations;
@@ -1411,6 +1475,8 @@
     switchServer,
     setServerRoutePref,
     checkActiveServerRoute,
+    onNetworkChanged,
+    syncRouteFromHeader,
     deleteServer,
     openBackupView,
     refreshLocalBackupFolders,

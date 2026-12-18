@@ -17,6 +17,9 @@ import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
 import android.net.Uri
 import android.net.wifi.WifiManager
 import android.os.Build
@@ -53,7 +56,6 @@ import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
-import androidx.core.view.WindowInsetsAnimationCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import org.json.JSONArray
@@ -328,6 +330,8 @@ class MainActivity : TauriActivity() {
     override fun onResume() {
         super.onResume()
         activeWebView?.let { ensureFullscreenChromeClient(it) }
+        registerNetworkRouteTracker()
+        activeWebView?.postDelayed({ notifyWebViewNetworkChanged() }, 350L)
         if (remoteKeepAwakeActive || udpActive.get()) {
             acquireRemotePowerLocks()
         }
@@ -442,66 +446,131 @@ class MainActivity : TauriActivity() {
         }
     }
 
-    private var lastReportedKbInsetCss = -1
-    private var lastReportedKbAnimating = false
+    private var lastReportedKbRawPx = -1
     private var imeTrackerAttached = false
+    private var networkCallbackRegistered = false
+    private var netRouteCallback: ConnectivityManager.NetworkCallback? = null
+    private var lastNetworkTransportSig = ""
+    private val netChangeDebouncer = Runnable {
+        val wv = activeWebView ?: return@Runnable
+        wv.evaluateJavascript(
+            "if(window.MyServerAndroidUI&&window.MyServerAndroidUI.onNetworkChanged){window.MyServerAndroidUI.onNetworkChanged();}",
+            null
+        )
+    }
+
+    private fun readNetworkTransportSig(): String {
+        return try {
+            val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return ""
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                val active = cm.activeNetwork ?: return "NONE"
+                val caps = cm.getNetworkCapabilities(active) ?: return "NONE"
+                when {
+                    caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) -> "VPN:${active.networkHandle}"
+                    caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> "WIFI:${active.networkHandle}"
+                    caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> "ETH:${active.networkHandle}"
+                    caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> "CELL:${active.networkHandle}"
+                    else -> "OTHER:${active.networkHandle}"
+                }
+            } else {
+                @Suppress("DEPRECATION")
+                val info = cm.activeNetworkInfo
+                if (info != null && info.isConnected) "LEGACY:${info.type}" else "NONE"
+            }
+        } catch (_: Exception) {
+            ""
+        }
+    }
+
+    private fun notifyWebViewNetworkChanged() {
+        val wv = activeWebView ?: return
+        wv.removeCallbacks(netChangeDebouncer)
+        wv.postDelayed(netChangeDebouncer, 350L)
+    }
+
+    private fun registerNetworkRouteTracker() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N || networkCallbackRegistered) return
+        try {
+            val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
+            lastNetworkTransportSig = readNetworkTransportSig()
+            val cb = object : ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: Network) {
+                    val sig = readNetworkTransportSig()
+                    if (sig != lastNetworkTransportSig) {
+                        lastNetworkTransportSig = sig
+                        notifyWebViewNetworkChanged()
+                    }
+                }
+
+                override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
+                    val sig = readNetworkTransportSig()
+                    if (sig != lastNetworkTransportSig) {
+                        lastNetworkTransportSig = sig
+                        notifyWebViewNetworkChanged()
+                    }
+                }
+
+                override fun onLost(network: Network) {
+                    lastNetworkTransportSig = readNetworkTransportSig()
+                    notifyWebViewNetworkChanged()
+                }
+            }
+            cm.registerDefaultNetworkCallback(cb)
+            netRouteCallback = cb
+            networkCallbackRegistered = true
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun unregisterNetworkRouteTracker() {
+        val cb = netRouteCallback ?: return
+        netRouteCallback = null
+        networkCallbackRegistered = false
+        try {
+            activeWebView?.removeCallbacks(netChangeDebouncer)
+            val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            cm?.unregisterNetworkCallback(cb)
+        } catch (_: Exception) {
+        }
+    }
 
     private fun attachImeInsetsTracker() {
         if (imeTrackerAttached) return
         val decor = window?.decorView ?: return
         imeTrackerAttached = true
         ViewCompat.setOnApplyWindowInsetsListener(decor) { v, insets ->
-            val imeBottom = insets.getInsets(WindowInsetsCompat.Type.ime()).bottom
-            val navBottom = insets.getInsets(WindowInsetsCompat.Type.navigationBars()).bottom
-            dispatchKeyboardInsetCss(imeBottom, navBottom, animating = false)
-            ViewCompat.onApplyWindowInsets(v, insets)
-        }
-        ViewCompat.setWindowInsetsAnimationCallback(
-            decor,
-            object : WindowInsetsAnimationCompat.Callback(DISPATCH_MODE_CONTINUE_ON_SUBTREE) {
-                override fun onProgress(
-                    insets: WindowInsetsCompat,
-                    runningAnimations: MutableList<WindowInsetsAnimationCompat>
-                ): WindowInsetsCompat {
-                    val imeBottom = insets.getInsets(WindowInsetsCompat.Type.ime()).bottom
-                    val navBottom = insets.getInsets(WindowInsetsCompat.Type.navigationBars()).bottom
-                    dispatchKeyboardInsetCss(imeBottom, navBottom, animating = true)
-                    return insets
-                }
-
-                override fun onEnd(animation: WindowInsetsAnimationCompat) {
-                    super.onEnd(animation)
-                    val rootInsets = ViewCompat.getRootWindowInsets(decor) ?: return
-                    val imeBottom = rootInsets.getInsets(WindowInsetsCompat.Type.ime()).bottom
-                    val navBottom = rootInsets.getInsets(WindowInsetsCompat.Type.navigationBars()).bottom
-                    dispatchKeyboardInsetCss(imeBottom, navBottom, animating = false)
+            val wv = activeWebView
+            val rootInsets = ViewCompat.getRootWindowInsets(decor) ?: insets
+            val imeVisible = rootInsets.isVisible(WindowInsetsCompat.Type.ime())
+            val imeBottom = rootInsets.getInsets(WindowInsetsCompat.Type.ime()).bottom
+            var wvGapBelow = 0
+            if (wv != null && wv.height > 0 && decor.height > 0) {
+                val loc = IntArray(2)
+                wv.getLocationInWindow(loc)
+                wvGapBelow = maxOf(0, decor.height - (loc[1] + wv.height))
+            }
+            val rawKbPx = if (imeVisible) maxOf(0, imeBottom - wvGapBelow) else 0
+            if (rawKbPx != lastReportedKbRawPx) {
+                lastReportedKbRawPx = rawKbPx
+                wv?.post {
+                    wv.evaluateJavascript(
+                        "if(window.__setNativeKeyboardRawPx){window.__setNativeKeyboardRawPx($rawKbPx);}",
+                        null
+                    )
                 }
             }
-        )
-        ViewCompat.requestApplyInsets(decor)
-    }
-
-    private fun dispatchKeyboardInsetCss(imeBottomPx: Int, navBottomPx: Int, animating: Boolean = false) {
-        val rawKbPx = maxOf(0, imeBottomPx - navBottomPx)
-        val density = resources.displayMetrics.density.coerceAtLeast(1f)
-        val cssPx = Math.round(rawKbPx / density)
-        if (cssPx == lastReportedKbInsetCss && animating == lastReportedKbAnimating) return
-        lastReportedKbInsetCss = cssPx
-        lastReportedKbAnimating = animating
-        val animFlag = if (animating) "true" else "false"
-        val wv = activeWebView ?: return
-        wv.post {
-            wv.evaluateJavascript(
-                "if(window.__setNativeKeyboardInset){window.__setNativeKeyboardInset($cssPx,$animFlag);}",
-                null
-            )
+            ViewCompat.onApplyWindowInsets(v, insets)
         }
+        ViewCompat.requestApplyInsets(decor)
     }
 
     override fun onWebViewCreate(webView: WebView) {
         super.onWebViewCreate(webView)
         activeWebView = webView
-        webView.post { attachImeInsetsTracker() }
+        webView.post {
+            attachImeInsetsTracker()
+            registerNetworkRouteTracker()
+        }
         if (!backCallbackRegistered) {
             backCallbackRegistered = true
             onBackPressedDispatcher.addCallback(this, fullscreenBackCallback)
@@ -643,6 +712,7 @@ class MainActivity : TauriActivity() {
     }
 
     override fun onDestroy() {
+        unregisterNetworkRouteTracker()
         remoteKeepAwakeActive = false
         releaseRemotePowerLocks()
         stopDirectRemoteUdp()
