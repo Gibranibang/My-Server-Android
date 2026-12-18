@@ -51,7 +51,9 @@ import androidx.core.app.ActivityCompat
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
+import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsAnimationCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import org.json.JSONArray
@@ -440,9 +442,66 @@ class MainActivity : TauriActivity() {
         }
     }
 
+    private var lastReportedKbInsetCss = -1
+    private var lastReportedKbAnimating = false
+    private var imeTrackerAttached = false
+
+    private fun attachImeInsetsTracker() {
+        if (imeTrackerAttached) return
+        val decor = window?.decorView ?: return
+        imeTrackerAttached = true
+        ViewCompat.setOnApplyWindowInsetsListener(decor) { v, insets ->
+            val imeBottom = insets.getInsets(WindowInsetsCompat.Type.ime()).bottom
+            val navBottom = insets.getInsets(WindowInsetsCompat.Type.navigationBars()).bottom
+            dispatchKeyboardInsetCss(imeBottom, navBottom, animating = false)
+            ViewCompat.onApplyWindowInsets(v, insets)
+        }
+        ViewCompat.setWindowInsetsAnimationCallback(
+            decor,
+            object : WindowInsetsAnimationCompat.Callback(DISPATCH_MODE_CONTINUE_ON_SUBTREE) {
+                override fun onProgress(
+                    insets: WindowInsetsCompat,
+                    runningAnimations: MutableList<WindowInsetsAnimationCompat>
+                ): WindowInsetsCompat {
+                    val imeBottom = insets.getInsets(WindowInsetsCompat.Type.ime()).bottom
+                    val navBottom = insets.getInsets(WindowInsetsCompat.Type.navigationBars()).bottom
+                    dispatchKeyboardInsetCss(imeBottom, navBottom, animating = true)
+                    return insets
+                }
+
+                override fun onEnd(animation: WindowInsetsAnimationCompat) {
+                    super.onEnd(animation)
+                    val rootInsets = ViewCompat.getRootWindowInsets(decor) ?: return
+                    val imeBottom = rootInsets.getInsets(WindowInsetsCompat.Type.ime()).bottom
+                    val navBottom = rootInsets.getInsets(WindowInsetsCompat.Type.navigationBars()).bottom
+                    dispatchKeyboardInsetCss(imeBottom, navBottom, animating = false)
+                }
+            }
+        )
+        ViewCompat.requestApplyInsets(decor)
+    }
+
+    private fun dispatchKeyboardInsetCss(imeBottomPx: Int, navBottomPx: Int, animating: Boolean = false) {
+        val rawKbPx = maxOf(0, imeBottomPx - navBottomPx)
+        val density = resources.displayMetrics.density.coerceAtLeast(1f)
+        val cssPx = Math.round(rawKbPx / density)
+        if (cssPx == lastReportedKbInsetCss && animating == lastReportedKbAnimating) return
+        lastReportedKbInsetCss = cssPx
+        lastReportedKbAnimating = animating
+        val animFlag = if (animating) "true" else "false"
+        val wv = activeWebView ?: return
+        wv.post {
+            wv.evaluateJavascript(
+                "if(window.__setNativeKeyboardInset){window.__setNativeKeyboardInset($cssPx,$animFlag);}",
+                null
+            )
+        }
+    }
+
     override fun onWebViewCreate(webView: WebView) {
         super.onWebViewCreate(webView)
         activeWebView = webView
+        webView.post { attachImeInsetsTracker() }
         if (!backCallbackRegistered) {
             backCallbackRegistered = true
             onBackPressedDispatcher.addCallback(this, fullscreenBackCallback)
