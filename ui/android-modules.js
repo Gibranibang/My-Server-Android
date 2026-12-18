@@ -1412,8 +1412,9 @@
   }
 
   // Sync Android system status bar icons (black in Light Mode, white in Dark Mode, Item 3)
-  function syncNativeSystemBars() {
+  function syncNativeSystemBars(forceSync = false) {
     try {
+      if (!forceSync && document.documentElement.classList.contains('is-theme-vt')) return;
       const isLight = document.documentElement.getAttribute('data-theme') === 'light';
       if (window.MyServerNativeAndroid && typeof window.MyServerNativeAndroid.setSystemBarTheme === 'function') {
         window.MyServerNativeAndroid.setSystemBarTheme(isLight);
@@ -1421,11 +1422,13 @@
     } catch (_) {}
   }
 
-  new MutationObserver(syncNativeSystemBars).observe(document.documentElement, {
+  window.__syncNativeSystemBars = () => syncNativeSystemBars(true);
+
+  new MutationObserver(() => syncNativeSystemBars(false)).observe(document.documentElement, {
     attributes: true,
     attributeFilter: ['data-theme'],
   });
-  syncNativeSystemBars();
+  syncNativeSystemBars(true);
 
   // Persist active server credentials automatically on page hide / login change (Item 10)
   window.addEventListener('pagehide', () => {
