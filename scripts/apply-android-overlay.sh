@@ -119,6 +119,7 @@ if not has_view_content_query:
 
 app_el = root.find("application")
 if app_el is not None:
+    app_el.set(attr("largeHeap"), "true")
     app_el.set(attr("usesCleartextTraffic"), "true")
     app_el.set(attr("extractNativeLibs"), "true")
     app_el.set(attr("requestLegacyExternalStorage"), "true")

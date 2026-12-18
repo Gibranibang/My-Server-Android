@@ -1,17 +1,20 @@
 package com.algithaproject.myserver.android
 
 import android.Manifest
+import android.annotation.TargetApi
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.content.ComponentCallbacks2
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import android.content.res.Configuration
+import android.graphics.Bitmap
 import android.graphics.Color
 import android.hardware.Sensor
 import android.hardware.SensorEvent
@@ -21,32 +24,44 @@ import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.Uri
+import android.net.http.SslError
 import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
+import android.os.Message
 import android.os.Process
+import android.os.SystemClock
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
 import android.provider.MediaStore
 import android.system.Os
 import android.util.Base64
+import android.view.KeyEvent
 import android.view.Surface
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
+import android.webkit.ClientCertRequest
 import android.webkit.ConsoleMessage
 import android.webkit.GeolocationPermissions
+import android.webkit.HttpAuthHandler
 import android.webkit.JavascriptInterface
 import android.webkit.JsPromptResult
 import android.webkit.JsResult
 import android.webkit.MimeTypeMap
 import android.webkit.PermissionRequest
+import android.webkit.RenderProcessGoneDetail
+import android.webkit.SslErrorHandler
 import android.webkit.URLUtil
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
+import android.webkit.WebResourceError
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebView
+import android.webkit.WebViewClient
 import android.widget.FrameLayout
 import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
@@ -306,6 +321,7 @@ class MainActivity : TauriActivity() {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        installGlobalCrashDiagnostics()
         try {
             Os.setenv("MYSERVER_NATIVE_LIB_DIR", applicationInfo.nativeLibraryDir, true)
         } catch (_: Exception) {
@@ -329,7 +345,10 @@ class MainActivity : TauriActivity() {
 
     override fun onResume() {
         super.onResume()
-        activeWebView?.let { ensureFullscreenChromeClient(it) }
+        activeWebView?.let {
+            ensureFullscreenChromeClient(it)
+            ensureRecoveryWebViewClient(it)
+        }
         registerNetworkRouteTracker()
         activeWebView?.postDelayed({ notifyWebViewNetworkChanged() }, 350L)
         if (remoteKeepAwakeActive || udpActive.get()) {
@@ -452,11 +471,15 @@ class MainActivity : TauriActivity() {
     private var netRouteCallback: ConnectivityManager.NetworkCallback? = null
     private var lastNetworkTransportSig = ""
     private val netChangeDebouncer = Runnable {
+        if (isFinishing || isDestroyed) return@Runnable
         val wv = activeWebView ?: return@Runnable
-        wv.evaluateJavascript(
-            "if(window.MyServerAndroidUI&&window.MyServerAndroidUI.onNetworkChanged){window.MyServerAndroidUI.onNetworkChanged();}",
-            null
-        )
+        try {
+            wv.evaluateJavascript(
+                "if(window.MyServerAndroidUI&&window.MyServerAndroidUI.onNetworkChanged){window.MyServerAndroidUI.onNetworkChanged();}",
+                null
+            )
+        } catch (_: Exception) {
+        }
     }
 
     private fun readNetworkTransportSig(): String {
@@ -577,6 +600,13 @@ class MainActivity : TauriActivity() {
             onBackPressedDispatcher.addCallback(this, gamepadBackCallback)
         }
         webView.settings.textZoom = 100
+        webView.overScrollMode = View.OVER_SCROLL_NEVER
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            try {
+                webView.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false)
+            } catch (_: Exception) {
+            }
+        }
         webView.addJavascriptInterface(NativeAndroidBridge(this), "MyServerNativeAndroid")
 
         webView.setDownloadListener { url, _, contentDisposition, mimetype, _ ->
@@ -589,10 +619,197 @@ class MainActivity : TauriActivity() {
             startNativeDownload(url = url, filename = guessed, authToken = "")
         }
 
-        // Wry calls webView.setWebChromeClient(RustWebChromeClient) AFTER onWebViewCreate().
-        // Post onto the UI queue so we wrap RustWebChromeClient instead of being overwritten by it.
-        webView.post { ensureFullscreenChromeClient(webView) }
-        webView.postDelayed({ ensureFullscreenChromeClient(webView) }, 400L)
+        // Wry calls webView.setWebChromeClient/setWebViewClient AFTER onWebViewCreate().
+        // Post onto the UI queue so we wrap both clients instead of being overwritten by Wry.
+        webView.post {
+            ensureFullscreenChromeClient(webView)
+            ensureRecoveryWebViewClient(webView)
+        }
+        webView.postDelayed({
+            ensureFullscreenChromeClient(webView)
+            ensureRecoveryWebViewClient(webView)
+        }, 400L)
+    }
+
+    private var lastRendererRecoverMs: Long = 0L
+    private var crashHandlerInstalled: Boolean = false
+
+    private fun recordCrashDiagnostic(kind: String, details: String) {
+        try {
+            val f = File(filesDir, "last_crash_log.txt")
+            val line = "${System.currentTimeMillis()} [$kind] $details\n"
+            if (f.exists() && f.length() > 65_536L) {
+                f.writeText(line)
+            } else {
+                f.appendText(line)
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun installGlobalCrashDiagnostics() {
+        if (crashHandlerInstalled) return
+        crashHandlerInstalled = true
+        try {
+            val prevHandler = Thread.getDefaultUncaughtExceptionHandler()
+            Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
+                try {
+                    val stack = android.util.Log.getStackTraceString(throwable)
+                    recordCrashDiagnostic("uncaught:${thread.name}", stack)
+                } catch (_: Exception) {
+                }
+                prevHandler?.uncaughtException(thread, throwable)
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun ensureRecoveryWebViewClient(webView: WebView) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+        val current = try {
+            webView.webViewClient
+        } catch (_: Exception) {
+            null
+        }
+        if (current is RecoveryWebViewClient) return
+        webView.webViewClient = RecoveryWebViewClient(current)
+    }
+
+    @TargetApi(Build.VERSION_CODES.O)
+    private inner class RecoveryWebViewClient(
+        private val origClient: WebViewClient?
+    ) : WebViewClient() {
+        override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
+            return origClient?.shouldOverrideUrlLoading(view, request)
+                ?: super.shouldOverrideUrlLoading(view, request)
+        }
+
+        @Deprecated("Deprecated in Java")
+        @Suppress("DEPRECATION")
+        override fun shouldOverrideUrlLoading(view: WebView?, url: String?): Boolean {
+            return origClient?.shouldOverrideUrlLoading(view, url)
+                ?: super.shouldOverrideUrlLoading(view, url)
+        }
+
+        override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): WebResourceResponse? {
+            return origClient?.shouldInterceptRequest(view, request)
+                ?: super.shouldInterceptRequest(view, request)
+        }
+
+        @Deprecated("Deprecated in Java")
+        @Suppress("DEPRECATION")
+        override fun shouldInterceptRequest(view: WebView?, url: String?): WebResourceResponse? {
+            return origClient?.shouldInterceptRequest(view, url)
+                ?: super.shouldInterceptRequest(view, url)
+        }
+
+        override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
+            if (origClient != null) origClient.onPageStarted(view, url, favicon)
+            else super.onPageStarted(view, url, favicon)
+        }
+
+        override fun onPageFinished(view: WebView?, url: String?) {
+            if (origClient != null) origClient.onPageFinished(view, url)
+            else super.onPageFinished(view, url)
+        }
+
+        override fun onLoadResource(view: WebView?, url: String?) {
+            if (origClient != null) origClient.onLoadResource(view, url)
+            else super.onLoadResource(view, url)
+        }
+
+        override fun onPageCommitVisible(view: WebView?, url: String?) {
+            if (origClient != null) origClient.onPageCommitVisible(view, url)
+            else super.onPageCommitVisible(view, url)
+        }
+
+        override fun onReceivedError(view: WebView?, request: WebResourceRequest?, error: WebResourceError?) {
+            if (origClient != null) origClient.onReceivedError(view, request, error)
+            else super.onReceivedError(view, request, error)
+        }
+
+        @Deprecated("Deprecated in Java")
+        @Suppress("DEPRECATION")
+        override fun onReceivedError(view: WebView?, errorCode: Int, description: String?, failingUrl: String?) {
+            if (origClient != null) origClient.onReceivedError(view, errorCode, description, failingUrl)
+            else super.onReceivedError(view, errorCode, description, failingUrl)
+        }
+
+        override fun onReceivedHttpError(view: WebView?, request: WebResourceRequest?, errorResponse: WebResourceResponse?) {
+            if (origClient != null) origClient.onReceivedHttpError(view, request, errorResponse)
+            else super.onReceivedHttpError(view, request, errorResponse)
+        }
+
+        override fun onReceivedSslError(view: WebView?, handler: SslErrorHandler?, error: SslError?) {
+            if (origClient != null) origClient.onReceivedSslError(view, handler, error)
+            else super.onReceivedSslError(view, handler, error)
+        }
+
+        override fun onReceivedClientCertRequest(view: WebView?, request: ClientCertRequest?) {
+            if (origClient != null) origClient.onReceivedClientCertRequest(view, request)
+            else super.onReceivedClientCertRequest(view, request)
+        }
+
+        override fun onReceivedHttpAuthRequest(view: WebView?, handler: HttpAuthHandler?, host: String?, realm: String?) {
+            if (origClient != null) origClient.onReceivedHttpAuthRequest(view, handler, host, realm)
+            else super.onReceivedHttpAuthRequest(view, handler, host, realm)
+        }
+
+        override fun onFormResubmission(view: WebView?, dontResend: Message?, resend: Message?) {
+            if (origClient != null) origClient.onFormResubmission(view, dontResend, resend)
+            else super.onFormResubmission(view, dontResend, resend)
+        }
+
+        override fun doUpdateVisitedHistory(view: WebView?, url: String?, isReload: Boolean) {
+            if (origClient != null) origClient.doUpdateVisitedHistory(view, url, isReload)
+            else super.doUpdateVisitedHistory(view, url, isReload)
+        }
+
+        override fun onScaleChanged(view: WebView?, oldScale: Float, newScale: Float) {
+            if (origClient != null) origClient.onScaleChanged(view, oldScale, newScale)
+            else super.onScaleChanged(view, oldScale, newScale)
+        }
+
+        override fun onUnhandledKeyEvent(view: WebView?, event: KeyEvent?) {
+            if (origClient != null) origClient.onUnhandledKeyEvent(view, event)
+            else super.onUnhandledKeyEvent(view, event)
+        }
+
+        override fun onRenderProcessGone(view: WebView?, detail: RenderProcessGoneDetail?): Boolean {
+            val didCrash = try { detail?.didCrash() ?: false } catch (_: Exception) { false }
+            val prio = try { detail?.rendererPriorityAtExit() ?: -1 } catch (_: Exception) { -1 }
+            recordCrashDiagnostic("render_process_gone", "didCrash=$didCrash priority=$prio")
+
+            val nowMs = SystemClock.elapsedRealtime()
+            val shouldRecover = (nowMs - lastRendererRecoverMs) > 4000L
+            lastRendererRecoverMs = nowMs
+
+            if (view != null) {
+                try { (view.parent as? ViewGroup)?.removeView(view) } catch (_: Exception) {}
+                try { view.destroy() } catch (_: Exception) {}
+                if (activeWebView === view) activeWebView = null
+            }
+
+            if (shouldRecover && !isFinishing && !isDestroyed) {
+                runOnUiThread {
+                    try {
+                        Toast.makeText(this@MainActivity, "Recovering display session...", Toast.LENGTH_SHORT).show()
+                    } catch (_: Exception) {}
+                    try {
+                        recreate()
+                    } catch (_: Exception) {
+                        try {
+                            val relaunch = Intent(this@MainActivity, MainActivity::class.java).apply {
+                                addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION)
+                            }
+                            finish()
+                            startActivity(relaunch)
+                        } catch (_: Exception) {}
+                    }
+                }
+            }
+            return true
+        }
     }
 
     private fun ensureFullscreenChromeClient(webView: WebView) {
@@ -711,6 +928,16 @@ class MainActivity : TauriActivity() {
         airMouseDispRotCached = gyroDisplayRotationCached
     }
 
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
+            try {
+                activeWebView?.clearCache(false)
+            } catch (_: Exception) {
+            }
+        }
+    }
+
     override fun onDestroy() {
         unregisterNetworkRouteTracker()
         remoteKeepAwakeActive = false
@@ -719,6 +946,7 @@ class MainActivity : TauriActivity() {
         stopGyroSteerSensor()
         stopAirMouseSensor()
         exitCustomFullscreen()
+        activeWebView = null
         super.onDestroy()
     }
 

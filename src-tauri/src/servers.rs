@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 use std::fs;
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 use url::Url;
 use uuid::Uuid;
@@ -565,18 +566,32 @@ pub async fn probe_server_connection(input: ConnectionTestInput) -> ConnectionTe
     }
 }
 
+static PROBE_HTTP_CLIENT: OnceLock<Option<Client>> = OnceLock::new();
+
+fn shared_probe_client() -> Option<&'static Client> {
+    PROBE_HTTP_CLIENT
+        .get_or_init(|| {
+            Client::builder()
+                .danger_accept_invalid_certs(true)
+                .pool_max_idle_per_host(2)
+                .build()
+                .ok()
+        })
+        .as_ref()
+}
+
 async fn probe_route_health(base_url: &str, timeout_ms: u64) -> (bool, Option<u64>) {
-    let client = match Client::builder()
-        .timeout(Duration::from_millis(timeout_ms))
-        .danger_accept_invalid_certs(true)
-        .build()
-    {
-        Ok(c) => c,
-        Err(_) => return (false, None),
+    let Some(client) = shared_probe_client() else {
+        return (false, None);
     };
     let clean = base_url.trim_end_matches('/');
     let started = Instant::now();
-    match client.get(format!("{}/api/v1/health", clean)).send().await {
+    match client
+        .get(format!("{}/api/v1/health", clean))
+        .timeout(Duration::from_millis(timeout_ms))
+        .send()
+        .await
+    {
         Ok(resp) if resp.status().is_success() => {
             (true, Some(started.elapsed().as_millis() as u64))
         }
