@@ -316,6 +316,15 @@
     if (cancelBtn) cancelBtn.style.display = androidState.wizardCanCancel ? 'inline-flex' : 'none';
     const quickSaveBtn = document.getElementById('btnWizQuickSave');
     if (quickSaveBtn) quickSaveBtn.style.display = isEdit ? 'inline-flex' : 'none';
+    const next1Btn = document.getElementById('btnWizNext1');
+    if (next1Btn) next1Btn.style.display = isEdit ? 'none' : 'inline-flex';
+    const stepsBar = document.getElementById('wizardStepsBar');
+    if (stepsBar) stepsBar.style.display = isEdit ? 'none' : 'grid';
+    const actions1 = document.getElementById('wizardActionsStep1');
+    if (actions1) {
+      actions1.classList.toggle('is-edit-server', isEdit);
+      actions1.classList.toggle('has-cancel-add', !isEdit && Boolean(androidState.wizardCanCancel));
+    }
 
     const probeBox = document.getElementById('wizardProbeBox');
     if (probeBox) {

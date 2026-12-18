@@ -1,6 +1,6 @@
 [package]
 name = "myserver-android"
-version = "1.0.7"
+version = "1.0.8"
 description = "MyServer Native Android Client with Multi-Server & Native Backup"
 authors = ["Project Algitha"]
 license = "MIT"
