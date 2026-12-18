@@ -573,6 +573,10 @@ class MainActivity : TauriActivity() {
                 ): WindowInsetsAnimationCompat.BoundsCompat {
                     if ((animation.typeMask and WindowInsetsCompat.Type.ime()) != 0) {
                         imeAnimating = true
+                        activeWebView?.evaluateJavascript(
+                            "if(window.__setNativeKeyboardAnimating){window.__setNativeKeyboardAnimating(true);}",
+                            null
+                        )
                     }
                     return super.onStart(animation, bounds)
                 }
