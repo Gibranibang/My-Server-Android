@@ -7400,17 +7400,18 @@
     .app-frame,
     .app-frame.is-collapsed {
       display: block !important;
+      position: relative;
       width: 100% !important;
       height: auto !important;
       min-height: 100dvh !important;
       overflow: visible !important;
-      background: var(--canvas) !important;
+      background: transparent !important;
     }
     #app-frame.is-rubber-spring,
     .workspace-view.is-rubber-spring {
       transition: transform 280ms var(--ease-standard) !important;
     }
-    .app-shell { display: block !important; min-height: 100dvh; background: var(--canvas); }
+    .app-shell { display: block !important; min-height: 100dvh; background: transparent; }
     .main-area {
       display: flex !important;
       flex-direction: column !important;
@@ -7458,7 +7459,7 @@
     }
     @media (min-width: 880px) {
       .v3-topbar {
-        background: linear-gradient(to bottom, var(--canvas) 72%, transparent);
+        background: transparent;
       }
     }
     .v3-topbar-right { display: flex; align-items: center; gap: 8px; margin-left: auto; }
@@ -7508,17 +7509,21 @@
       background: linear-gradient(to top, transparent 0%, color-mix(in srgb, var(--canvas) 10%, transparent) 12%, color-mix(in srgb, var(--canvas) 30%, transparent) 28%, color-mix(in srgb, var(--canvas) 58%, transparent) 46%, color-mix(in srgb, var(--canvas) 84%, transparent) 66%, color-mix(in srgb, var(--canvas) 96%, transparent) 84%, var(--canvas) 95%);
     }
     .top-scrim.is-gallery-scrim {
-      height: calc(184px + env(safe-area-inset-top));
-      -webkit-backdrop-filter: blur(34px) saturate(1.32);
-      backdrop-filter: blur(34px) saturate(1.32);
-      -webkit-mask-image: linear-gradient(to top, transparent 0%, rgba(0, 0, 0, 0.04) 8%, rgba(0, 0, 0, 0.14) 17%, rgba(0, 0, 0, 0.32) 27%, rgba(0, 0, 0, 0.56) 38%, rgba(0, 0, 0, 0.78) 49%, rgba(0, 0, 0, 0.93) 60%, #000 72%, #000 100%);
-      mask-image: linear-gradient(to top, transparent 0%, rgba(0, 0, 0, 0.04) 8%, rgba(0, 0, 0, 0.14) 17%, rgba(0, 0, 0, 0.32) 27%, rgba(0, 0, 0, 0.56) 38%, rgba(0, 0, 0, 0.78) 49%, rgba(0, 0, 0, 0.93) 60%, #000 72%, #000 100%);
-      background: linear-gradient(to top, transparent 0%, color-mix(in srgb, var(--canvas) 5%, transparent) 9%, color-mix(in srgb, var(--canvas) 18%, transparent) 19%, color-mix(in srgb, var(--canvas) 42%, transparent) 30%, color-mix(in srgb, var(--canvas) 68%, transparent) 42%, color-mix(in srgb, var(--canvas) 88%, transparent) 54%, color-mix(in srgb, var(--canvas) 97%, transparent) 66%, var(--canvas) 76%);
+      height: calc(104px + env(safe-area-inset-top));
+      -webkit-backdrop-filter: blur(28px) saturate(1.26);
+      backdrop-filter: blur(28px) saturate(1.26);
+      -webkit-mask-image: linear-gradient(to top, transparent 0%, rgba(0, 0, 0, 0.08) 18%, rgba(0, 0, 0, 0.34) 38%, rgba(0, 0, 0, 0.72) 58%, #000 76%, #000 100%);
+      mask-image: linear-gradient(to top, transparent 0%, rgba(0, 0, 0, 0.08) 18%, rgba(0, 0, 0, 0.34) 38%, rgba(0, 0, 0, 0.72) 58%, #000 76%, #000 100%);
+      background: linear-gradient(to top, transparent 0%, color-mix(in srgb, var(--canvas) 10%, transparent) 22%, color-mix(in srgb, var(--canvas) 44%, transparent) 46%, color-mix(in srgb, var(--canvas) 82%, transparent) 72%, var(--canvas) 88%);
     }
     html[data-theme="dark"] .top-scrim.is-gallery-scrim {
-      -webkit-backdrop-filter: blur(38px) saturate(1.38);
-      backdrop-filter: blur(38px) saturate(1.38);
-      background: linear-gradient(to top, transparent 0%, color-mix(in srgb, var(--canvas) 8%, transparent) 9%, color-mix(in srgb, var(--canvas) 24%, transparent) 19%, color-mix(in srgb, var(--canvas) 50%, transparent) 30%, color-mix(in srgb, var(--canvas) 76%, transparent) 42%, color-mix(in srgb, var(--canvas) 92%, transparent) 54%, color-mix(in srgb, var(--canvas) 98%, transparent) 66%, var(--canvas) 74%);
+      -webkit-backdrop-filter: blur(32px) saturate(1.3);
+      backdrop-filter: blur(32px) saturate(1.3);
+      background: linear-gradient(to top, transparent 0%, color-mix(in srgb, var(--canvas) 14%, transparent) 22%, color-mix(in srgb, var(--canvas) 52%, transparent) 46%, color-mix(in srgb, var(--canvas) 86%, transparent) 72%, var(--canvas) 86%);
+    }
+    .v3-circle-btn.is-root-hidden {
+      opacity: 0;
+      pointer-events: none;
     }
     .top-scrim.is-scrolled { opacity: 1; }
     .dock-scrim {
@@ -9105,25 +9110,78 @@
     .gallery-date-group-hdr {
       position: sticky !important;
       top: calc(64px + env(safe-area-inset-top)) !important;
-      z-index: 56 !important;
+      z-index: 20 !important;
       display: flex !important;
       align-items: center !important;
       justify-content: space-between !important;
       margin: 4px 0 8px !important;
-      padding: 6px 2px 8px !important;
+      padding: 8px 0 !important;
       background: transparent !important;
       box-shadow: none !important;
       font-family: var(--font-display);
-      font-size: 16px !important;
+      font-size: 14px !important;
       font-weight: 800 !important;
       color: var(--ink) !important;
       letter-spacing: -0.015em;
     }
+    .gallery-date-group-hdr::before {
+      content: '';
+      position: absolute;
+      left: -24px;
+      right: -24px;
+      top: -18px;
+      bottom: -14px;
+      pointer-events: none;
+      z-index: -1;
+      opacity: 0;
+      transition: opacity 180ms var(--ease-in-out);
+      -webkit-backdrop-filter: blur(20px) saturate(1.22);
+      backdrop-filter: blur(20px) saturate(1.22);
+      -webkit-mask-image: linear-gradient(to bottom, transparent 0%, rgba(0, 0, 0, 0.55) 28%, rgba(0, 0, 0, 0.88) 52%, rgba(0, 0, 0, 0.35) 78%, transparent 100%);
+      mask-image: linear-gradient(to bottom, transparent 0%, rgba(0, 0, 0, 0.55) 28%, rgba(0, 0, 0, 0.88) 52%, rgba(0, 0, 0, 0.35) 78%, transparent 100%);
+      background: linear-gradient(to bottom, transparent 0%, color-mix(in srgb, var(--canvas) 54%, transparent) 38%, color-mix(in srgb, var(--canvas) 48%, transparent) 60%, transparent 100%);
+    }
+    #galleryView.is-gallery-scrolled .gallery-date-group-hdr::before {
+      opacity: 1;
+    }
+    .gallery-date-pill,
+    .gallery-timeline-pill {
+      display: inline-flex;
+      align-items: center;
+      border-radius: 999px;
+      background: color-mix(in srgb, var(--card) 88%, transparent) !important;
+      color: var(--ink) !important;
+      border: none !important;
+      box-shadow: 0 2px 10px rgba(15, 23, 42, 0.06);
+      -webkit-backdrop-filter: blur(16px) saturate(1.18);
+      backdrop-filter: blur(16px) saturate(1.18);
+    }
+    .gallery-date-pill {
+      padding: 6px 13px;
+      font-size: 14px;
+      font-weight: 800;
+      line-height: 1.2;
+    }
+    .gallery-timeline-pill {
+      padding: 6px 12px !important;
+      font-size: 12px !important;
+      font-weight: 700 !important;
+      color: var(--ink-muted) !important;
+    }
+    html[data-theme="dark"] .gallery-date-pill,
+    html[data-theme="dark"] .gallery-timeline-pill {
+      background: color-mix(in srgb, var(--card) 86%, transparent) !important;
+      border: 1px solid var(--line) !important;
+      box-shadow: 0 2px 12px rgba(0, 0, 0, 0.3);
+    }
     @media (min-width: 880px) {
+      .gallery-date-group-hdr::before {
+        display: none;
+      }
       .gallery-date-group-hdr {
-        background: linear-gradient(to bottom, color-mix(in srgb, var(--canvas) 94%, transparent) 72%, transparent) !important;
-        -webkit-backdrop-filter: blur(12px);
-        backdrop-filter: blur(12px);
+        background: transparent !important;
+        -webkit-backdrop-filter: none;
+        backdrop-filter: none;
       }
     }
 
@@ -12809,10 +12867,41 @@
       }
       .dock-cluster, .floating-dock, .dock-search-shell, .dock-search-bar-shadow, .dock-search-bridge, .dock-search-cap-right-wrap, .dock-search-cap-left-wrap, .dock-search-orb-shadow, .desktop-top-search, .dock-search-accent, .dock-search-form, .dock-search-results, .dock-search-backdrop, .dock-sliding-pill, .accordion-panel, .expand-card-body, .seg-btn, .dash-edit-shell, .dash-edit-bar, .widget-edit-bar, .account-switcher-backdrop, .account-switcher-popover, .account-switcher-popover .account-switcher-options-card { transition: none !important; }
     }
+    /* Ambient Background Engine Canvas & Appearance Controls */
+    #myserverAmbientBgCanvas {
+      position: fixed;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      display: block;
+      z-index: 0;
+      pointer-events: none;
+    }
+    .bg-range-slider {
+      width: 100%;
+      min-height: 28px;
+      margin: 2px 0 0;
+      accent-color: var(--brand-green);
+      cursor: pointer;
+    }
+    .bg-subcontrols-stack {
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      padding-top: 12px;
+    }
+    .bg-subcontrol-item {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      padding-top: 10px;
+      border-top: 1px solid var(--line);
+    }
   </style>
   <link rel="stylesheet" href="/android-modules.css">
 </head>
 <body>
+  <canvas id="myserverAmbientBgCanvas" aria-hidden="true"></canvas>
 
   <!-- Auth / First-Run Bootstrap Overlay -->
   <div class="auth-overlay" id="authOverlay">
@@ -13556,6 +13645,7 @@
               <p class="hero-sub" id="expHeroSub">My-Server · 0 items</p>
             </div>
             <button type="button" class="hero-pill" id="btnExpHeroRefresh" style="display: none;" onclick="refreshCurrentFolder()">Refresh</button>
+            <button type="button" class="hero-pill danger" id="btnExpEmptyTrash" style="display: none;" onclick="confirmEmptyTrash()">Empty Trash</button>
             <button type="button" class="hero-pill primary" id="btnExpHeroNew" onclick="openExplorerNewSheet()">+ New</button>
           </div>
 
@@ -14480,6 +14570,72 @@
               <div class="switch-info"><strong>Language</strong><span id="lblSettingsAppearanceSub">Interface &amp; mobile navigation labels</span></div>
               <button type="button" class="btn-sm" id="v3SettingsLangVal" onclick="toggleLanguage()">English</button>
             </div>
+            <div class="sheet-field-group" id="settingsBgThemeGroup">
+              <div class="sheet-field-head">
+                <div class="switch-info">
+                  <strong id="lblBgThemeTitle">Background Theme</strong>
+                  <span id="lblBgThemeSub">Ambient canvas rendered behind pages</span>
+                </div>
+                <span class="status-pill" id="lblBgThemeBadge">Soft Aurora Glow</span>
+              </div>
+              <span class="select-pill-wrap settings-select-full">
+                <select id="selBgTheme" class="settings-select" aria-label="Background Theme" onchange="onBgThemeChange(this.value)">
+                  <option value="off">Off</option>
+                  <option value="aurora" selected>Soft Aurora Glow</option>
+                  <option value="contour">Contour Lines</option>
+                  <option value="dotHorizon">Dot Horizon</option>
+                  <option value="matteGrain">Matte Grain + Radial</option>
+                  <option value="wavyDots">Nothing OS Wavy</option>
+                  <option value="heroDots">Nothing OS Hero Dots</option>
+                  <option value="rainRipple">Rain Ripple</option>
+                  <option value="ambient">Ambient Fade (0/1)</option>
+                  <option value="edgeRain">Edge Rain (0/1)</option>
+                </select>
+                <span class="select-pill-chevron" aria-hidden="true">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>
+                </span>
+              </span>
+              <div id="bgThemeDetailPanel" class="accordion-panel open">
+                <div class="accordion-inner">
+                  <div class="bg-subcontrols-stack">
+                    <div class="bg-subcontrol-item">
+                      <div class="sheet-field-head">
+                        <div class="switch-info"><strong>Background Opacity</strong><span>Intensity of the ambient layer</span></div>
+                        <span class="status-pill neutral mono tabular-nums" id="lblBgOpacityVal">44%</span>
+                      </div>
+                      <input type="range" id="rngBgOpacity" class="bg-range-slider" min="10" max="85" step="1" value="44" aria-label="Background Opacity" oninput="onBgOpacityInput(this.value)">
+                    </div>
+                    <div id="bgBinaryFontPanel" class="accordion-panel">
+                      <div class="accordion-inner">
+                        <div class="bg-subcontrols-stack" style="padding-top: 0;">
+                          <div class="bg-subcontrol-item">
+                            <div class="sheet-field-head">
+                              <div class="switch-info"><strong>Binary Font Style</strong><span>Glyph style for Ambient Fade &amp; Edge Rain</span></div>
+                            </div>
+                            <span class="select-pill-wrap settings-select-full">
+                              <select id="selBgFontStyle" class="settings-select" aria-label="Binary Font Style" onchange="onBgFontStyleChange(this.value)">
+                                <option value="doto" selected>Doto (Dot-Matrix)</option>
+                                <option value="mono">Mono</option>
+                              </select>
+                              <span class="select-pill-chevron" aria-hidden="true">
+                                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>
+                              </span>
+                            </span>
+                          </div>
+                          <div class="bg-subcontrol-item">
+                            <div class="sheet-field-head">
+                              <div class="switch-info"><strong>Binary Font Size</strong><span>Character scale for binary themes</span></div>
+                              <span class="status-pill neutral mono tabular-nums" id="lblBgFontSizeVal">13px</span>
+                            </div>
+                            <input type="range" id="rngBgFontSize" class="bg-range-slider" min="10" max="20" step="1" value="13" aria-label="Binary Font Size" oninput="onBgFontSizeInput(this.value)">
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
             <div class="switch-row">
               <div class="switch-info"><strong>Saved Servers</strong><span>Switch or manage connected hosts</span></div>
               <button type="button" class="btn-sm" onclick="window.MyServerAndroidUI?.openServerManagerModal?.()">Servers</button>
@@ -15003,9 +15159,10 @@
       <div class="modal-body">
         <p class="t-body" id="deleteConfirmMessage"></p>
       </div>
-      <div class="modal-footer">
-        <button type="button" class="btn btn-sec" id="btnKeepFile" onclick="closeDeleteConfirmModal()">Keep File</button>
-        <button type="button" class="btn btn-danger" id="btnConfirmDeleteItem" onclick="submitDelete()">Delete Item</button>
+      <div class="modal-footer settings-btn-flex-row">
+        <button type="button" class="btn btn-sec" id="btnKeepFile" onclick="closeDeleteConfirmModal()">Cancel</button>
+        <button type="button" class="btn btn-primary" id="btnConfirmTrashItem" onclick="submitDelete(false)">Move to Trash</button>
+        <button type="button" class="btn btn-danger" id="btnConfirmDeleteItem" onclick="submitDelete(true)">Delete Permanently</button>
       </div>
     </div>
   </div>
@@ -15715,6 +15872,7 @@
     </div>
   </div>
 
+  <script src="/static/vendor/myserver-ambient-bg.js"></script>
   <script>
     const TOKEN_STORAGE_KEY = 'myserver_auth_token';
     const ACCOUNT_VAULT_KEY = 'myserver_account_vault_v1';
@@ -15786,7 +15944,7 @@
         createAndCopy: 'Create & Copy Link', creating: 'Creating...', linkCopied: 'Link Copied',
         copyLink: 'Copy Link', openInNewTab: 'Open in New Tab', downloadFile: 'Download File',
         share: 'Share', rename: 'Rename', newName: 'New Name', openOnLaptop: 'Open on Desktop',
-        copyDesktop: 'Copy to Desktop', copiedDesktopToast: 'Copied to MyServer Desktop clipboard',
+        copyDesktop: 'Share to Desktop', copiedDesktopToast: 'Sent to My-Server Desktop',
         deleteItem: 'Delete Item', keepFile: 'Keep File',
         keepLink: 'Keep Link', revokeLink: 'Revoke Link', keepAccess: 'Keep Access',
         removeAccess: 'Remove Access', keepUser: 'Keep User', deleteUser: 'Delete User',
@@ -16046,7 +16204,7 @@
         createAndCopy: 'Buat & Salin Tautan', creating: 'Membuat...', linkCopied: 'Tautan Disalin',
         copyLink: 'Salin Tautan', openInNewTab: 'Buka di Tab Baru', downloadFile: 'Unduh Berkas',
         share: 'Bagikan', rename: 'Ganti Nama', newName: 'Nama Baru', openOnLaptop: 'Buka di Desktop',
-        copyDesktop: 'Salin ke Desktop', copiedDesktopToast: 'Disalin ke clipboard MyServer Desktop',
+        copyDesktop: 'Bagikan ke Desktop', copiedDesktopToast: 'Dikirim ke My-Server Desktop',
         deleteItem: 'Hapus Item', keepFile: 'Pertahankan Berkas',
         keepLink: 'Pertahankan Tautan', revokeLink: 'Cabut Tautan', keepAccess: 'Pertahankan Akses',
         removeAccess: 'Hapus Akses', keepUser: 'Pertahankan Akun', deleteUser: 'Hapus Akun',
@@ -16398,6 +16556,163 @@
           : '<path d="M13.2 9.6A5.6 5.6 0 0 1 6.4 2.8a5.8 5.8 0 1 0 6.8 6.8z"/>';
       }
       if (typeof v3SyncThemeBtn === 'function') v3SyncThemeBtn(Boolean(animateBtn));
+      if (typeof syncAmbientBgColorMode === 'function') syncAmbientBgColorMode();
+    }
+
+    const BG_THEME_STORAGE_KEY = 'myserver_bg_theme';
+    const BG_OPACITY_STORAGE_KEY = 'myserver_bg_opacity';
+    const BG_FONT_STYLE_STORAGE_KEY = 'myserver_bg_font_style';
+    const BG_FONT_SIZE_STORAGE_KEY = 'myserver_bg_font_size';
+    const BG_THEME_LABELS = {
+      off: 'Off',
+      aurora: 'Soft Aurora Glow',
+      contour: 'Contour Lines',
+      dotHorizon: 'Dot Horizon',
+      matteGrain: 'Matte Grain + Radial',
+      wavyDots: 'Nothing OS Wavy',
+      heroDots: 'Nothing OS Hero Dots',
+      rainRipple: 'Rain Ripple',
+      ambient: 'Ambient Fade (0/1)',
+      edgeRain: 'Edge Rain (0/1)'
+    };
+    let myServerAmbientBgInstance = null;
+
+    function clampBgNumber(val, min, max, fallback) {
+      const n = Number(val);
+      if (!Number.isFinite(n)) return fallback;
+      return Math.min(max, Math.max(min, Math.round(n)));
+    }
+
+    function readAmbientBgPrefs() {
+      let theme = 'aurora';
+      let opacity = 44;
+      let fontStyle = 'doto';
+      let fontSize = 13;
+      try {
+        const storedTheme = localStorage.getItem(BG_THEME_STORAGE_KEY);
+        if (storedTheme && Object.prototype.hasOwnProperty.call(BG_THEME_LABELS, storedTheme)) {
+          theme = storedTheme;
+        }
+        opacity = clampBgNumber(localStorage.getItem(BG_OPACITY_STORAGE_KEY) ?? 44, 10, 85, 44);
+        const storedFont = localStorage.getItem(BG_FONT_STYLE_STORAGE_KEY);
+        if (storedFont === 'mono' || storedFont === 'doto') fontStyle = storedFont;
+        fontSize = clampBgNumber(localStorage.getItem(BG_FONT_SIZE_STORAGE_KEY) ?? 13, 10, 20, 13);
+      } catch (e) {}
+      return { theme, opacity, fontStyle, fontSize };
+    }
+
+    function isReducedMotionPreferred() {
+      return Boolean(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+    }
+
+    function syncAmbientBgControlsUI(prefs) {
+      const p = prefs || readAmbientBgPrefs();
+      const selTheme = document.getElementById('selBgTheme');
+      if (selTheme && selTheme.value !== p.theme) selTheme.value = p.theme;
+      const badge = document.getElementById('lblBgThemeBadge');
+      if (badge) {
+        badge.textContent = BG_THEME_LABELS[p.theme] || 'Off';
+        badge.classList.toggle('neutral', p.theme === 'off');
+      }
+      const detailPanel = document.getElementById('bgThemeDetailPanel');
+      if (detailPanel) detailPanel.classList.toggle('open', p.theme !== 'off');
+      const rngOpacity = document.getElementById('rngBgOpacity');
+      if (rngOpacity && Number(rngOpacity.value) !== p.opacity) rngOpacity.value = String(p.opacity);
+      const lblOpacity = document.getElementById('lblBgOpacityVal');
+      if (lblOpacity) lblOpacity.textContent = p.opacity + '%';
+      const showBinary = p.theme === 'ambient' || p.theme === 'edgeRain';
+      const fontPanel = document.getElementById('bgBinaryFontPanel');
+      if (fontPanel) fontPanel.classList.toggle('open', showBinary);
+      const selFont = document.getElementById('selBgFontStyle');
+      if (selFont && selFont.value !== p.fontStyle) selFont.value = p.fontStyle;
+      const rngSize = document.getElementById('rngBgFontSize');
+      if (rngSize && Number(rngSize.value) !== p.fontSize) rngSize.value = String(p.fontSize);
+      const lblSize = document.getElementById('lblBgFontSizeVal');
+      if (lblSize) lblSize.textContent = p.fontSize + 'px';
+    }
+
+    function syncAmbientBgRuntimePause(themeId) {
+      if (!myServerAmbientBgInstance) return;
+      const activeTheme = themeId !== undefined ? themeId : readAmbientBgPrefs().theme;
+      const shouldPause = document.visibilityState === 'hidden' || isReducedMotionPreferred() || activeTheme === 'off';
+      if (shouldPause) myServerAmbientBgInstance.pause();
+      else myServerAmbientBgInstance.resume();
+    }
+
+    function syncAmbientBgColorMode() {
+      if (!myServerAmbientBgInstance) return;
+      const mode = document.documentElement.getAttribute('data-theme') === 'light' ? 'light' : 'dark';
+      myServerAmbientBgInstance.setOptions({ colorMode: mode });
+    }
+
+    function applyAmbientBgPrefs(prefs) {
+      syncAmbientBgControlsUI(prefs);
+      if (myServerAmbientBgInstance) {
+        const mode = document.documentElement.getAttribute('data-theme') === 'light' ? 'light' : 'dark';
+        myServerAmbientBgInstance.setOptions({
+          theme: prefs.theme,
+          colorMode: mode,
+          opacity: prefs.opacity / 100,
+          fontStyle: prefs.fontStyle,
+          fontSize: prefs.fontSize
+        });
+        syncAmbientBgRuntimePause(prefs.theme);
+      }
+    }
+
+    function onBgThemeChange(val) {
+      const prefs = readAmbientBgPrefs();
+      prefs.theme = Object.prototype.hasOwnProperty.call(BG_THEME_LABELS, val) ? val : 'aurora';
+      try { localStorage.setItem(BG_THEME_STORAGE_KEY, prefs.theme); } catch (e) {}
+      applyAmbientBgPrefs(prefs);
+    }
+
+    function onBgOpacityInput(val) {
+      const prefs = readAmbientBgPrefs();
+      prefs.opacity = clampBgNumber(val, 10, 85, 44);
+      try { localStorage.setItem(BG_OPACITY_STORAGE_KEY, String(prefs.opacity)); } catch (e) {}
+      applyAmbientBgPrefs(prefs);
+    }
+
+    function onBgFontStyleChange(val) {
+      const prefs = readAmbientBgPrefs();
+      prefs.fontStyle = val === 'mono' ? 'mono' : 'doto';
+      try { localStorage.setItem(BG_FONT_STYLE_STORAGE_KEY, prefs.fontStyle); } catch (e) {}
+      applyAmbientBgPrefs(prefs);
+    }
+
+    function onBgFontSizeInput(val) {
+      const prefs = readAmbientBgPrefs();
+      prefs.fontSize = clampBgNumber(val, 10, 20, 13);
+      try { localStorage.setItem(BG_FONT_SIZE_STORAGE_KEY, String(prefs.fontSize)); } catch (e) {}
+      applyAmbientBgPrefs(prefs);
+    }
+
+    function initMyServerAmbientBg() {
+      const prefs = readAmbientBgPrefs();
+      syncAmbientBgControlsUI(prefs);
+      const canvas = document.getElementById('myserverAmbientBgCanvas');
+      if (!canvas || !window.MyServerAmbientBg || typeof window.MyServerAmbientBg.mount !== 'function') return;
+      if (!myServerAmbientBgInstance) {
+        const mode = document.documentElement.getAttribute('data-theme') === 'light' ? 'light' : 'dark';
+        myServerAmbientBgInstance = window.MyServerAmbientBg.mount(canvas, {
+          theme: prefs.theme,
+          colorMode: mode,
+          opacity: prefs.opacity / 100,
+          fontStyle: prefs.fontStyle,
+          fontSize: prefs.fontSize,
+          paused: document.visibilityState === 'hidden' || isReducedMotionPreferred() || prefs.theme === 'off'
+        });
+        document.addEventListener('visibilitychange', () => syncAmbientBgRuntimePause());
+      } else {
+        applyAmbientBgPrefs(prefs);
+      }
+    }
+
+    if (document.readyState === 'loading') {
+      document.addEventListener('DOMContentLoaded', initMyServerAmbientBg);
+    } else {
+      initMyServerAmbientBg();
     }
 
     function t(key, vars) {
@@ -18463,11 +18778,17 @@
       const isGal = (typeof activeView !== 'undefined' && activeView === 'gallery');
       scrim.classList.toggle('is-gallery-scrim', isGal);
       let scTop = window.scrollY || document.documentElement.scrollTop || 0;
-      if (isGal) {
-        const galScroll = document.querySelector('#galleryView .content-scroll');
-        if (galScroll && galScroll.scrollTop > scTop) scTop = galScroll.scrollTop;
+      const views = document.querySelectorAll('.main-area > .workspace-view');
+      for (let i = 0; i < views.length; i += 1) {
+        if (views[i].style.display !== 'none') {
+          const sc = views[i].querySelector('.content-scroll');
+          if (sc && sc.scrollTop > scTop) scTop = sc.scrollTop;
+          break;
+        }
       }
       scrim.classList.toggle('is-scrolled', scTop > 12);
+      const galViewEl = document.getElementById('galleryView');
+      if (galViewEl) galViewEl.classList.toggle('is-gallery-scrolled', isGal && scTop > 12);
     }
 
     function setActiveView(viewName, isV3Back = false) {
@@ -18522,8 +18843,10 @@
       if (expEl) expEl.classList.toggle('has-subtab', viewName === 'shared-with-me');
       const expRefreshBtn = document.getElementById('btnExpHeroRefresh');
       if (expRefreshBtn) expRefreshBtn.style.display = viewName === 'shared-with-me' ? 'inline-flex' : 'none';
+      const expEmptyTrashBtn = document.getElementById('btnExpEmptyTrash');
+      if (expEmptyTrashBtn) expEmptyTrashBtn.style.display = (viewName === 'explorer' && currentPath === '.trash') ? 'inline-flex' : 'none';
       const expSelBtn = document.getElementById('btnExpToggleSelect');
-      if (expSelBtn) expSelBtn.style.display = (viewName === 'shared-with-me' || (viewName === 'explorer' && explorerSourceTab === 'phone')) ? 'none' : '';
+      if (expSelBtn) expSelBtn.style.display = viewName === 'shared-with-me' ? 'none' : '';
       if (typeof syncExplorerSourceBarVisibility === 'function') syncExplorerSourceBarVisibility();
       if (typeof refreshFastListScrubbers === 'function') {
         requestAnimationFrame(refreshFastListScrubbers);
@@ -20912,6 +21235,7 @@
     let dashWidgetMixLoaded = false;
     let dashWidgetMixSource = '';
     let dashSlideshowPaintSeq = 0;
+    let dashSlideshowVisibleSlide = null;
     let dashSlideshowRenderedKey = '';
     let dashSlideshowMixCache = null;
 
@@ -21355,6 +21679,7 @@
       const applyFrame = () => {
         if (applied || seq !== dashSlideshowPaintSeq) return;
         applied = true;
+        dashSlideshowVisibleSlide = slide;
         if (!animateSwap) {
           dashSlideshowActiveLayer = 0;
           imgA.src = thumbUrl;
@@ -21412,8 +21737,10 @@
         return;
       }
 
-      dashSlideshowSlides = buildDashSlideshowSlides();
-      if (!dashSlideshowSlides.length) {
+      const candidateSlides = buildDashSlideshowSlides();
+      if (!candidateSlides.length) {
+        dashSlideshowSlides = [];
+        dashSlideshowVisibleSlide = null;
         dashSlideshowRenderedKey = '';
         if (emptyEl) emptyEl.classList.add('visible');
         if (captionEl) captionEl.style.display = 'none';
@@ -21425,12 +21752,13 @@
 
       if (emptyEl) emptyEl.classList.remove('visible');
       if (captionEl) captionEl.style.display = 'flex';
-      const firstPath = dashSlideshowSlides[0]?.item?.relative_path || '';
-      const nextKey = `${getDashSlideshowSource()}|${dashSlideshowSlides.length}|${firstPath}`;
-      if (!forceRepaint && dashSlideshowRenderedKey === nextKey) {
+      const firstPath = candidateSlides[0]?.item?.relative_path || '';
+      const nextKey = `${getDashSlideshowSource()}|${candidateSlides.length}|${firstPath}`;
+      if (!forceRepaint && dashSlideshowRenderedKey === nextKey && dashSlideshowSlides.length) {
         syncDashGallerySlideshowLifecycle();
         return;
       }
+      dashSlideshowSlides = candidateSlides;
       dashSlideshowRenderedKey = nextKey;
       if (dashSlideshowIndex >= dashSlideshowSlides.length) dashSlideshowIndex = 0;
       paintDashSlideshowFrame(dashSlideshowSlides[dashSlideshowIndex], false);
@@ -21439,14 +21767,16 @@
 
     function handleDashGallerySlideshowClick() {
       if (dashEditMode === true) return;
-      if (dashSlideshowSlides.length > 0) {
-        const cur = dashSlideshowSlides[dashSlideshowIndex] || dashSlideshowSlides[0];
-        if (cur && cur.item) {
-          viewerMediaList = dashSlideshowSlides.map((s) => s.item).filter(Boolean);
-          galleryImages = viewerMediaList;
-          handleItemOpen(cur.item);
-          return;
-        }
+      const cur = (dashSlideshowVisibleSlide && dashSlideshowVisibleSlide.item)
+        ? dashSlideshowVisibleSlide
+        : (dashSlideshowSlides[dashSlideshowIndex] || dashSlideshowSlides[0]);
+      if (cur && cur.item) {
+        const list = dashSlideshowSlides.map((s) => s.item).filter(Boolean);
+        if (!list.some((x) => x.relative_path === cur.item.relative_path)) list.unshift(cur.item);
+        viewerMediaList = list;
+        galleryImages = viewerMediaList;
+        handleItemOpen(cur.item);
+        return;
       }
       openGalleryView();
     }
@@ -22015,7 +22345,7 @@
       explorerSourceTab = next;
       if (typeof exitExplorerSelectMode === 'function') exitExplorerSelectMode();
       const expSelBtn = document.getElementById('btnExpToggleSelect');
-      if (expSelBtn) expSelBtn.style.display = next === 'phone' ? 'none' : '';
+      if (expSelBtn) expSelBtn.style.display = '';
       syncExplorerSourceBarVisibility();
       updateWritableControls();
       if (next === 'phone') {
@@ -22026,6 +22356,8 @@
         setCenterState('none');
         renderItems();
       }
+      if (typeof syncExplorerClipboardUi === 'function') syncExplorerClipboardUi();
+      if (typeof v3SyncShell === 'function') v3SyncShell(activeView || 'explorer', true);
     }
 
     function renderPhoneBreadcrumbs() {
@@ -22157,6 +22489,96 @@
       renderPhoneBreadcrumbs();
       setCenterState('none');
       renderItems();
+      if (typeof syncExplorerClipboardUi === 'function') syncExplorerClipboardUi();
+      if (typeof v3SyncShell === 'function') v3SyncShell(activeView || 'explorer', true);
+    }
+
+    const LOCAL_PINS_KEY = 'myserver_local_pins_v1';
+    function getLocalPinnedFolders() {
+      try {
+        const raw = JSON.parse(localStorage.getItem(LOCAL_PINS_KEY) || '[]');
+        return Array.isArray(raw) ? raw : [];
+      } catch (_) { return []; }
+    }
+    function isLocalFolderPinned(p) {
+      return getLocalPinnedFolders().some((x) => x && x.path === p);
+    }
+    function toggleLocalPinFolder(item) {
+      if (!item || !item.is_dir || !item.path) return;
+      const list = getLocalPinnedFolders();
+      const idx = list.findIndex((x) => x && x.path === item.path);
+      if (idx >= 0) {
+        list.splice(idx, 1);
+        showToast('Unpinned', item.name || item.path, 'ok');
+      } else {
+        list.push({ path: item.path, name: item.name || item.path.split('/').pop() });
+        showToast('Pinned', item.name || item.path, 'ok');
+      }
+      try { localStorage.setItem(LOCAL_PINS_KEY, JSON.stringify(list)); } catch (_) {}
+    }
+
+    function openLocalDetailsModal(item) {
+      closeAllPopovers();
+      const body = document.getElementById('actionSheetBody');
+      if (!body || !item) return;
+      const d = window.MyServerAndroidBridge?.localFiles?.getDetails(item.path) || {};
+      const dims = (d.width && d.height) ? `${d.width} × ${d.height} px` : '';
+      const dur = d.duration_sec ? `${Math.floor(d.duration_sec / 60)}m ${d.duration_sec % 60}s` : '';
+      const rows = [
+        ['Name', d.name || item.name || '-'],
+        ['Type', item.is_dir ? 'Folder' : (d.mime || 'File')],
+        [item.is_dir ? 'Items' : 'Size', item.is_dir ? String(d.child_count ?? '-') : formatBytes(d.size ?? item.size ?? 0)],
+        ['Modified', formatDate(d.mtime || item.mtime)],
+        ...(dims ? [['Dimensions', dims]] : []),
+        ...(dur ? [['Duration', dur]] : []),
+        ['Path', d.path || item.path || '-'],
+      ];
+      body.innerHTML = `
+        <div class="sheet-handle"></div>
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:10px;">
+          <h2 style="margin:0;font-size:18px;font-weight:800;color:var(--ink);">Details</h2>
+          <button type="button" class="icon-sm-btn" onclick="closeActionSheet()" aria-label="Close">
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M18 6 6 18M6 6l12 12"/></svg>
+          </button>
+        </div>
+        <div style="display:flex;flex-direction:column;">
+          ${rows.map(([k, v]) => `<div class="switch-row" style="padding:10px 0;"><span class="t-meta" style="min-width:90px;">${escapeHtml(k)}</span><span class="t-body allow-text-select" style="text-align:right;word-break:break-all;font-size:13px;">${escapeHtml(v)}</span></div>`).join('')}
+        </div>
+        <div class="settings-btn-flex-row" style="margin-top:12px;">
+          <button type="button" class="btn btn-sec" onclick="closeActionSheet()">Close</button>
+        </div>
+      `;
+      body.scrollTop = 0;
+      document.getElementById('actionSheetBackdrop').classList.add('active');
+    }
+
+    const _localThumbQueue = [];
+    let _localThumbBusy = false;
+    function queueLocalThumb(filePath, badgeEl, fallbackSvg, sizePx) {
+      if (!filePath || !badgeEl) return;
+      _localThumbQueue.push({ filePath, badgeEl, fallbackSvg, sizePx: sizePx || 160 });
+      if (!_localThumbBusy) pumpLocalThumbQueue();
+    }
+    function pumpLocalThumbQueue() {
+      if (!_localThumbQueue.length) { _localThumbBusy = false; return; }
+      _localThumbBusy = true;
+      const job = _localThumbQueue.shift();
+      setTimeout(() => {
+        try {
+          if (job.badgeEl && job.badgeEl.isConnected) {
+            const dataUri = window.MyServerAndroidBridge?.localFiles?.getThumbnail?.(job.filePath, job.sizePx) || '';
+            if (dataUri) {
+              const img = document.createElement('img');
+              img.src = dataUri;
+              img.alt = '';
+              img.onerror = () => { job.badgeEl.innerHTML = job.fallbackSvg; };
+              job.badgeEl.innerHTML = '';
+              job.badgeEl.appendChild(img);
+            }
+          }
+        } catch (_) {}
+        pumpLocalThumbQueue();
+      }, 16);
     }
 
     function openLocalFolderCreateModal() {
@@ -22307,6 +22729,25 @@
           showToast(`Uploaded "${d.name || 'file'}" to server`, 'success');
         } else {
           showToast(d.error || 'Upload failed', 'error');
+        }
+      });
+      window.addEventListener('myserver-local-transfer-done', async (ev) => {
+        const d = ev && ev.detail ? ev.detail : {};
+        if (d.direction === 'server_to_phone') {
+          if (d.ok && window._pendingServerToPhoneCutPaths && window._pendingServerToPhoneCutPaths.length && Array.isArray(d.downloaded_paths) && d.downloaded_paths.length) {
+            const toTrash = d.downloaded_paths.slice();
+            window._pendingServerToPhoneCutPaths = null;
+            try {
+              await authFetch(`${backendOrigin}/api/v1/storage/delete`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ paths: toTrash, permanent: false }),
+              });
+            } catch (_) {}
+          }
+          if (activeView === 'explorer' && explorerSourceTab === 'phone') navigatePhonePath(phoneCurrentPath || phoneRootPath);
+        } else if (d.direction === 'phone_to_server') {
+          if (activeView === 'explorer' && explorerSourceTab === 'server') refreshCurrentFolder();
         }
       });
     }
@@ -22951,6 +23392,9 @@
         img.loading = 'lazy';
         img.onerror = () => { badge.innerHTML = ico.svg; };
         badge.appendChild(img);
+      } else if (!isSelected && item && item.is_local && !item.is_dir && (isImageExtension(item.extension) || isVideoExtension(item.extension))) {
+        badge.innerHTML = ico.svg;
+        queueLocalThumb(item.path, badge, ico.svg, Math.min(200, sizePx || 160));
       } else if (!isSelected && item && !item.is_local && !item.is_dir && isVideoExtension(item.extension)) {
         const img = document.createElement('img');
         img.src = withAuthToken(`${backendOrigin}/api/v1/storage/thumbnail?path=${encodeURIComponent(item.relative_path)}&size=${sizePx}${thumbMParam}&v=4`);
@@ -22966,10 +23410,11 @@
 
     function createGridCard(item) {
       const card = document.createElement('div');
-      const isSelected = explorerSelectedPaths.has(item.relative_path);
+      const itemKey = item.is_local ? item.path : item.relative_path;
+      const isSelected = explorerSelectedPaths.has(itemKey);
       card.className = 'file-card' + (isSelected ? ' is-selected selected' : '');
-      if (item.relative_path) card.dataset.relPath = item.relative_path;
-      if (explorerClipboard && explorerClipboard.op === 'cut' && explorerClipboard.paths.includes(item.relative_path)) card.classList.add('is-cut');
+      if (itemKey) card.dataset.relPath = itemKey;
+      if (explorerClipboard && explorerClipboard.op === 'cut' && explorerClipboard.paths.includes(itemKey)) card.classList.add('is-cut');
       card.tabIndex = 0;
       attachExplorerTouchLongPress(card, item);
 
@@ -23001,8 +23446,8 @@
       body.onclick = (e) => {
         e.stopPropagation();
         if (card.dataset.lpJustFired === '1') { card.dataset.lpJustFired = ''; return; }
-        if (activeView === 'explorer' && currentPath !== '.trash' && item.relative_path && (explorerSelectMode || e.ctrlKey || e.metaKey)) {
-          toggleExplorerItemSelection(item.relative_path);
+        if (activeView === 'explorer' && currentPath !== '.trash' && itemKey && (explorerSelectMode || e.ctrlKey || e.metaKey)) {
+          toggleExplorerItemSelection(itemKey);
           return;
         }
         handleItemOpen(item);
@@ -23011,8 +23456,8 @@
 
       card.onclick = (e) => {
         if (card.dataset.lpJustFired === '1') { card.dataset.lpJustFired = ''; return; }
-        if (activeView === 'explorer' && currentPath !== '.trash' && item.relative_path && (explorerSelectMode || (e && (e.ctrlKey || e.metaKey)))) {
-          toggleExplorerItemSelection(item.relative_path);
+        if (activeView === 'explorer' && currentPath !== '.trash' && itemKey && (explorerSelectMode || (e && (e.ctrlKey || e.metaKey)))) {
+          toggleExplorerItemSelection(itemKey);
           return;
         }
         handleItemOpen(item);
@@ -23026,10 +23471,11 @@
 
     function createListRow(item) {
       const row = document.createElement('div');
-      const isSelected = explorerSelectedPaths.has(item.relative_path);
+      const itemKey = item.is_local ? item.path : item.relative_path;
+      const isSelected = explorerSelectedPaths.has(itemKey);
       row.className = 'file-card list-row' + (isSelected ? ' is-selected selected' : '');
-      if (item.relative_path) row.dataset.relPath = item.relative_path;
-      if (explorerClipboard && explorerClipboard.op === 'cut' && explorerClipboard.paths.includes(item.relative_path)) row.classList.add('is-cut');
+      if (itemKey) row.dataset.relPath = itemKey;
+      if (explorerClipboard && explorerClipboard.op === 'cut' && explorerClipboard.paths.includes(itemKey)) row.classList.add('is-cut');
       row.tabIndex = 0;
       attachExplorerTouchLongPress(row, item);
 
@@ -23048,6 +23494,9 @@
         img.loading = 'lazy';
         img.onerror = () => { badge.innerHTML = ico.svg; };
         badge.appendChild(img);
+      } else if (!isSelected && item.is_local && !item.is_dir && (isImageExtension(item.extension) || isVideoExtension(item.extension))) {
+        badge.innerHTML = ico.svg;
+        queueLocalThumb(item.path, badge, ico.svg, 128);
       } else {
         badge.innerHTML = ico.svg;
       }
@@ -23068,8 +23517,8 @@
       mainBtn.onclick = (e) => {
         e.stopPropagation();
         if (row.dataset.lpJustFired === '1') { row.dataset.lpJustFired = ''; return; }
-        if (activeView === 'explorer' && currentPath !== '.trash' && item.relative_path && (explorerSelectMode || e.ctrlKey || e.metaKey)) {
-          toggleExplorerItemSelection(item.relative_path);
+        if (activeView === 'explorer' && currentPath !== '.trash' && itemKey && (explorerSelectMode || e.ctrlKey || e.metaKey)) {
+          toggleExplorerItemSelection(itemKey);
           return;
         }
         handleItemOpen(item);
@@ -23086,8 +23535,8 @@
 
       row.onclick = (e) => {
         if (row.dataset.lpJustFired === '1') { row.dataset.lpJustFired = ''; return; }
-        if (activeView === 'explorer' && currentPath !== '.trash' && item.relative_path && (explorerSelectMode || (e && (e.ctrlKey || e.metaKey)))) {
-          toggleExplorerItemSelection(item.relative_path);
+        if (activeView === 'explorer' && currentPath !== '.trash' && itemKey && (explorerSelectMode || (e && (e.ctrlKey || e.metaKey)))) {
+          toggleExplorerItemSelection(itemKey);
           return;
         }
         handleItemOpen(item);
@@ -23139,13 +23588,47 @@
 
     // Role-filtered Actions (Desktop Popover / Mobile Bottom Sheet)
     function buildActionsForItem(item) {
+      if (activeView === 'explorer' && currentPath === '.trash' && !item.is_local) {
+        return [
+          { id: 'restore', label: currentLang === 'id' ? 'Pulihkan' : 'Restore', fn: () => restoreTrashItems([item.relative_path]) },
+          { id: 'delete', label: currentLang === 'id' ? 'Hapus Permanen' : 'Delete Permanently', danger: true, fn: () => openDeleteConfirm(item) },
+        ];
+      }
       if (item && item.is_local) {
         const localActs = [];
         if (!item.is_dir) {
-          localActs.push({ id: 'share', label: 'Share', fn: () => window.MyServerAndroidBridge?.localFiles?.shareFile(item.path) });
-          localActs.push({ id: 'upload_server', label: 'Upload to Server', fn: () => uploadLocalFileToCurrentServer(item) });
+          localActs.push({ id: 'share', label: currentLang === 'id' ? 'Bagikan' : 'Share', fn: () => window.MyServerAndroidBridge?.localFiles?.shareFile(item.path) });
+          localActs.push({ id: 'upload_server', label: currentLang === 'id' ? 'Upload ke Server' : 'Upload to Server', fn: () => uploadLocalFileToCurrentServer(item) });
+        } else {
+          const pinned = isLocalFolderPinned(item.path);
+          localActs.push({ id: 'pin_favorite', label: pinned ? (t('unpinFavorite') || 'Unpin') : (t('pinFavorite') || 'Pin Favorite'), fn: () => toggleLocalPinFolder(item) });
         }
+        localActs.push({ id: 'select', label: t('selectMode') || 'Select', fn: () => enterExplorerSelectMode(item.path) });
+        localActs.push({ id: 'copy', label: t('copyAction') || 'Copy', fn: () => copyExplorerItems([item.path]) });
+        localActs.push({ id: 'cut', label: t('cutAction') || 'Move', fn: () => cutExplorerItems([item.path]) });
+        localActs.push({ id: 'duplicate', label: t('duplicateAction') || 'Duplicate', fn: () => {
+          const res = window.MyServerAndroidBridge?.localFiles?.duplicateItem(item.path);
+          if (res && res.ok) { showToast('Duplicated', res.name || item.name, 'ok'); navigatePhonePath(phoneCurrentPath || phoneRootPath); }
+          else showToast('Duplicate failed', (res && res.error) || 'Failed', 'err');
+        }});
         localActs.push({ id: 'rename', label: t('rename') || 'Rename', fn: () => openLocalRenameModal(item) });
+        if (!item.is_dir && String(item.name || '').toLowerCase().endsWith('.zip')) {
+          localActs.push({ id: 'extract_zip', label: t('extractZip') || 'Extract ZIP', fn: () => {
+            const res = window.MyServerAndroidBridge?.localFiles?.extractZip(item.path, phoneCurrentPath || phoneRootPath);
+            if (res && res.ok) { showToast('Extracted', `${res.extracted || 0} file(s)`, 'ok'); navigatePhonePath(phoneCurrentPath || phoneRootPath); }
+            else showToast('Extract failed', (res && res.error) || 'Failed', 'err');
+          }});
+        }
+        localActs.push({ id: 'compress_zip', label: t('compressToZip') || 'Compress to ZIP', fn: () => {
+          const res = window.MyServerAndroidBridge?.localFiles?.compressItems([item.path], `${item.name}.zip`, phoneCurrentPath || phoneRootPath);
+          if (res && res.ok) { showToast('Compressed', res.name || 'archive.zip', 'ok'); navigatePhonePath(phoneCurrentPath || phoneRootPath); }
+          else showToast('Compress failed', (res && res.error) || 'Failed', 'err');
+        }});
+        localActs.push({ id: 'details', label: t('detailsAction') || 'Details', fn: () => openLocalDetailsModal(item) });
+        localActs.push({ id: 'copy_desktop', label: currentLang === 'id' ? 'Bagikan ke Desktop' : 'Share to Desktop', fn: () => launchDesktopTargetFlow(item, 'share_save') });
+        if (!item.is_dir) {
+          localActs.push({ id: 'open_windows_explorer', label: t('openOnLaptop') || 'Open on Desktop', fn: () => launchDesktopTargetFlow(item, 'open') });
+        }
         localActs.push({ id: 'delete', label: t('deleteItem') || 'Delete', danger: true, fn: () => openLocalDeleteConfirm(item) });
         return localActs;
       }
@@ -23230,6 +23713,7 @@
         compress_zip: '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z"/><path d="M14 2v6h6"/><path d="M10 12h4v4h-4Z"/></svg>',
         extract_zip: '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z"/><path d="M14 2v6h6"/><path d="M12 18v-6m0 0-2 2m2-2 2 2"/></svg>',
         details: '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4m0-4h.01"/></svg>',
+        restore: '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/></svg>',
         delete: '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M6 6l1 14a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-14"/></svg>'
       };
       return map[id] || map.details;
@@ -23296,6 +23780,17 @@
             </div>
           </div>
         ` : '';
+        const pins = getLocalPinnedFolders();
+        const pinsHtml = pins.length ? `
+          <div class="sheet-field-group">
+            <div class="sheet-field-head">
+              <div class="switch-info"><strong>Pinned Phone Folders</strong><span>Quick jump to saved local folders</span></div>
+            </div>
+            <div class="chip-strip">
+              ${pins.map((pf) => `<button type="button" class="btn-sm" data-pin-path="${escapeHtml(pf.path)}" onclick="closeActionSheet(); navigatePhonePath(this.dataset.pinPath);">${escapeHtml(pf.name || pf.path)}</button>`).join('')}
+            </div>
+          </div>
+        ` : '';
         body.innerHTML = `
           <div class="sheet-handle"></div>
           <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:8px;">
@@ -23315,6 +23810,7 @@
             </div>
           </div>
           ${rootsHtml}
+          ${pinsHtml}
           <div class="switch-row">
             <div class="switch-info"><strong>Show Hidden Files</strong><span>Display dotfiles starting with .</span></div>
             <label class="toggle-pill-wrap" aria-label="Show hidden files">
@@ -23771,6 +24267,13 @@
       }
 
       function dispatchTarget(deviceId, deviceName, ownerUsername) {
+        if (item && item.is_local) {
+          const mode = isShareMode ? 'share' : 'open';
+          const res = window.MyServerAndroidBridge?.localFiles?.relayToDesktop(item.path, mode, deviceId || '', ownerUsername || '', backendOrigin, authToken);
+          if (res && res.ok) showToast(isShareMode ? 'Sharing to Desktop' : 'Opening on Desktop', item.name || 'file', 'ok');
+          else showToast('Failed', (res && res.error) || 'Desktop relay unavailable', 'err');
+          return;
+        }
         if (isShareMode) {
           dispatchShareItemToDesktop(item, deviceId, deviceName, ownerUsername);
         } else {
@@ -23781,7 +24284,7 @@
       function renderPickerList() {
         if (titleEl) {
           titleEl.textContent = isShareMode
-            ? (currentLang === 'id' ? 'Salin ke Desktop' : 'Copy to Desktop')
+            ? (currentLang === 'id' ? 'Bagikan ke Desktop' : 'Share to Desktop')
             : (currentLang === 'id' ? 'Buka di Desktop' : 'Open on Desktop');
         }
         if (!listEl) return;
@@ -23943,11 +24446,11 @@
     }
 
     async function launchDesktopTargetFlow(item, pickerMode = 'open') {
-      if (!item || !item.relative_path) return;
-      if (pickerMode === 'share_save' && item.is_dir) {
+      if (!item || (!item.relative_path && !item.path)) return;
+      if (pickerMode === 'share_save' && item.is_dir && !item.is_local) {
         showToast(
           currentLang === 'id' ? 'Folder Tidak Didukung' : 'Folders Not Supported',
-          currentLang === 'id' ? 'Salin ke Desktop hanya mendukung berkas satuan.' : 'Copy to Desktop only supports individual files.',
+          currentLang === 'id' ? 'Bagikan ke Desktop hanya mendukung berkas satuan di Server.' : 'Share to Desktop on Server only supports individual files.',
           'warn'
         );
         return;
@@ -24859,7 +25362,7 @@
               galleryAlbumDayGridMap.set(dayLabel, entry);
             }
             entry.count += groupEntries.length;
-            entry.hdr.innerHTML = `<span>${escapeHtml(dayLabel)}</span><span class="status-pill neutral">Timeline · ${entry.count}</span>`;
+            entry.hdr.innerHTML = `<span class="gallery-date-pill">${escapeHtml(dayLabel)}</span><span class="status-pill neutral gallery-timeline-pill">Timeline · ${entry.count}</span>`;
             const frag = document.createDocumentFragment();
             const hasExistingTiles = entry.grid.children.length > 0;
             groupEntries.forEach(({ item }, gi) => {
@@ -26440,7 +26943,7 @@
             galleryDayGridMap.set(dayLabel, entry);
           }
           entry.count += groupItems.length;
-          entry.hdr.innerHTML = `<span>${escapeHtml(dayLabel)}</span><span class="status-pill neutral">Timeline · ${entry.count}</span>`;
+          entry.hdr.innerHTML = `<span class="gallery-date-pill">${escapeHtml(dayLabel)}</span><span class="status-pill neutral gallery-timeline-pill">Timeline · ${entry.count}</span>`;
           const frag = document.createDocumentFragment();
           const hasExistingTiles = entry.grid.children.length > 0;
           const hasFeaturedGroup = !hasExistingTiles && groupItems.length >= 5;
@@ -27291,7 +27794,7 @@
           fn: () => openItemInExternalApp(item),
         }] : []),
         { id: 'open_desktop', label: t('openOnLaptop') || 'Open on Desktop', fn: () => openItemOnDesktop(item) },
-        { id: 'copy_desktop', label: t('copyDesktop') || 'Copy to Desktop', fn: () => copyItemToDesktopFolder(item) },
+        { id: 'copy_desktop', label: t('copyDesktop') || 'Share to Desktop', fn: () => copyItemToDesktopFolder(item) },
         { id: 'share', label: t('share'), fn: () => { pushSpaOverlayState('share-modal'); openShareModal(item); } },
         { id: 'download', label: t('downloadFile'), fn: () => downloadItem(item) },
         { id: 'info', label: t('mediaInfo'), fn: () => { pushSpaOverlayState('media-info'); openMediaInfoModal(item); } },
@@ -28532,7 +29035,16 @@
     function openDeleteConfirm(item) {
       pendingBatchDeletePaths = null;
       itemToDelete = item;
-      document.getElementById('deleteConfirmMessage').textContent = t('deleteConfirmFmt', { name: item.name });
+      const inTrash = currentPath === '.trash';
+      const titleEl = document.getElementById('lblDeleteModalTitle');
+      const trashBtn = document.getElementById('btnConfirmTrashItem');
+      const permBtn = document.getElementById('btnConfirmDeleteItem');
+      if (titleEl) titleEl.textContent = inTrash ? (currentLang === 'id' ? 'Hapus Permanen?' : 'Delete Permanently?') : (currentLang === 'id' ? 'Hapus Item' : 'Delete Item');
+      if (trashBtn) trashBtn.style.display = inTrash ? 'none' : '';
+      if (permBtn) permBtn.textContent = currentLang === 'id' ? 'Hapus Permanen' : 'Delete Permanently';
+      document.getElementById('deleteConfirmMessage').textContent = inTrash
+        ? (currentLang === 'id' ? `Hapus permanen "${item.name}"? Tindakan ini tidak dapat dibatalkan.` : `Permanently delete "${item.name}"? This cannot be undone.`)
+        : (currentLang === 'id' ? `Pindahkan "${item.name}" ke Trash Bin, atau hapus permanen?` : `Move "${item.name}" to Trash Bin, or delete permanently?`);
       document.getElementById('deleteConfirmModal').classList.add('active');
     }
     function closeDeleteConfirmModal() {
@@ -28541,17 +29053,56 @@
       pendingBatchDeletePaths = null;
     }
 
-    async function submitDelete() {
+    async function restoreTrashItems(paths) {
+      if (!Array.isArray(paths) || !paths.length) return;
+      try {
+        const res = await authFetch(`${backendOrigin}/api/v1/storage/trash/restore`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ paths }),
+        });
+        if (!res.ok) {
+          const err = await res.json().catch(() => ({}));
+          showToast('Restore failed', err.detail || t('permDenied'), 'err');
+          return;
+        }
+        showToast(currentLang === 'id' ? 'Dipulihkan' : 'Restored', currentLang === 'id' ? `${paths.length} item dikembalikan.` : `${paths.length} item(s) restored.`, 'ok');
+        refreshCurrentFolder();
+      } catch (e) {
+        showToast('Restore failed', t('connFailed'), 'err');
+      }
+    }
+
+    async function confirmEmptyTrash() {
+      try {
+        const res = await authFetch(`${backendOrigin}/api/v1/storage/trash/empty`, { method: 'POST' });
+        if (!res.ok) {
+          const err = await res.json().catch(() => ({}));
+          showToast('Empty Trash', err.detail || t('permDenied'), 'err');
+          return;
+        }
+        showToast(currentLang === 'id' ? 'Trash Dikosongkan' : 'Trash Emptied', currentLang === 'id' ? 'Semua item di Trash telah dihapus permanen.' : 'All Trash items permanently removed.', 'ok');
+        refreshCurrentFolder();
+      } catch (e) {
+        showToast('Empty Trash', t('connFailed'), 'err');
+      }
+    }
+
+    async function submitDelete(forcePermanent = false) {
       if (!itemToDelete && (!pendingBatchDeletePaths || !pendingBatchDeletePaths.length)) return;
       const batchPaths = pendingBatchDeletePaths ? pendingBatchDeletePaths.slice() : null;
       const item = itemToDelete;
+      const inTrash = currentPath === '.trash';
+      const isPermanent = Boolean(forcePermanent || inTrash);
       const btn = document.getElementById('btnConfirmDeleteItem');
-      btn.disabled = true;
+      const trashBtn = document.getElementById('btnConfirmTrashItem');
+      if (btn) btn.disabled = true;
+      if (trashBtn) trashBtn.disabled = true;
       try {
         const res = await authFetch(`${backendOrigin}/api/v1/storage/delete`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(batchPaths ? { paths: batchPaths } : { path: item.relative_path })
+          body: JSON.stringify(batchPaths ? { paths: batchPaths, permanent: isPermanent } : { path: item.relative_path, permanent: isPermanent })
         });
         if (!res.ok) {
           const err = await res.json().catch(() => ({}));
@@ -28559,13 +29110,18 @@
           return;
         }
         closeDeleteConfirmModal();
+        showToast(
+          isPermanent ? (currentLang === 'id' ? 'Dihapus Permanen' : 'Deleted Permanently') : (currentLang === 'id' ? 'Dipindahkan ke Trash' : 'Moved to Trash'),
+          isPermanent ? (currentLang === 'id' ? 'Item dihapus permanen.' : 'Item permanently removed.') : (currentLang === 'id' ? 'Item dipindahkan ke Trash Bin.' : 'Item moved to Trash Bin.'),
+          'ok'
+        );
         const removedSet = new Set(batchPaths || [item.relative_path]);
         const viewerOpen = document.getElementById('mediaViewerModal')?.classList.contains('active');
         if (activeView === 'gallery' || viewerOpen) {
           galleryItems = galleryItems.filter((it) => it && !removedSet.has(it.relative_path));
           viewerMediaList = viewerMediaList.filter((it) => it && !removedSet.has(it.relative_path));
           galleryImages = viewerMediaList;
-          if (batchPaths) {
+          if (batchPaths && typeof exitGallerySelectMode === 'function') {
             exitGallerySelectMode();
           }
           if (viewerOpen) {
@@ -28592,7 +29148,8 @@
       } catch (e) {
         showToast(t('deleteItem'), t('connFailed'), 'err');
       } finally {
-        btn.disabled = false;
+        if (btn) btn.disabled = false;
+        if (trashBtn) trashBtn.disabled = false;
       }
     }
 
@@ -31649,7 +32206,10 @@
       const show = hasClip && activeView === 'explorer' && currentPath !== '.trash';
       if (bar) bar.classList.toggle('is-active', show);
       if (pasteBtn) {
-        const canPaste = isCurrentViewWritable() && (Boolean(currentPath) || currentUserIsAdmin);
+        const isPhoneDest = (explorerSourceTab === 'phone');
+        const canPaste = isPhoneDest
+          ? Boolean(phoneCurrentPath || phoneRootPath)
+          : (isCurrentViewWritable() && (Boolean(currentPath) || currentUserIsAdmin));
         pasteBtn.disabled = !canPaste;
         pasteBtn.title = canPaste
           ? t('pasteHere')
@@ -31657,11 +32217,14 @@
       }
       if (lbl && hasClip) {
         const cnt = explorerClipboard.paths.length;
+        const srcTag = explorerClipboard.source === 'phone' ? 'Phone' : 'Server';
         const verb = explorerClipboard.op === 'cut'
           ? (currentLang === 'id' ? 'Memindahkan' : 'Moving')
           : (currentLang === 'id' ? 'Menyalin' : 'Copying');
-        lbl.textContent = `${verb} ${cnt} ${t(cnt === 1 ? 'itemSingular' : 'itemsPlural')}`;
+        lbl.textContent = `${verb} ${cnt} (${srcTag})`;
       }
+      const dlBtn = document.getElementById('btnExplorerBatchDownload');
+      if (dlBtn) dlBtn.textContent = explorerSourceTab === 'phone' ? (currentLang === 'id' ? 'Upload' : 'Upload') : 'Download';
       syncExplorerSelectionUi();
     }
 
@@ -31694,7 +32257,9 @@
 
     function selectAllExplorerItems() {
       if (activeView !== 'explorer' || currentPath === '.trash') return;
-      const visiblePaths = (Array.isArray(currentItems) ? currentItems : []).map((x) => x && x.relative_path).filter(Boolean);
+      const isPhone = explorerSourceTab === 'phone';
+      const srcList = isPhone ? phoneItems : currentItems;
+      const visiblePaths = (Array.isArray(srcList) ? srcList : []).map((x) => x && (isPhone ? x.path : x.relative_path)).filter(Boolean);
       if (!visiblePaths.length) return;
       explorerSelectMode = true;
       const allSelected = visiblePaths.every((p) => explorerSelectedPaths.has(p));
@@ -31706,7 +32271,11 @@
     function copyExplorerItems(paths) {
       const clean = (Array.isArray(paths) ? paths : []).filter(Boolean);
       if (!clean.length) return;
-      explorerClipboard = { op: 'copy', paths: clean, sourceDir: currentPath || '' };
+      const src = explorerSourceTab === 'phone' ? 'phone' : 'server';
+      const metaItems = src === 'server'
+        ? currentItems.filter((it) => it && clean.includes(it.relative_path)).map((it) => ({ name: it.name, relative_path: it.relative_path, is_dir: Boolean(it.is_dir) }))
+        : [];
+      explorerClipboard = { op: 'copy', source: src, paths: clean, items: metaItems, sourceDir: src === 'phone' ? (phoneCurrentPath || '') : (currentPath || '') };
       exitExplorerSelectMode();
       syncExplorerClipboardUi();
       showToast(t('copyAction'), `${clean.length} ${t(clean.length === 1 ? 'itemSingular' : 'itemsPlural')} ready to paste.`);
@@ -31715,7 +32284,11 @@
     function cutExplorerItems(paths) {
       const clean = (Array.isArray(paths) ? paths : []).filter(Boolean);
       if (!clean.length) return;
-      explorerClipboard = { op: 'cut', paths: clean, sourceDir: currentPath || '' };
+      const src = explorerSourceTab === 'phone' ? 'phone' : 'server';
+      const metaItems = src === 'server'
+        ? currentItems.filter((it) => it && clean.includes(it.relative_path)).map((it) => ({ name: it.name, relative_path: it.relative_path, is_dir: Boolean(it.is_dir) }))
+        : [];
+      explorerClipboard = { op: 'cut', source: src, paths: clean, items: metaItems, sourceDir: src === 'phone' ? (phoneCurrentPath || '') : (currentPath || '') };
       exitExplorerSelectMode();
       syncExplorerClipboardUi();
       showToast(t('cutAction'), `${clean.length} ${t(clean.length === 1 ? 'itemSingular' : 'itemsPlural')} ready to move.`);
@@ -31727,16 +32300,61 @@
     }
 
     async function pasteExplorerClipboard() {
-      if (!authToken || !explorerClipboard || !explorerClipboard.paths.length) return;
+      if (!explorerClipboard || !explorerClipboard.paths.length) return;
+      const clip = explorerClipboard;
+      const srcKind = clip.source || 'server';
+      const dstKind = explorerSourceTab === 'phone' ? 'phone' : 'server';
+      const wasCut = clip.op === 'cut';
+
+      // Case 1: Phone -> Phone
+      if (srcKind === 'phone' && dstKind === 'phone') {
+        const res = window.MyServerAndroidBridge?.localFiles?.copyItems(clip.paths, phoneCurrentPath || phoneRootPath, wasCut);
+        if (wasCut && res && res.ok) explorerClipboard = null;
+        syncExplorerClipboardUi();
+        showToast(t('pasteHere'), res && res.ok ? `${wasCut ? 'Moved' : 'Copied'} ${res.done || 0} item(s).` : ((res && res.error) || 'Failed'));
+        navigatePhonePath(phoneCurrentPath || phoneRootPath);
+        return;
+      }
+
+      // Case 2: Phone -> Server
+      if (srcKind === 'phone' && dstKind === 'server') {
+        if (!authToken || !backendOrigin) return;
+        const res = window.MyServerAndroidBridge?.localFiles?.uploadPathsToServer(clip.paths, currentPath || '', backendOrigin, authToken, wasCut);
+        if (wasCut && res && res.ok) explorerClipboard = null;
+        syncExplorerClipboardUi();
+        showToast(t('pasteHere'), res && res.ok ? `${wasCut ? 'Moving' : 'Uploading'} ${clip.paths.length} item(s) to server...` : ((res && res.error) || 'Failed'));
+        return;
+      }
+
+      // Case 3: Server -> Phone
+      if (srcKind === 'server' && dstKind === 'phone') {
+        if (!authToken || !backendOrigin) return;
+        const meta = (Array.isArray(clip.items) && clip.items.length)
+          ? clip.items.filter((x) => !x.is_dir)
+          : clip.paths.map((p) => ({ name: p.split('/').pop(), relative_path: p }));
+        if (!meta.length) {
+          showToast(t('pasteHere'), 'Folders cannot be copied directly from Server to Phone yet.', 'warn');
+          return;
+        }
+        window._pendingServerToPhoneCutPaths = wasCut ? meta.map((m) => m.relative_path) : null;
+        const res = window.MyServerAndroidBridge?.localFiles?.downloadServerPaths(meta, phoneCurrentPath || phoneRootPath, backendOrigin, authToken);
+        if (wasCut && res && res.ok) explorerClipboard = null;
+        syncExplorerClipboardUi();
+        showToast(t('pasteHere'), res && res.ok ? `Downloading ${meta.length} file(s) to phone...` : ((res && res.error) || 'Failed'));
+        return;
+      }
+
+      // Case 4: Server -> Server
+      if (!authToken) return;
       const btn = document.getElementById('btnExplorerPasteHere');
       if (btn) btn.disabled = true;
-      const endpoint = explorerClipboard.op === 'cut' ? '/api/v1/storage/move' : '/api/v1/storage/copy';
+      const endpoint = wasCut ? '/api/v1/storage/move' : '/api/v1/storage/copy';
       try {
         const res = await authFetch(`${backendOrigin}${endpoint}`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
-            src_paths: explorerClipboard.paths,
+            src_paths: clip.paths,
             dest_dir: currentPath || '',
             conflict_mode: 'rename',
           }),
@@ -31746,8 +32364,7 @@
           showToast(t('pasteHere'), data.detail || t('connFailed'));
           return;
         }
-        const wasCut = explorerClipboard.op === 'cut';
-        const cnt = explorerClipboard.paths.length;
+        const cnt = clip.paths.length;
         if (wasCut) explorerClipboard = null;
         syncExplorerClipboardUi();
         showToast(t('pasteHere'), `${wasCut ? 'Moved' : 'Copied'} ${cnt} ${t(cnt === 1 ? 'itemSingular' : 'itemsPlural')}.`);
@@ -31786,6 +32403,12 @@
     async function downloadSelectedExplorerItems() {
       const paths = [...explorerSelectedPaths];
       if (!paths.length) return;
+      if (explorerSourceTab === 'phone') {
+        exitExplorerSelectMode();
+        const res = window.MyServerAndroidBridge?.localFiles?.uploadPathsToServer(paths, currentPath || '', backendOrigin, authToken, false);
+        showToast('Upload', res && res.ok ? `Uploading ${paths.length} item(s) to server...` : ((res && res.error) || 'Failed'));
+        return;
+      }
       if (paths.length === 1) {
         const found = (Array.isArray(currentItems) ? currentItems : []).find((x) => x && x.relative_path === paths[0]);
         if (found && !found.is_dir) {
@@ -31834,15 +32457,38 @@
       const paths = [...explorerSelectedPaths];
       if (!paths.length) return;
       exitExplorerSelectMode();
+      if (explorerSourceTab === 'phone') {
+        const res = window.MyServerAndroidBridge?.localFiles?.compressItems(paths, `archive_${paths.length}.zip`, phoneCurrentPath || phoneRootPath);
+        if (res && res.ok) { showToast('Compressed', res.name || 'archive.zip', 'ok'); navigatePhonePath(phoneCurrentPath || phoneRootPath); }
+        else showToast('Compress failed', (res && res.error) || 'Failed', 'err');
+        return;
+      }
       triggerCompressToZip(paths, `${paths.length} items`);
     }
 
     async function deleteSelectedExplorerItems() {
       const paths = [...explorerSelectedPaths];
-      if (!paths.length || !authToken) return;
+      if (!paths.length) return;
+      if (explorerSourceTab === 'phone') {
+        exitExplorerSelectMode();
+        let okCount = 0;
+        for (const p of paths) {
+          const r = window.MyServerAndroidBridge?.localFiles?.deleteItem(p);
+          if (r && r.ok) okCount++;
+        }
+        showToast('Deleted', `${okCount}/${paths.length} phone item(s) deleted.`, okCount ? 'ok' : 'err');
+        navigatePhonePath(phoneCurrentPath || phoneRootPath);
+        return;
+      }
+      if (!authToken) return;
       pendingBatchDeletePaths = paths;
       itemToDelete = null;
-      document.getElementById('deleteConfirmMessage').textContent = t('deleteBatchConfirmFmt', { count: paths.length });
+      const inTrash = currentPath === '.trash';
+      const trashBtn = document.getElementById('btnConfirmTrashItem');
+      if (trashBtn) trashBtn.style.display = inTrash ? 'none' : '';
+      document.getElementById('deleteConfirmMessage').textContent = inTrash
+        ? `Permanently delete ${paths.length} items? This cannot be undone.`
+        : `Move ${paths.length} items to Trash Bin, or delete permanently?`;
       document.getElementById('deleteConfirmModal').classList.add('active');
     }
 
@@ -38560,10 +39206,14 @@
         try { window.scrollTo({ top: 0, behavior: 'auto' }); } catch (e) { window.scrollTo(0, 0); }
       }
       const leftBtn = document.getElementById('v3TopbarLeftBtn');
+      const isAtRootSubTab = (cur === 'explorer' && ((explorerSourceTab === 'phone' && (!phoneCurrentPath || phoneCurrentPath === phoneRootPath)) || (explorerSourceTab !== 'phone' && !currentPath)))
+        || (cur === 'gallery' && (typeof galleryActiveAlbum === 'undefined' || !galleryActiveAlbum))
+        || cur === 'tools';
       const mode = cur === 'home' ? 'home' : 'sub';
       const swapped = v3LastTopbarMode !== '' && v3LastTopbarMode !== mode;
       v3LastTopbarMode = mode;
       if (leftBtn) {
+        leftBtn.classList.toggle('is-root-hidden', isAtRootSubTab);
         const prevBtnMode = leftBtn.dataset.mode || '';
         const editKey = mode === 'home' ? (Boolean(typeof dashEditMode !== 'undefined' && dashEditMode) ? 'home-edit' : 'home') : 'sub';
         const needsIconUpdate = prevBtnMode !== editKey || !leftBtn.firstElementChild;
@@ -38606,34 +39256,62 @@
       if (!skipAnimate) v3AnimateViewEntrance(cur);
     }
 
+    let _lastOsBackExitTs = 0;
+    function v3HandleHierarchicalBack(isOsBack = false) {
+      if (document.getElementById('mediaViewerModal')?.classList.contains('active')) { closeMediaViewer(); return true; }
+      if (document.getElementById('actionSheetBackdrop')?.classList.contains('active')) { closeActionSheet(); return true; }
+      const activeModal = document.querySelector('.modal-backdrop.active');
+      if (activeModal) {
+        activeModal.classList.remove('active');
+        if (typeof syncViewerBodyLock === 'function') syncViewerBodyLock();
+        return true;
+      }
+      if (document.getElementById('accountSwitcherPopover')?.classList.contains('active')) {
+        if (typeof closeAccountSwitcherPopover === 'function') closeAccountSwitcherPopover();
+        return true;
+      }
+      if (document.getElementById('v3DockSearchShell')?.classList.contains('is-expanded')) {
+        if (typeof closeDockSearch === 'function') closeDockSearch();
+        return true;
+      }
+      if (typeof explorerSelectMode !== 'undefined' && explorerSelectMode) { exitExplorerSelectMode(); return true; }
+      if (typeof dashEditMode !== 'undefined' && dashEditMode) { toggleDashboardEditMode(); return true; }
+
+      const cur = activeView || 'home';
+      if (cur === 'explorer' && explorerSourceTab === 'phone' && phoneCurrentPath && phoneCurrentPath !== phoneRootPath) { goParentFolder(); return true; }
+      if (cur === 'explorer' && currentPath === '.trash') { openToolsView(true); return true; }
+      if (cur === 'explorer' && explorerSourceTab !== 'phone' && currentPath) { goParentFolder(); return true; }
+      if (cur === 'shared-with-me') { openToolsView(true); return true; }
+      if (cur === 'gallery' && typeof galleryActiveAlbum !== 'undefined' && galleryActiveAlbum) { closeGalleryAlbumDetail(true); return true; }
+      if (cur === 'backup' || cur === 'shared-links' || cur === 'admin' || cur === 'settings') { openToolsView(true); return true; }
+      if (isOsBack) {
+        if (cur !== 'home') { openHomeView(); return true; }
+        const now = Date.now();
+        if (now - _lastOsBackExitTs < 2000) {
+          if (window.MyServerNativeAndroid && typeof window.MyServerNativeAndroid.finishAppFromBack === 'function') {
+            window.MyServerNativeAndroid.finishAppFromBack();
+          }
+        } else {
+          _lastOsBackExitTs = now;
+          showToast(
+            currentLang === 'id' ? 'Tekan kembali sekali lagi untuk keluar' : 'Press back again to exit',
+            '',
+            'info'
+          );
+        }
+        return true;
+      }
+      return false;
+    }
+    window.__handleNativeBack = function () { return v3HandleHierarchicalBack(true); };
+
     function v3HandleTopbarLeft() {
       const cur = activeView || 'home';
       if (cur === 'home') {
         toggleDashboardEditMode();
         return;
       }
-      if (cur === 'explorer' && explorerSourceTab === 'phone' && phoneCurrentPath && phoneCurrentPath !== phoneRootPath) {
-        goParentFolder();
-        return;
-      }
-      const toolSubViews = new Set(['backup', 'shared-links', 'admin']);
-      const fallback = (cur === 'explorer' && currentPath === '.trash') || toolSubViews.has(cur) ? 'tools' : 'home';
-      let prev = fallback;
-      while (window.v3RouteHistory.length) {
-        const cand = window.v3RouteHistory.pop();
-        if (cand && cand !== cur) {
-          prev = cand;
-          break;
-        }
-      }
-      if (prev === 'explorer') openDefaultStorage();
-      else if (prev === 'gallery') openGalleryView();
-      else if (prev === 'tools') openToolsView(true);
-      else if (prev === 'backup') window.MyServerAndroidUI?.openBackupView?.();
-      else if (prev === 'settings') openGeneralSettingsView();
-      else if (prev === 'shared-links') openSharedLinksView();
-      else if (prev === 'admin' && currentUserIsAdmin) openAdminView();
-      else openHomeView();
+      v3HandleHierarchicalBack(false);
     }
 
     function v3ToggleSettingsAccordion(key) {
@@ -38928,18 +39606,24 @@
       let lastScrollTs = performance.now();
       let flingCooldownUntil = 0;
 
-      const MAX_STRETCH = 36;
-      const DRAG_TAU = 140;
-      const SPRING_K = 240;
+      const MAX_STRETCH = 42;
+      const DRAG_TAU = 130;
+      const SPRING_K = 260;
       const SPRING_C = 28;
 
-      const getRubberTarget = () => {
+      const getActiveScroller = () => {
         const views = frame.querySelectorAll('.main-area > .workspace-view');
         for (let i = 0; i < views.length; i += 1) {
-          if (views[i].style.display !== 'none') return views[i];
+          if (views[i].style.display !== 'none') {
+            const sc = views[i].querySelector('.content-scroll');
+            if (sc) return sc;
+            return views[i];
+          }
         }
-        return frame;
+        return document.scrollingElement || document.documentElement;
       };
+
+      const getRubberTarget = () => getActiveScroller();
 
       const isBlockedContext = (target) => {
         if (window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches) return true;
@@ -38954,12 +39638,18 @@
         ));
       };
 
-      const getScrollMetrics = () => {
-        const scTop = window.scrollY || document.documentElement.scrollTop || 0;
-        const docH = Math.max(document.documentElement.scrollHeight || 0, document.body.scrollHeight || 0);
-        const vpH = window.innerHeight || document.documentElement.clientHeight || 0;
-        const maxSc = Math.max(0, docH - vpH);
-        return { scTop, maxSc };
+      const getScrollMetrics = (scroller) => {
+        const el = scroller || getActiveScroller();
+        if (!el || el === document.documentElement || el === document.body) {
+          const scTop = window.scrollY || document.documentElement.scrollTop || 0;
+          const docH = Math.max(document.documentElement.scrollHeight || 0, document.body.scrollHeight || 0);
+          const vpH = window.innerHeight || document.documentElement.clientHeight || 0;
+          return { scTop, maxSc: Math.max(0, docH - vpH) };
+        }
+        return {
+          scTop: el.scrollTop || 0,
+          maxSc: Math.max(0, (el.scrollHeight || 0) - (el.clientHeight || 0)),
+        };
       };
 
       const applyTransform = (val) => {
@@ -39032,9 +39722,11 @@
         return stretchVal >= 0 ? raw : -raw;
       };
 
-      window.addEventListener('scroll', () => {
+      document.addEventListener('scroll', (ev) => {
+        const scroller = getActiveScroller();
+        if (ev.target !== scroller && ev.target !== document && ev.target !== window) return;
         const now = performance.now();
-        const { scTop, maxSc } = getScrollMetrics();
+        const { scTop, maxSc } = getScrollMetrics(scroller);
         const dtMs = Math.max(4, now - lastScrollTs);
         const instVel = (scTop - lastScrollY) / dtMs;
         scrollVel = scrollVel * 0.45 + instVel * 0.55;
@@ -39042,17 +39734,17 @@
         lastScrollTs = now;
 
         if (!dragging && now > flingCooldownUntil && !isBlockedContext(document.activeElement)) {
-          const hitTop = scTop <= 0.5 && scrollVel < -0.22;
-          const hitBot = maxSc > 4 && scTop >= maxSc - 1.5 && scrollVel > 0.22;
+          const hitTop = scTop <= 0.5 && scrollVel < -0.18;
+          const hitBot = maxSc > 4 && scTop >= maxSc - 1.5 && scrollVel > 0.18;
           if (hitTop || hitBot) {
-            targetEl = getRubberTarget();
-            const impulse = Math.min(460, Math.abs(scrollVel) * 190);
+            targetEl = scroller;
+            const impulse = Math.min(520, Math.abs(scrollVel) * 210);
             vel = hitTop ? impulse : -impulse;
             flingCooldownUntil = now + 220;
             ensureRaf();
           }
         }
-      }, { passive: true });
+      }, { capture: true, passive: true });
 
       document.addEventListener('touchstart', (ev) => {
         if (ev.touches.length !== 1) {
@@ -39182,8 +39874,7 @@
       document.addEventListener('touchcancel', finishTouch, { passive: true });
     })();
 
-    const _galScrimScroll = document.querySelector('#galleryView .content-scroll');
-    if (_galScrimScroll) _galScrimScroll.addEventListener('scroll', v3UpdateTopScrim, { passive: true });
+    document.addEventListener('scroll', v3UpdateTopScrim, { capture: true, passive: true });
     window.addEventListener('scroll', v3UpdateTopScrim, { passive: true });
     window.addEventListener('resize', () => { v3UpdateDockState(activeView || 'home'); v3UpdateTopScrim(); });
     v3UpdateTopScrim();

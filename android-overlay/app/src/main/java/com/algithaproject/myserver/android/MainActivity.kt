@@ -15,7 +15,9 @@ import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Color
+import android.media.MediaMetadataRetriever
 import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
@@ -39,6 +41,7 @@ import android.os.VibratorManager
 import android.provider.MediaStore
 import android.system.Os
 import android.util.Base64
+import android.util.LruCache
 import android.view.KeyEvent
 import android.view.Surface
 import android.view.View
@@ -77,9 +80,15 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.BufferedInputStream
+import java.io.BufferedOutputStream
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.util.zip.ZipEntry
+import java.util.zip.ZipInputStream
+import java.util.zip.ZipOutputStream
 import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.HttpURLConnection
@@ -308,6 +317,23 @@ class MainActivity : TauriActivity() {
     private val airMouseWsLock = Object()
     private var airMouseWsDeltaX: Int = 0
     private var airMouseWsDeltaY: Int = 0
+    private val appBackCallback = object : OnBackPressedCallback(true) {
+        override fun handleOnBackPressed() {
+            val wv = activeWebView
+            if (wv == null) {
+                isEnabled = false
+                onBackPressedDispatcher.onBackPressed()
+                isEnabled = true
+                return
+            }
+            wv.post {
+                wv.evaluateJavascript(
+                    "if(typeof window.__handleNativeBack==='function'){window.__handleNativeBack();}else{if(window.MyServerNativeAndroid&&window.MyServerNativeAndroid.finishAppFromBack){window.MyServerNativeAndroid.finishAppFromBack();}}",
+                    null
+                )
+            }
+        }
+    }
     private val fullscreenBackCallback = object : OnBackPressedCallback(false) {
         override fun handleOnBackPressed() {
             exitCustomFullscreen()
@@ -702,6 +728,7 @@ class MainActivity : TauriActivity() {
         }
         if (!backCallbackRegistered) {
             backCallbackRegistered = true
+            onBackPressedDispatcher.addCallback(this, appBackCallback)
             onBackPressedDispatcher.addCallback(this, fullscreenBackCallback)
             onBackPressedDispatcher.addCallback(this, gamepadBackCallback)
         }
@@ -4126,6 +4153,712 @@ class MainActivity : TauriActivity() {
             } else {
                 JSONObject().put("ok", false).put("error", "Failed to delete item").toString()
             }
+        }
+
+        @JavascriptInterface
+        fun finishAppFromBack() {
+            activity.runOnUiThread {
+                try {
+                    activity.finish()
+                } catch (_: Exception) {}
+            }
+        }
+
+        private val localThumbCache = LruCache<String, String>(96)
+
+        private fun uniqueLocalDest(parent: File, baseName: String): File {
+            val direct = File(parent, baseName)
+            if (!direct.exists()) return direct
+            val dot = baseName.lastIndexOf('.')
+            val stem = if (dot > 0) baseName.substring(0, dot) else baseName
+            val ext = if (dot > 0) baseName.substring(dot) else ""
+            for (i in 1..999) {
+                val cand = File(parent, "$stem ($i)$ext")
+                if (!cand.exists()) return cand
+            }
+            return File(parent, "${stem}_${System.currentTimeMillis()}$ext")
+        }
+
+        private fun copyFileOrDirRecursive(src: File, dest: File) {
+            if (src.isDirectory) {
+                if (!dest.exists()) dest.mkdirs()
+                val children = src.listFiles() ?: return
+                for (child in children) {
+                    copyFileOrDirRecursive(child, File(dest, child.name))
+                }
+            } else {
+                dest.parentFile?.mkdirs()
+                FileInputStream(src).use { inp ->
+                    FileOutputStream(dest).use { out ->
+                        inp.copyTo(out, 65536)
+                    }
+                }
+            }
+        }
+
+        private fun addFileToZip(zos: ZipOutputStream, file: File, entryName: String) {
+            if (file.isDirectory) {
+                val dirEntryName = if (entryName.endsWith("/")) entryName else "$entryName/"
+                zos.putNextEntry(ZipEntry(dirEntryName))
+                zos.closeEntry()
+                val children = file.listFiles() ?: return
+                for (child in children) {
+                    addFileToZip(zos, child, "$dirEntryName${child.name}")
+                }
+            } else {
+                zos.putNextEntry(ZipEntry(entryName))
+                BufferedInputStream(FileInputStream(file), 65536).use { bis ->
+                    val buf = ByteArray(65536)
+                    while (true) {
+                        val n = bis.read(buf)
+                        if (n <= 0) break
+                        zos.write(buf, 0, n)
+                    }
+                }
+                zos.closeEntry()
+            }
+        }
+
+        @JavascriptInterface
+        fun copyLocalItems(pathsJson: String, destDir: String, move: Boolean): String {
+            if (!hasLocalFileManagerPermission()) {
+                return JSONObject().put("ok", false).put("error", "Storage permission required").toString()
+            }
+            val destResolved = resolveAllowedLocalPath(destDir, requireExists = true)
+                ?: return JSONObject().put("ok", false).put("error", "Destination folder not found").toString()
+            val targetDir = destResolved.first
+            if (!targetDir.isDirectory) {
+                return JSONObject().put("ok", false).put("error", "Destination is not a folder").toString()
+            }
+            return try {
+                val arr = JSONArray(pathsJson)
+                var done = 0
+                var failed = 0
+                for (i in 0 until arr.length()) {
+                    val rawSrc = arr.optString(i, "")
+                    val srcRes = resolveAllowedLocalPath(rawSrc, requireExists = true)
+                    if (srcRes == null) {
+                        failed++
+                        continue
+                    }
+                    val (src, rootFile, _) = srcRes
+                    if (move && src.absolutePath == rootFile.absolutePath) {
+                        failed++
+                        continue
+                    }
+                    if (src.isDirectory && (targetDir.absolutePath == src.absolutePath || targetDir.absolutePath.startsWith(src.absolutePath.trimEnd('/') + "/"))) {
+                        failed++
+                        continue
+                    }
+                    val dest = uniqueLocalDest(targetDir, src.name)
+                    try {
+                        if (move) {
+                            if (!src.renameTo(dest)) {
+                                copyFileOrDirRecursive(src, dest)
+                                if (src.isDirectory) src.deleteRecursively() else src.delete()
+                            }
+                        } else {
+                            copyFileOrDirRecursive(src, dest)
+                        }
+                        done++
+                    } catch (_: Exception) {
+                        failed++
+                    }
+                }
+                JSONObject().put("ok", done > 0).put("done", done).put("failed", failed).toString()
+            } catch (ex: Exception) {
+                JSONObject().put("ok", false).put("error", ex.message ?: "Operation failed").toString()
+            }
+        }
+
+        @JavascriptInterface
+        fun duplicateLocalItem(filePath: String): String {
+            if (!hasLocalFileManagerPermission()) {
+                return JSONObject().put("ok", false).put("error", "Storage permission required").toString()
+            }
+            val resolved = resolveAllowedLocalPath(filePath, requireExists = true)
+                ?: return JSONObject().put("ok", false).put("error", "Item not found").toString()
+            val (src, rootFile, _) = resolved
+            if (src.absolutePath == rootFile.absolutePath) {
+                return JSONObject().put("ok", false).put("error", "Cannot duplicate storage root").toString()
+            }
+            val parent = src.parentFile
+                ?: return JSONObject().put("ok", false).put("error", "Parent folder missing").toString()
+            return try {
+                val baseName = if (src.isDirectory) "${src.name} (copy)" else {
+                    val dot = src.name.lastIndexOf('.')
+                    if (dot > 0) "${src.name.substring(0, dot)} (copy)${src.name.substring(dot)}" else "${src.name} (copy)"
+                }
+                val dest = uniqueLocalDest(parent, baseName)
+                copyFileOrDirRecursive(src, dest)
+                JSONObject().put("ok", true).put("path", dest.absolutePath).put("name", dest.name).toString()
+            } catch (ex: Exception) {
+                JSONObject().put("ok", false).put("error", ex.message ?: "Duplicate failed").toString()
+            }
+        }
+
+        @JavascriptInterface
+        fun compressLocalItems(pathsJson: String, zipName: String, destDir: String): String {
+            if (!hasLocalFileManagerPermission()) {
+                return JSONObject().put("ok", false).put("error", "Storage permission required").toString()
+            }
+            val destResolved = resolveAllowedLocalPath(destDir, requireExists = true)
+                ?: return JSONObject().put("ok", false).put("error", "Destination folder not found").toString()
+            val targetDir = destResolved.first
+            if (!targetDir.isDirectory) {
+                return JSONObject().put("ok", false).put("error", "Destination is not a folder").toString()
+            }
+            val rawZip = sanitizeLocalItemName(zipName).ifEmpty { "archive.zip" }
+            val finalZipName = if (rawZip.lowercase(Locale.ROOT).endsWith(".zip")) rawZip else "$rawZip.zip"
+            val outZip = uniqueLocalDest(targetDir, finalZipName)
+            return try {
+                val arr = JSONArray(pathsJson)
+                var count = 0
+                ZipOutputStream(BufferedOutputStream(FileOutputStream(outZip))).use { zos ->
+                    for (i in 0 until arr.length()) {
+                        val srcRes = resolveAllowedLocalPath(arr.optString(i, ""), requireExists = true) ?: continue
+                        addFileToZip(zos, srcRes.first, srcRes.first.name)
+                        count++
+                    }
+                }
+                if (count == 0) {
+                    outZip.delete()
+                    return JSONObject().put("ok", false).put("error", "No valid items to compress").toString()
+                }
+                JSONObject().put("ok", true).put("path", outZip.absolutePath).put("name", outZip.name).toString()
+            } catch (ex: Exception) {
+                try { outZip.delete() } catch (_: Exception) {}
+                JSONObject().put("ok", false).put("error", ex.message ?: "Compression failed").toString()
+            }
+        }
+
+        @JavascriptInterface
+        fun extractLocalZip(zipPath: String, destDir: String): String {
+            if (!hasLocalFileManagerPermission()) {
+                return JSONObject().put("ok", false).put("error", "Storage permission required").toString()
+            }
+            val zipRes = resolveAllowedLocalPath(zipPath, requireExists = true)
+                ?: return JSONObject().put("ok", false).put("error", "Archive not found").toString()
+            val zipFile = zipRes.first
+            if (!zipFile.isFile) {
+                return JSONObject().put("ok", false).put("error", "Not a zip file").toString()
+            }
+            val destBase = if (destDir.isNotBlank()) resolveAllowedLocalPath(destDir, requireExists = true)?.first else zipFile.parentFile
+            if (destBase == null || !destBase.isDirectory) {
+                return JSONObject().put("ok", false).put("error", "Destination folder not found").toString()
+            }
+            val folderStem = zipFile.nameWithoutExtension.ifBlank { "extracted" }
+            val outRoot = uniqueLocalDest(destBase, folderStem)
+            return try {
+                outRoot.mkdirs()
+                val rootCanon = outRoot.canonicalPath
+                var extracted = 0
+                ZipInputStream(BufferedInputStream(FileInputStream(zipFile))).use { zis ->
+                    val buf = ByteArray(65536)
+                    var entry = zis.nextEntry
+                    while (entry != null) {
+                        val norm = entry.name.replace('\\', '/').trimStart('/')
+                        val parts = norm.split('/').filter { it.isNotEmpty() && it != "." }
+                        if (parts.isNotEmpty() && parts.none { it == ".." } && !norm.contains('\u0000')) {
+                            val outFile = File(outRoot, parts.joinToString("/"))
+                            val outCanon = outFile.canonicalPath
+                            if (outCanon == rootCanon || outCanon.startsWith(rootCanon + File.separator)) {
+                                if (entry.isDirectory) {
+                                    outFile.mkdirs()
+                                } else {
+                                    outFile.parentFile?.mkdirs()
+                                    FileOutputStream(outFile).use { fos ->
+                                        while (true) {
+                                            val n = zis.read(buf)
+                                            if (n <= 0) break
+                                            fos.write(buf, 0, n)
+                                        }
+                                    }
+                                    extracted++
+                                }
+                            }
+                        }
+                        zis.closeEntry()
+                        entry = zis.nextEntry
+                    }
+                }
+                JSONObject().put("ok", true).put("extracted", extracted).put("path", outRoot.absolutePath).put("name", outRoot.name).toString()
+            } catch (ex: Exception) {
+                JSONObject().put("ok", false).put("error", ex.message ?: "Extraction failed").toString()
+            }
+        }
+
+        @JavascriptInterface
+        fun getLocalItemDetails(filePath: String): String {
+            if (!hasLocalFileManagerPermission()) {
+                return JSONObject().put("ok", false).put("error", "Storage permission required").toString()
+            }
+            val resolved = resolveAllowedLocalPath(filePath, requireExists = true)
+                ?: return JSONObject().put("ok", false).put("error", "Item not found").toString()
+            val file = resolved.first
+            val obj = JSONObject().apply {
+                put("ok", true)
+                put("name", file.name)
+                put("path", file.absolutePath)
+                put("is_dir", file.isDirectory)
+                put("size", if (file.isDirectory) 0L else file.length())
+                put("mtime", file.lastModified() / 1000L)
+                put("mime", if (file.isDirectory) "inode/directory" else resolveMimeTypeForFile(file))
+                put("can_write", file.canWrite())
+            }
+            if (file.isDirectory) {
+                val children = try { file.listFiles() } catch (_: Exception) { null }
+                obj.put("child_count", children?.size ?: 0)
+            } else {
+                val mime = resolveMimeTypeForFile(file)
+                if (mime.startsWith("image/")) {
+                    try {
+                        val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                        BitmapFactory.decodeFile(file.absolutePath, opts)
+                        if (opts.outWidth > 0 && opts.outHeight > 0) {
+                            obj.put("width", opts.outWidth)
+                            obj.put("height", opts.outHeight)
+                        }
+                    } catch (_: Exception) {}
+                } else if (mime.startsWith("video/")) {
+                    val mmr = MediaMetadataRetriever()
+                    try {
+                        mmr.setDataSource(file.absolutePath)
+                        val w = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 0
+                        val h = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 0
+                        val dur = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+                        if (w > 0 && h > 0) { obj.put("width", w); obj.put("height", h) }
+                        if (dur > 0L) obj.put("duration_sec", dur / 1000L)
+                    } catch (_: Exception) {
+                    } finally {
+                        try { mmr.release() } catch (_: Exception) {}
+                    }
+                }
+            }
+            return obj.toString()
+        }
+
+        @JavascriptInterface
+        fun getLocalThumbnailBase64(filePath: String, maxSize: Int): String {
+            if (!hasLocalFileManagerPermission()) return ""
+            val resolved = resolveAllowedLocalPath(filePath, requireExists = true) ?: return ""
+            val file = resolved.first
+            if (!file.isFile) return ""
+            val cap = maxSize.coerceIn(64, 256)
+            val cacheKey = "${file.absolutePath}|${file.lastModified()}|$cap"
+            localThumbCache.get(cacheKey)?.let { return it }
+            val mime = resolveMimeTypeForFile(file)
+            val bmp: Bitmap? = try {
+                if (mime.startsWith("image/")) {
+                    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                    BitmapFactory.decodeFile(file.absolutePath, bounds)
+                    var sample = 1
+                    while (bounds.outWidth / sample > cap * 2 && bounds.outHeight / sample > cap * 2) {
+                        sample *= 2
+                    }
+                    val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+                    BitmapFactory.decodeFile(file.absolutePath, opts)
+                } else if (mime.startsWith("video/")) {
+                    val mmr = MediaMetadataRetriever()
+                    try {
+                        mmr.setDataSource(file.absolutePath)
+                        mmr.getFrameAtTime(500_000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                            ?: mmr.frameAtTime
+                    } finally {
+                        try { mmr.release() } catch (_: Exception) {}
+                    }
+                } else null
+            } catch (_: Exception) {
+                null
+            }
+            if (bmp == null) return ""
+            return try {
+                val scale = minOf(1f, cap.toFloat() / maxOf(bmp.width, bmp.height).toFloat())
+                val outBmp = if (scale < 0.98f) {
+                    Bitmap.createScaledBitmap(bmp, maxOf(1, (bmp.width * scale).toInt()), maxOf(1, (bmp.height * scale).toInt()), true)
+                } else bmp
+                val baos = ByteArrayOutputStream()
+                outBmp.compress(Bitmap.CompressFormat.JPEG, 76, baos)
+                val dataUri = "data:image/jpeg;base64," + Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP)
+                if (outBmp !== bmp) outBmp.recycle()
+                bmp.recycle()
+                localThumbCache.put(cacheKey, dataUri)
+                dataUri
+            } catch (_: Exception) {
+                try { bmp.recycle() } catch (_: Exception) {}
+                ""
+            }
+        }
+
+        private fun httpServerMkdir(baseUrl: String, token: String, relPath: String): Boolean {
+            var conn: HttpURLConnection? = null
+            return try {
+                val payload = JSONObject().put("path", relPath).toString().toByteArray(Charsets.UTF_8)
+                conn = (URL("$baseUrl/api/v1/storage/mkdir").openConnection() as HttpURLConnection).apply {
+                    requestMethod = "POST"
+                    doOutput = true
+                    connectTimeout = 15000
+                    readTimeout = 20000
+                    setRequestProperty("Authorization", "Bearer $token")
+                    setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                    setFixedLengthStreamingMode(payload.size)
+                    outputStream.use { it.write(payload) }
+                }
+                conn.responseCode in 200..299 || conn.responseCode == 409
+            } catch (_: Exception) {
+                false
+            } finally {
+                try { conn?.disconnect() } catch (_: Exception) {}
+            }
+        }
+
+        private fun httpStreamUploadSingle(baseUrl: String, token: String, endpointPath: String, file: File, destPath: String = ""): Pair<Boolean, String> {
+            var conn: HttpURLConnection? = null
+            return try {
+                val boundary = "----MyServerNativeUp${System.currentTimeMillis()}"
+                val url = URL("$baseUrl$endpointPath")
+                val activeConn = (url.openConnection() as HttpURLConnection).apply {
+                    requestMethod = "POST"
+                    doOutput = true
+                    useCaches = false
+                    connectTimeout = 20000
+                    readTimeout = 300000
+                    setChunkedStreamingMode(65536)
+                    setRequestProperty("Authorization", "Bearer $token")
+                    setRequestProperty("Content-Type", "multipart/form-data; boundary=$boundary")
+                }
+                conn = activeConn
+                val safeName = file.name.replace("\"", "_")
+                val mime = resolveMimeTypeForFile(file).let { if (it == "*/*") "application/octet-stream" else it }
+                val head = buildString {
+                    if (destPath.isNotEmpty()) {
+                        append("--$boundary\r\n")
+                        append("Content-Disposition: form-data; name=\"path\"\r\n\r\n")
+                        append(destPath)
+                        append("\r\n")
+                    }
+                    append("--$boundary\r\n")
+                    append("Content-Disposition: form-data; name=\"file\"; filename=\"$safeName\"\r\n")
+                    append("Content-Type: $mime\r\n\r\n")
+                }.toByteArray(Charsets.UTF_8)
+                val tail = "\r\n--$boundary--\r\n".toByteArray(Charsets.UTF_8)
+                activeConn.outputStream.use { os ->
+                    os.write(head)
+                    FileInputStream(file).use { fis ->
+                        val buf = ByteArray(65536)
+                        while (true) {
+                            val r = fis.read(buf)
+                            if (r <= 0) break
+                            os.write(buf, 0, r)
+                        }
+                    }
+                    os.write(tail)
+                    os.flush()
+                }
+                val code = activeConn.responseCode
+                val body = try {
+                    val s = if (code in 200..299) activeConn.inputStream else activeConn.errorStream
+                    s?.bufferedReader()?.use { it.readText() } ?: "{}"
+                } catch (_: Exception) { "{}" }
+                (code in 200..299) to body
+            } catch (ex: Exception) {
+                false to (ex.message ?: "Upload failed")
+            } finally {
+                try { conn?.disconnect() } catch (_: Exception) {}
+            }
+        }
+
+        private fun uploadDirRecursiveToServer(baseUrl: String, token: String, dir: File, serverDest: String): Pair<Int, Int> {
+            val cleanDest = serverDest.trim().replace('\\', '/').trim('/')
+            val targetRel = if (cleanDest.isEmpty()) dir.name else "$cleanDest/${dir.name}"
+            httpServerMkdir(baseUrl, token, targetRel)
+            var okCount = 0
+            var errCount = 0
+            val children = dir.listFiles() ?: return 0 to 0
+            for (child in children) {
+                if (child.isDirectory) {
+                    val (o, e) = uploadDirRecursiveToServer(baseUrl, token, child, targetRel)
+                    okCount += o; errCount += e
+                } else {
+                    val qPath = URLEncoder.encode(targetRel, "UTF-8")
+                    val qName = URLEncoder.encode(child.name, "UTF-8")
+                    val (ok, _) = httpStreamUploadSingle(baseUrl, token, "/api/v1/storage/upload?path=$qPath&filename=$qName", child, targetRel)
+                    if (ok) okCount++ else errCount++
+                }
+            }
+            return okCount to errCount
+        }
+
+        @JavascriptInterface
+        fun uploadLocalPathsToServer(
+            pathsJson: String,
+            serverDestPath: String,
+            serverUrl: String,
+            authToken: String,
+            deleteSourceAfter: Boolean
+        ): String {
+            if (!hasLocalFileManagerPermission()) {
+                return JSONObject().put("ok", false).put("error", "Storage permission required").toString()
+            }
+            val baseUrl = serverUrl.trim().trimEnd('/')
+            val token = authToken.trim()
+            if (baseUrl.isEmpty() || token.isEmpty()) {
+                return JSONObject().put("ok", false).put("error", "Missing server connection or auth token").toString()
+            }
+            val cleanDest = serverDestPath.trim().replace('\\', '/').trim('/')
+            Thread {
+                var okItems = 0
+                var failItems = 0
+                val deletedSources = JSONArray()
+                try {
+                    val arr = JSONArray(pathsJson)
+                    for (i in 0 until arr.length()) {
+                        val res = resolveAllowedLocalPath(arr.optString(i, ""), requireExists = true)
+                        if (res == null) { failItems++; continue }
+                        val (src, rootFile, _) = res
+                        val success: Boolean
+                        if (src.isDirectory) {
+                            val (o, e) = uploadDirRecursiveToServer(baseUrl, token, src, cleanDest)
+                            success = (e == 0 && (o > 0 || (src.listFiles()?.isEmpty() == true)))
+                        } else {
+                            val qPath = URLEncoder.encode(cleanDest, "UTF-8")
+                            val qName = URLEncoder.encode(src.name, "UTF-8")
+                            val (ok, _) = httpStreamUploadSingle(baseUrl, token, "/api/v1/storage/upload?path=$qPath&filename=$qName", src, cleanDest)
+                            success = ok
+                        }
+                        if (success) {
+                            okItems++
+                            if (deleteSourceAfter && src.absolutePath != rootFile.absolutePath) {
+                                val rmOk = try { if (src.isDirectory) src.deleteRecursively() else src.delete() } catch (_: Exception) { false }
+                                if (rmOk) deletedSources.put(src.absolutePath)
+                            }
+                        } else {
+                            failItems++
+                        }
+                    }
+                } catch (_: Exception) {
+                    failItems++
+                }
+                val detailJson = JSONObject().apply {
+                    put("ok", okItems > 0 && failItems == 0)
+                    put("direction", "phone_to_server")
+                    put("done", okItems)
+                    put("failed", failItems)
+                    put("moved", deleteSourceAfter)
+                    put("dest", cleanDest)
+                    put("deleted_sources", deletedSources)
+                }.toString()
+                activity.runOnUiThread {
+                    val msg = if (failItems == 0) {
+                        "${if (deleteSourceAfter) "Moved" else "Uploaded"} $okItems item(s) to server"
+                    } else {
+                        "Transfer finished: $okItems succeeded, $failItems failed"
+                    }
+                    Toast.makeText(activity, msg, Toast.LENGTH_SHORT).show()
+                    try {
+                        activity.activeWebView?.evaluateJavascript(
+                            "window.dispatchEvent(new CustomEvent('myserver-local-transfer-done',{detail:$detailJson}));",
+                            null
+                        )
+                    } catch (_: Exception) {}
+                }
+            }.start()
+            return JSONObject().put("ok", true).put("started", true).toString()
+        }
+
+        @JavascriptInterface
+        fun downloadServerPathsToLocal(
+            itemsJson: String,
+            localDestDir: String,
+            serverUrl: String,
+            authToken: String
+        ): String {
+            if (!hasLocalFileManagerPermission()) {
+                return JSONObject().put("ok", false).put("error", "Storage permission required").toString()
+            }
+            val destResolved = resolveAllowedLocalPath(localDestDir, requireExists = true)
+                ?: return JSONObject().put("ok", false).put("error", "Local destination folder not found").toString()
+            val targetDir = destResolved.first
+            if (!targetDir.isDirectory) {
+                return JSONObject().put("ok", false).put("error", "Destination is not a folder").toString()
+            }
+            val baseUrl = serverUrl.trim().trimEnd('/')
+            val token = authToken.trim()
+            if (baseUrl.isEmpty() || token.isEmpty()) {
+                return JSONObject().put("ok", false).put("error", "Missing server connection or auth token").toString()
+            }
+            Thread {
+                var okItems = 0
+                var failItems = 0
+                val downloadedPaths = JSONArray()
+                try {
+                    val arr = JSONArray(itemsJson)
+                    for (i in 0 until arr.length()) {
+                        val obj = arr.optJSONObject(i) ?: continue
+                        val relPath = obj.optString("relative_path", "").trim()
+                        val rawName = obj.optString("name", relPath.substringAfterLast('/')).trim()
+                        if (relPath.isEmpty()) { failItems++; continue }
+                        val safeName = sanitizeLocalItemName(rawName).ifEmpty { "file" }
+                        val destFile = uniqueLocalDest(targetDir, safeName)
+                        val tmpFile = File(targetDir, ".${destFile.name}.part")
+                        var conn: HttpURLConnection? = null
+                        try {
+                            val qPath = URLEncoder.encode(relPath, "UTF-8")
+                            conn = (URL("$baseUrl/api/v1/storage/download?path=$qPath").openConnection() as HttpURLConnection).apply {
+                                requestMethod = "GET"
+                                connectTimeout = 20000
+                                readTimeout = 300000
+                                setRequestProperty("Authorization", "Bearer $token")
+                            }
+                            if (conn.responseCode in 200..299) {
+                                conn.inputStream.use { inp ->
+                                    FileOutputStream(tmpFile).use { out ->
+                                        inp.copyTo(out, 65536)
+                                    }
+                                }
+                                if (tmpFile.renameTo(destFile)) {
+                                    okItems++
+                                    downloadedPaths.put(relPath)
+                                } else {
+                                    failItems++
+                                    try { tmpFile.delete() } catch (_: Exception) {}
+                                }
+                            } else {
+                                failItems++
+                            }
+                        } catch (_: Exception) {
+                            failItems++
+                            try { tmpFile.delete() } catch (_: Exception) {}
+                        } finally {
+                            try { conn?.disconnect() } catch (_: Exception) {}
+                        }
+                    }
+                } catch (_: Exception) {
+                    failItems++
+                }
+                val detailJson = JSONObject().apply {
+                    put("ok", okItems > 0 && failItems == 0)
+                    put("direction", "server_to_phone")
+                    put("done", okItems)
+                    put("failed", failItems)
+                    put("downloaded_paths", downloadedPaths)
+                    put("dest", targetDir.absolutePath)
+                }.toString()
+                activity.runOnUiThread {
+                    val msg = if (failItems == 0) "Saved $okItems item(s) to phone" else "Download finished: $okItems succeeded, $failItems failed"
+                    Toast.makeText(activity, msg, Toast.LENGTH_SHORT).show()
+                    try {
+                        activity.activeWebView?.evaluateJavascript(
+                            "window.dispatchEvent(new CustomEvent('myserver-local-transfer-done',{detail:$detailJson}));",
+                            null
+                        )
+                    } catch (_: Exception) {}
+                }
+            }.start()
+            return JSONObject().put("ok", true).put("started", true).toString()
+        }
+
+        @JavascriptInterface
+        fun relayLocalItemToDesktop(
+            localPath: String,
+            mode: String,
+            deviceId: String,
+            targetUsername: String,
+            serverUrl: String,
+            authToken: String
+        ): String {
+            if (!hasLocalFileManagerPermission()) {
+                return JSONObject().put("ok", false).put("error", "Storage permission required").toString()
+            }
+            val resolved = resolveAllowedLocalPath(localPath, requireExists = true)
+                ?: return JSONObject().put("ok", false).put("error", "Item not found").toString()
+            val item = resolved.first
+            val isOpenMode = mode.lowercase(Locale.ROOT) == "open"
+            if (isOpenMode && item.isDirectory) {
+                return JSONObject().put("ok", false).put("error", "Use Share to Desktop for folders").toString()
+            }
+            val baseUrl = serverUrl.trim().trimEnd('/')
+            val token = authToken.trim()
+            if (baseUrl.isEmpty() || token.isEmpty()) {
+                return JSONObject().put("ok", false).put("error", "Missing server connection or auth token").toString()
+            }
+            Thread {
+                var tmpZip: File? = null
+                var ok = false
+                var errMsg = ""
+                try {
+                    val isFolderArchive = item.isDirectory
+                    val uploadFile: File = if (isFolderArchive) {
+                        val z = File.createTempFile("myserver_desk_", ".zip", activity.cacheDir)
+                        tmpZip = z
+                        ZipOutputStream(BufferedOutputStream(FileOutputStream(z))).use { zos ->
+                            addFileToZip(zos, item, item.name)
+                        }
+                        z
+                    } else item
+                    val uploadName = if (isFolderArchive) "${item.name}.zip" else item.name
+                    val qName = URLEncoder.encode(uploadName, "UTF-8")
+                    val (upOk, upBody) = httpStreamUploadSingle(baseUrl, token, "/api/v1/storage/share-relay/upload?filename=$qName", uploadFile)
+                    if (!upOk) throw IllegalStateException("Relay upload failed")
+                    val relayId = JSONObject(upBody).optString("relay_id", "").trim()
+                    if (relayId.isEmpty()) throw IllegalStateException("Missing relay_id")
+
+                    val endpoint = if (isOpenMode) "/api/v1/storage/open-on-desktop" else "/api/v1/storage/share-to-desktop"
+                    val payload = JSONObject().apply {
+                        put("relay_id", relayId)
+                        put("device_id", deviceId.trim())
+                        if (targetUsername.isNotBlank()) put("target_username", targetUsername.trim())
+                        if (!isOpenMode && isFolderArchive) put("is_folder_archive", true)
+                    }.toString().toByteArray(Charsets.UTF_8)
+                    var conn: HttpURLConnection? = null
+                    try {
+                        conn = (URL("$baseUrl$endpoint").openConnection() as HttpURLConnection).apply {
+                            requestMethod = "POST"
+                            doOutput = true
+                            connectTimeout = 10000
+                            readTimeout = 20000
+                            setRequestProperty("Authorization", "Bearer $token")
+                            setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                            setFixedLengthStreamingMode(payload.size)
+                            outputStream.use { it.write(payload) }
+                        }
+                        val code = conn.responseCode
+                        if (code in 200..299) {
+                            ok = true
+                        } else {
+                            val errStr = try { conn.errorStream?.bufferedReader()?.use { it.readText() } ?: "" } catch (_: Exception) { "" }
+                            errMsg = try { JSONObject(errStr).optString("detail", "HTTP $code") } catch (_: Exception) { "HTTP $code" }
+                        }
+                    } finally {
+                        try { conn?.disconnect() } catch (_: Exception) {}
+                    }
+                } catch (ex: Exception) {
+                    errMsg = ex.message ?: "Relay failed"
+                } finally {
+                    try { tmpZip?.delete() } catch (_: Exception) {}
+                }
+                val detailJson = JSONObject().apply {
+                    put("ok", ok)
+                    put("mode", mode)
+                    put("name", item.name)
+                    put("error", errMsg)
+                }.toString()
+                activity.runOnUiThread {
+                    val toastTxt = if (ok) {
+                        if (isOpenMode) "Opening ${item.name} on Desktop..." else "Sent ${item.name} to Desktop"
+                    } else {
+                        "Failed: $errMsg"
+                    }
+                    Toast.makeText(activity, toastTxt, Toast.LENGTH_SHORT).show()
+                    try {
+                        activity.activeWebView?.evaluateJavascript(
+                            "window.dispatchEvent(new CustomEvent('myserver-local-relay-done',{detail:$detailJson}));",
+                            null
+                        )
+                    } catch (_: Exception) {}
+                }
+            }.start()
+            return JSONObject().put("ok", true).put("started", true).toString()
         }
 
         @JavascriptInterface

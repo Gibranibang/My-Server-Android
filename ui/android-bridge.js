@@ -438,6 +438,109 @@
         }
         return { ok: false, error: 'Native upload unavailable' };
       },
+
+      copyItems(paths, destDir, move) {
+        if (window.MyServerNativeAndroid && typeof window.MyServerNativeAndroid.copyLocalItems === 'function') {
+          try {
+            return JSON.parse(
+              window.MyServerNativeAndroid.copyLocalItems(JSON.stringify(paths || []), String(destDir || ''), Boolean(move)) || '{}'
+            );
+          } catch (_) {}
+        }
+        return { ok: false, error: 'Copy/Move unavailable' };
+      },
+
+      duplicateItem(filePath) {
+        if (window.MyServerNativeAndroid && typeof window.MyServerNativeAndroid.duplicateLocalItem === 'function') {
+          try { return JSON.parse(window.MyServerNativeAndroid.duplicateLocalItem(String(filePath || '')) || '{}'); } catch (_) {}
+        }
+        return { ok: false, error: 'Duplicate unavailable' };
+      },
+
+      compressItems(paths, zipName, destDir) {
+        if (window.MyServerNativeAndroid && typeof window.MyServerNativeAndroid.compressLocalItems === 'function') {
+          try {
+            return JSON.parse(
+              window.MyServerNativeAndroid.compressLocalItems(JSON.stringify(paths || []), String(zipName || 'archive.zip'), String(destDir || '')) || '{}'
+            );
+          } catch (_) {}
+        }
+        return { ok: false, error: 'Compress unavailable' };
+      },
+
+      extractZip(zipPath, destDir) {
+        if (window.MyServerNativeAndroid && typeof window.MyServerNativeAndroid.extractLocalZip === 'function') {
+          try {
+            return JSON.parse(window.MyServerNativeAndroid.extractLocalZip(String(zipPath || ''), String(destDir || '')) || '{}');
+          } catch (_) {}
+        }
+        return { ok: false, error: 'Extract unavailable' };
+      },
+
+      getDetails(filePath) {
+        if (window.MyServerNativeAndroid && typeof window.MyServerNativeAndroid.getLocalItemDetails === 'function') {
+          try { return JSON.parse(window.MyServerNativeAndroid.getLocalItemDetails(String(filePath || '')) || '{}'); } catch (_) {}
+        }
+        return { ok: false, error: 'Details unavailable' };
+      },
+
+      getThumbnail(filePath, maxSize) {
+        if (window.MyServerNativeAndroid && typeof window.MyServerNativeAndroid.getLocalThumbnailBase64 === 'function') {
+          try { return String(window.MyServerNativeAndroid.getLocalThumbnailBase64(String(filePath || ''), Number(maxSize || 160)) || ''); } catch (_) {}
+        }
+        return '';
+      },
+
+      uploadPathsToServer(paths, serverDestPath, serverUrl, authToken, deleteSourceAfter) {
+        if (window.MyServerNativeAndroid && typeof window.MyServerNativeAndroid.uploadLocalPathsToServer === 'function') {
+          try {
+            return JSON.parse(
+              window.MyServerNativeAndroid.uploadLocalPathsToServer(
+                JSON.stringify(paths || []),
+                String(serverDestPath || ''),
+                String(serverUrl || ''),
+                String(authToken || ''),
+                Boolean(deleteSourceAfter)
+              ) || '{}'
+            );
+          } catch (_) {}
+        }
+        return { ok: false, error: 'Batch upload unavailable' };
+      },
+
+      downloadServerPaths(items, localDestDir, serverUrl, authToken) {
+        if (window.MyServerNativeAndroid && typeof window.MyServerNativeAndroid.downloadServerPathsToLocal === 'function') {
+          try {
+            return JSON.parse(
+              window.MyServerNativeAndroid.downloadServerPathsToLocal(
+                JSON.stringify(items || []),
+                String(localDestDir || ''),
+                String(serverUrl || ''),
+                String(authToken || '')
+              ) || '{}'
+            );
+          } catch (_) {}
+        }
+        return { ok: false, error: 'Download to phone unavailable' };
+      },
+
+      relayToDesktop(localPath, mode, deviceId, targetUsername, serverUrl, authToken) {
+        if (window.MyServerNativeAndroid && typeof window.MyServerNativeAndroid.relayLocalItemToDesktop === 'function') {
+          try {
+            return JSON.parse(
+              window.MyServerNativeAndroid.relayLocalItemToDesktop(
+                String(localPath || ''),
+                String(mode || 'share'),
+                String(deviceId || ''),
+                String(targetUsername || ''),
+                String(serverUrl || ''),
+                String(authToken || '')
+              ) || '{}'
+            );
+          } catch (_) {}
+        }
+        return { ok: false, error: 'Desktop relay unavailable' };
+      },
     },
   };
 })();

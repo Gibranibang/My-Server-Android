@@ -3,6 +3,8 @@ package com.algithaproject.myserver.android
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.Intent
+import android.content.res.ColorStateList
+import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
@@ -75,6 +77,22 @@ class ShareToMyServerActivity : Activity() {
     private lateinit var progressStatus: TextView
     private lateinit var progressBar: ProgressBar
     private lateinit var cancelUploadBtn: TextView
+    private var isDarkMode: Boolean = false
+
+    private fun pal(lightHex: String, darkHex: String): Int =
+        Color.parseColor(if (isDarkMode) darkHex else lightHex)
+
+    private fun colCard(): Int = pal("#FFFFFF", "#16191B")
+    private fun colCardAlt(): Int = pal("#F6F7F8", "#1F2326")
+    private fun colAccentCard(): Int = pal("#E2F1C5", "#243310")
+    private fun colAccentInk(): Int = pal("#162109", "#EEF8D8")
+    private fun colBrandGreen(): Int = pal("#4E7A12", "#A6D957")
+    private fun colOnPrimary(): Int = pal("#FFFFFF", "#111D04")
+    private fun colInk(): Int = pal("#141619", "#F4F6F8")
+    private fun colInkMuted(): Int = pal("#5C635E", "#9BA3AB")
+    private fun colHairline(): Int = if (isDarkMode) Color.parseColor("#292E32") else Color.argb(18, 20, 22, 25)
+    private fun colDangerBg(): Int = pal("#FEE2E2", "#2C1617")
+    private fun colDangerInk(): Int = pal("#B91C1C", "#FCA5A5")
 
     private var activeBackendUrl: String = ""
     private var authToken: String = ""
@@ -208,8 +226,11 @@ class ShareToMyServerActivity : Activity() {
     }
 
     private fun buildUi() {
+        val uiMode = resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK
+        isDarkMode = (uiMode == Configuration.UI_MODE_NIGHT_YES)
+
         val backdrop = FrameLayout(this).apply {
-            setBackgroundColor(Color.argb(150, 0, 0, 0))
+            setBackgroundColor(if (isDarkMode) Color.argb(175, 0, 0, 0) else Color.argb(115, 15, 23, 42))
             setOnClickListener {
                 if (!isUploading) finish()
             }
@@ -217,11 +238,16 @@ class ShareToMyServerActivity : Activity() {
 
         val card = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(18), dp(16), dp(18), dp(16))
+            setPadding(dp(20), dp(18), dp(20), dp(18))
             background = GradientDrawable().apply {
-                setColor(Color.parseColor("#161B14"))
-                cornerRadius = dp(18).toFloat()
-                setStroke(dp(1), Color.parseColor("#2E3A2A"))
+                setColor(colCard())
+                cornerRadius = dp(24).toFloat()
+                if (isDarkMode) {
+                    setStroke(dp(1), colHairline())
+                }
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+                elevation = dp(10).toFloat()
             }
             isClickable = true
         }
@@ -234,9 +260,9 @@ class ShareToMyServerActivity : Activity() {
             orientation = LinearLayout.VERTICAL
         }
         val titleView = TextView(this).apply {
-            text = "Share to MyServer"
-            setTextColor(Color.WHITE)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f)
+            text = "Share to My-Server"
+            setTextColor(colInk())
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f)
             typeface = Typeface.DEFAULT_BOLD
         }
         val totalBytes = sharedItems.sumOf { if (it.sizeBytes > 0L) it.sizeBytes else 0L }
@@ -249,45 +275,45 @@ class ShareToMyServerActivity : Activity() {
         }
         subtitleView = TextView(this).apply {
             text = summaryText
-            setTextColor(Color.parseColor("#A3B19B"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            setTextColor(colInkMuted())
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.MIDDLE
-            setPadding(0, dp(2), 0, 0)
+            setPadding(0, dp(3), 0, 0)
         }
         titleCol.addView(titleView)
         titleCol.addView(subtitleView)
-        headerRow.addView(titleCol, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        headerRow.addView(titleCol, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+            marginEnd = dp(12)
+        })
 
         val closeBtn = TextView(this).apply {
-            text = "Close"
-            setTextColor(Color.parseColor("#CBD5E1"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            text = "\u2715"
+            contentDescription = "Close"
+            setTextColor(colInk())
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
             typeface = Typeface.DEFAULT_BOLD
             gravity = Gravity.CENTER
-            minHeight = dp(44)
-            minWidth = dp(48)
-            setPadding(dp(12), dp(8), dp(12), dp(8))
             background = GradientDrawable().apply {
-                setColor(Color.parseColor("#222A1E"))
-                cornerRadius = dp(10).toFloat()
+                shape = GradientDrawable.OVAL
+                setColor(colCardAlt())
             }
             setOnClickListener {
                 cancelled.set(true)
                 finish()
             }
         }
-        headerRow.addView(closeBtn)
+        headerRow.addView(closeBtn, LinearLayout.LayoutParams(dp(40), dp(40)))
         card.addView(headerRow)
 
         val divider = View(this).apply {
-            setBackgroundColor(Color.parseColor("#263022"))
+            setBackgroundColor(colHairline())
         }
         card.addView(
             divider,
             LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(1)).apply {
-                topMargin = dp(12)
-                bottomMargin = dp(12)
+                topMargin = dp(14)
+                bottomMargin = dp(10)
             }
         )
 
@@ -296,20 +322,19 @@ class ShareToMyServerActivity : Activity() {
         }
         val loadingTxt = TextView(this).apply {
             text = "Finding connected Desktops..."
-            setTextColor(Color.parseColor("#A3B19B"))
+            setTextColor(colInkMuted())
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
-            setPadding(dp(4), dp(10), dp(4), dp(10))
+            setPadding(dp(4), dp(12), dp(4), dp(12))
         }
         listContainer.addView(loadingTxt)
 
         val scrollView = ScrollView(this).apply {
+            isVerticalScrollBarEnabled = false
             addView(listContainer)
         }
         card.addView(
             scrollView,
-            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                // Bounded max feel on tall phones
-            }
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
         )
 
         progressWrap = LinearLayout(this).apply {
@@ -319,26 +344,29 @@ class ShareToMyServerActivity : Activity() {
         }
         progressStatus = TextView(this).apply {
             text = "Preparing upload..."
-            setTextColor(Color.WHITE)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            setTextColor(colInk())
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
             typeface = Typeface.DEFAULT_BOLD
         }
         progressBar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
             max = 100
             progress = 0
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+                progressTintList = ColorStateList.valueOf(colBrandGreen())
+                progressBackgroundTintList = ColorStateList.valueOf(colCardAlt())
+            }
         }
         cancelUploadBtn = TextView(this).apply {
             text = "Cancel Upload"
-            setTextColor(Color.parseColor("#FCA5A5"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            setTextColor(colDangerInk())
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
             typeface = Typeface.DEFAULT_BOLD
             gravity = Gravity.CENTER
             minHeight = dp(44)
-            setPadding(dp(12), dp(8), dp(12), dp(8))
+            setPadding(dp(14), dp(10), dp(14), dp(10))
             background = GradientDrawable().apply {
-                setColor(Color.parseColor("#2A1B1B"))
-                cornerRadius = dp(10).toFloat()
-                setStroke(dp(1), Color.parseColor("#5B2B2B"))
+                setColor(colDangerBg())
+                cornerRadius = dp(999).toFloat()
             }
             setOnClickListener {
                 cancelled.set(true)
@@ -350,11 +378,14 @@ class ShareToMyServerActivity : Activity() {
         progressWrap.addView(
             progressBar,
             LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                topMargin = dp(8)
-                bottomMargin = dp(10)
+                topMargin = dp(10)
+                bottomMargin = dp(14)
             }
         )
-        progressWrap.addView(cancelUploadBtn)
+        progressWrap.addView(
+            cancelUploadBtn,
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        )
         card.addView(progressWrap)
 
         val cardLp = FrameLayout.LayoutParams(
@@ -374,10 +405,11 @@ class ShareToMyServerActivity : Activity() {
     private fun makeSectionHeader(label: String): TextView {
         return TextView(this).apply {
             text = label.uppercase()
-            setTextColor(Color.parseColor("#8E9C87"))
+            setTextColor(colInkMuted())
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
             typeface = Typeface.DEFAULT_BOLD
-            setPadding(dp(2), dp(6), dp(2), dp(6))
+            letterSpacing = 0.04f
+            setPadding(dp(4), dp(10), dp(4), dp(6))
         }
     }
 
@@ -390,27 +422,27 @@ class ShareToMyServerActivity : Activity() {
         return LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            minimumHeight = dp(52)
-            setPadding(dp(14), dp(10), dp(14), dp(10))
+            minimumHeight = dp(58)
+            setPadding(dp(14), dp(12), dp(12), dp(12))
             background = GradientDrawable().apply {
-                setColor(if (accent) Color.parseColor("#1D2A15") else Color.parseColor("#20271D"))
-                cornerRadius = dp(12).toFloat()
-                setStroke(dp(1), if (accent) Color.parseColor("#65A30D") else Color.parseColor("#313D2D"))
+                setColor(if (accent) colAccentCard() else colCardAlt())
+                cornerRadius = dp(16).toFloat()
             }
             val textCol = LinearLayout(this@ShareToMyServerActivity).apply {
                 orientation = LinearLayout.VERTICAL
             }
             val tvTitle = TextView(this@ShareToMyServerActivity).apply {
                 text = title
-                setTextColor(Color.WHITE)
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+                setTextColor(if (accent) colAccentInk() else colInk())
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.5f)
                 typeface = Typeface.DEFAULT_BOLD
                 maxLines = 1
                 ellipsize = TextUtils.TruncateAt.END
             }
             val tvSub = TextView(this@ShareToMyServerActivity).apply {
                 text = subtitle
-                setTextColor(Color.parseColor("#A3B19B"))
+                setTextColor(if (accent) colAccentInk() else colInkMuted())
+                alpha = if (accent) 0.82f else 1f
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
                 maxLines = 1
                 ellipsize = TextUtils.TruncateAt.END
@@ -422,14 +454,15 @@ class ShareToMyServerActivity : Activity() {
 
             val badge = TextView(this@ShareToMyServerActivity).apply {
                 text = "Send"
-                setTextColor(if (accent) Color.parseColor("#0F170A") else Color.parseColor("#E2E8F0"))
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+                setTextColor(if (accent) colOnPrimary() else colInk())
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
                 typeface = Typeface.DEFAULT_BOLD
                 gravity = Gravity.CENTER
-                setPadding(dp(12), dp(6), dp(12), dp(6))
+                minHeight = dp(34)
+                setPadding(dp(14), dp(7), dp(14), dp(7))
                 background = GradientDrawable().apply {
-                    setColor(if (accent) Color.parseColor("#84CC16") else Color.parseColor("#2D3729"))
-                    cornerRadius = dp(8).toFloat()
+                    setColor(if (accent) colBrandGreen() else colCard())
+                    cornerRadius = dp(999).toFloat()
                 }
             }
             addView(badge, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
@@ -575,7 +608,7 @@ class ShareToMyServerActivity : Activity() {
                 listContainer.addView(
                     makeActionCard(
                         title = d.deviceName,
-                        subtitle = "Save to Desktop MyServer Share folder",
+                        subtitle = "Save to Desktop My-Server Share folder",
                         accent = true
                     ) { startShareTransfer(d) },
                     gap
@@ -594,7 +627,7 @@ class ShareToMyServerActivity : Activity() {
                     ) {
                         AlertDialog.Builder(this)
                             .setTitle("Send to @${d.ownerUsername}?")
-                            .setMessage("Send ${sharedItems.size} file(s) to the MyServer Share folder on ${d.deviceName}? The recipient has 60 seconds to accept.")
+                            .setMessage("Send ${sharedItems.size} file(s) to the My-Server Share folder on ${d.deviceName}? The recipient has 60 seconds to accept.")
                             .setPositiveButton("Send") { dlg, _ ->
                                 dlg.dismiss()
                                 startShareTransfer(d)
@@ -611,7 +644,7 @@ class ShareToMyServerActivity : Activity() {
         listContainer.addView(
             makeActionCard(
                 title = "Save to Server Storage",
-                subtitle = "Folder: ${uploadDestPath.ifEmpty { "MyServer Shares" }}",
+                subtitle = "Folder: ${uploadDestPath.ifEmpty { "My-Server Shares" }}",
                 accent = ownDevices.isEmpty()
             ) { startShareTransfer(null) },
             gap
@@ -675,7 +708,7 @@ class ShareToMyServerActivity : Activity() {
                     sentCount == 0 -> "Share failed: ${lastError.ifEmpty { "Could not send files" }}"
                     target == null -> "Saved $sentCount file(s) to $uploadDestPath"
                     pendingApproval -> "Waiting for ${target.deviceName} to accept ($sentCount file(s))..."
-                    else -> "Sent $sentCount file(s) to MyServer Share on ${target.deviceName}"
+                    else -> "Sent $sentCount file(s) to My-Server Share on ${target.deviceName}"
                 }
                 Toast.makeText(applicationContext, msg, Toast.LENGTH_LONG).show()
                 finish()

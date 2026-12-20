@@ -1,6 +1,6 @@
 {
   "name": "myserver-android",
-  "version": "1.0.18",
+  "version": "1.0.19",
   "private": true,
   "description": "MyServer Android client powered by Rust (Tauri v2), Multi-Server Proxy, and Native Syncthing",
   "scripts": {
