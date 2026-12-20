@@ -41,6 +41,7 @@ import android.os.Vibrator
 import android.os.VibratorManager
 import android.provider.MediaStore
 import android.system.Os
+import android.system.OsConstants
 import android.util.Base64
 import android.util.LruCache
 import android.util.Size
@@ -3960,8 +3961,8 @@ class MainActivity : TauriActivity() {
                     put("items", JSONArray())
                 }.toString()
             }
-            val rawChildren = try {
-                target.listFiles()
+            val names = try {
+                target.list()
             } catch (_: Exception) {
                 null
             } ?: return JSONObject().apply {
@@ -3970,23 +3971,59 @@ class MainActivity : TauriActivity() {
                 put("items", JSONArray())
             }.toString()
 
-            val filtered = rawChildren.filter { showHidden || !it.name.startsWith(".") }
-            val sorted = filtered.sortedWith(
-                compareBy<File>({ !it.isDirectory }, { it.name.lowercase(Locale.ROOT) })
+            val baseDir = target.absolutePath.trimEnd('/')
+            class LocalEntry(
+                val name: String,
+                val path: String,
+                val nameLower: String,
+                val isDir: Boolean,
+                val size: Long,
+                val mtime: Long
             )
+            val entries = ArrayList<LocalEntry>(names.size)
+            for (name in names) {
+                if (!showHidden && name.startsWith(".")) continue
+                val fullPath = "$baseDir/$name"
+                var isDir = false
+                var size = 0L
+                var mtime = 0L
+                try {
+                    val st = Os.stat(fullPath)
+                    isDir = OsConstants.S_ISDIR(st.st_mode)
+                    size = if (isDir) 0L else st.st_size
+                    mtime = st.st_mtime
+                } catch (_: Exception) {
+                    try {
+                        val st = Os.lstat(fullPath)
+                        isDir = OsConstants.S_ISDIR(st.st_mode)
+                        size = if (isDir) 0L else st.st_size
+                        mtime = st.st_mtime
+                    } catch (_: Exception) {
+                        val f = File(fullPath)
+                        isDir = f.isDirectory
+                        size = if (isDir) 0L else f.length()
+                        mtime = f.lastModified() / 1000L
+                    }
+                }
+                entries.add(LocalEntry(name, fullPath, name.lowercase(Locale.ROOT), isDir, size, mtime))
+            }
+            entries.sortWith(compareBy<LocalEntry>({ !it.isDir }, { it.nameLower }))
             val limit = 2000
-            val truncated = sorted.size > limit
+            val truncated = entries.size > limit
             val itemsArr = JSONArray()
-            for (child in sorted.take(limit)) {
-                val isDir = child.isDirectory
-                val extRaw = if (isDir) "" else child.extension.lowercase(Locale.ROOT)
-                val ext = if (extRaw.isNotEmpty()) ".$extRaw" else ""
+            val takeCount = minOf(entries.size, limit)
+            for (i in 0 until takeCount) {
+                val e = entries[i]
+                val dot = if (e.isDir) -1 else e.name.lastIndexOf('.')
+                val ext = if (!e.isDir && dot > 0 && dot < e.name.length - 1) {
+                    e.name.substring(dot).lowercase(Locale.ROOT)
+                } else ""
                 itemsArr.put(JSONObject().apply {
-                    put("name", child.name)
-                    put("path", child.absolutePath)
-                    put("is_dir", isDir)
-                    put("size", if (isDir) 0L else child.length())
-                    put("mtime", child.lastModified() / 1000L)
+                    put("name", e.name)
+                    put("path", e.path)
+                    put("is_dir", e.isDir)
+                    put("size", e.size)
+                    put("mtime", e.mtime)
                     put("extension", ext)
                     put("is_local", true)
                 })
