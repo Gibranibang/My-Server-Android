@@ -4159,7 +4159,7 @@ class MainActivity : TauriActivity() {
                     val qName = URLEncoder.encode(file.name, "UTF-8")
                     val url = URL("$baseUrl/api/v1/storage/upload?path=$qPath&filename=$qName")
                     val boundary = "----MyServerLocalUpload${System.currentTimeMillis()}"
-                    conn = (url.openConnection() as HttpURLConnection).apply {
+                    val activeConn = (url.openConnection() as HttpURLConnection).apply {
                         requestMethod = "POST"
                         doOutput = true
                         useCaches = false
@@ -4169,6 +4169,7 @@ class MainActivity : TauriActivity() {
                         setRequestProperty("Authorization", "Bearer $token")
                         setRequestProperty("Content-Type", "multipart/form-data; boundary=$boundary")
                     }
+                    conn = activeConn
                     val safeHeaderName = file.name.replace("\"", "_")
                     val mime = resolveMimeTypeForFile(file).let { if (it == "*/*") "application/octet-stream" else it }
                     val header = buildString {
@@ -4180,7 +4181,7 @@ class MainActivity : TauriActivity() {
                         append("Content-Type: $mime\r\n\r\n")
                     }.toByteArray(Charsets.UTF_8)
                     val footer = "\r\n--$boundary--\r\n".toByteArray(Charsets.UTF_8)
-                    conn.outputStream.use { os ->
+                    activeConn.outputStream.use { os ->
                         os.write(header)
                         FileInputStream(file).use { fis ->
                             val buf = ByteArray(65536)
@@ -4193,12 +4194,12 @@ class MainActivity : TauriActivity() {
                         os.write(footer)
                         os.flush()
                     }
-                    val code = conn.responseCode
+                    val code = activeConn.responseCode
                     if (code in 200..299) {
                         ok = true
                     } else {
                         val errBody = try {
-                            conn.errorStream?.bufferedReader()?.use { it.readText() } ?: ""
+                            activeConn.errorStream?.bufferedReader()?.use { it.readText() } ?: ""
                         } catch (_: Exception) { "" }
                         errMsg = try {
                             JSONObject(errBody).optString("detail", "Upload failed ($code)")
@@ -4222,7 +4223,7 @@ class MainActivity : TauriActivity() {
                     val toastText = if (ok) "Uploaded ${file.name} to server" else "Upload failed: $errMsg"
                     Toast.makeText(activity, toastText, Toast.LENGTH_SHORT).show()
                     try {
-                        activity.webView.evaluateJavascript(
+                        activity.activeWebView?.evaluateJavascript(
                             "window.dispatchEvent(new CustomEvent('myserver-local-upload-done',{detail:$detailJson}));",
                             null
                         )

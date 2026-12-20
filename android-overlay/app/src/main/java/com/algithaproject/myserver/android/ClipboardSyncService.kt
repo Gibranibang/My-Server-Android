@@ -860,11 +860,12 @@ class ClipboardSyncService : Service() {
                 val totalBytes = if (conn.contentLengthLong > 0L) conn.contentLengthLong else declaredSize
 
                 if (wantAutoExtract) {
-                    tempZipFile = java.io.File.createTempFile("myserver_mobshare_", ".zip", appCtx.cacheDir)
+                    val zFile = java.io.File.createTempFile("myserver_mobshare_", ".zip", appCtx.cacheDir)
+                    tempZipFile = zFile
                     var downloaded = 0L
                     var lastUpdateMs = 0L
                     conn.inputStream.use { inp ->
-                        java.io.FileOutputStream(tempZipFile).use { out ->
+                        java.io.FileOutputStream(zFile).use { out ->
                             val buf = ByteArray(64 * 1024)
                             while (true) {
                                 val n = inp.read(buf)
@@ -888,14 +889,14 @@ class ClipboardSyncService : Service() {
 
                     val extractedOk = try {
                         if (treeUriStr.isNotEmpty()) {
-                            extractZipToSafTree(appCtx, tempZipFile, Uri.parse(treeUriStr), originalName) > 0
+                            extractZipToSafTree(appCtx, zFile, Uri.parse(treeUriStr), originalName) > 0
                         } else {
                             @Suppress("DEPRECATION")
                             val dlRoot = java.io.File(
                                 Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
                                 "My-Server"
                             )
-                            extractZipToLocalDir(tempZipFile, dlRoot) > 0
+                            extractZipToLocalDir(zFile, dlRoot) > 0
                         }
                     } catch (_: Exception) {
                         false
@@ -958,8 +959,9 @@ class ClipboardSyncService : Service() {
 
                 var downloaded = 0L
                 var lastUpdateMs = 0L
-                val sourceStream: java.io.InputStream = if (tempZipFile != null && tempZipFile.isFile) {
-                    java.io.FileInputStream(tempZipFile)
+                val cachedZip = tempZipFile
+                val sourceStream: java.io.InputStream = if (cachedZip != null && cachedZip.isFile) {
+                    java.io.FileInputStream(cachedZip)
                 } else {
                     conn.inputStream
                 }
