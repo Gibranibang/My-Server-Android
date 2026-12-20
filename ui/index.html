@@ -15852,7 +15852,7 @@
     </div>
   </div>
 
-  <script src="/static/vendor/myserver-ambient-bg.js?v=1.0.22"></script>
+  <script src="/static/vendor/myserver-ambient-bg.js?v=1.0.23"></script>
   <script>
     const TOKEN_STORAGE_KEY = 'myserver_auth_token';
     const ACCOUNT_VAULT_KEY = 'myserver_account_vault_v1';
@@ -22647,7 +22647,7 @@
             }, 24));
         task.then((dataUri) => {
           if (dataUri) {
-            if (_localThumbMemCache.size >= 200) {
+            if (_localThumbMemCache.size >= 80) {
               const firstKey = _localThumbMemCache.keys().next().value;
               if (firstKey !== undefined) _localThumbMemCache.delete(firstKey);
             }

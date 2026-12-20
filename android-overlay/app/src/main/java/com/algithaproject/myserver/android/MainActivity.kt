@@ -8,6 +8,7 @@ import android.app.PendingIntent
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.ComponentCallbacks2
+import android.content.ContentUris
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
@@ -118,7 +119,12 @@ class MainActivity : TauriActivity() {
         private const val REQ_MOBILE_SHARE_TREE_PICKER = 9304
         private const val DOWNLOAD_CHANNEL_ID = "myserver_downloads"
         private val downloadNotifSeq = AtomicInteger(5200)
+        private val sharedLocalThumbCache = LruCache<String, String>(48)
+        private val sharedLocalFsExecutor = Executors.newFixedThreadPool(2)
+        private val sharedLocalThumbExecutor = Executors.newSingleThreadExecutor()
     }
+
+    private var lastFallbackBackMs: Long = 0L
 
     private var activeWebView: WebView? = null
     private var backCallbackRegistered: Boolean = false
@@ -332,9 +338,20 @@ class MainActivity : TauriActivity() {
             }
             wv.post {
                 wv.evaluateJavascript(
-                    "if(typeof window.__handleNativeBack==='function'){window.__handleNativeBack();}else{if(window.MyServerNativeAndroid&&window.MyServerNativeAndroid.finishAppFromBack){window.MyServerNativeAndroid.finishAppFromBack();}}",
-                    null
-                )
+                    "if(typeof window.__handleNativeBack==='function'){window.__handleNativeBack();'handled';}else{'missing';}"
+                ) { result ->
+                    if (result != null && result.contains("missing")) {
+                        val now = SystemClock.elapsedRealtime()
+                        if (now - lastFallbackBackMs < 2000L) {
+                            finish()
+                        } else {
+                            lastFallbackBackMs = now
+                            try {
+                                Toast.makeText(this@MainActivity, "Press back again to exit", Toast.LENGTH_SHORT).show()
+                            } catch (_: Exception) {}
+                        }
+                    }
+                }
             }
         }
     }
@@ -918,7 +935,7 @@ class MainActivity : TauriActivity() {
             recordCrashDiagnostic("render_process_gone", "didCrash=$didCrash priority=$prio")
 
             val nowMs = SystemClock.elapsedRealtime()
-            val shouldRecover = (nowMs - lastRendererRecoverMs) > 4000L
+            val shouldRecover = (nowMs - lastRendererRecoverMs) > 1500L
             lastRendererRecoverMs = nowMs
 
             if (view != null) {
@@ -1067,6 +1084,12 @@ class MainActivity : TauriActivity() {
 
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_MODERATE || level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND) {
+            try {
+                sharedLocalThumbCache.evictAll()
+            } catch (_: Throwable) {
+            }
+        }
         if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
             try {
                 activeWebView?.clearCache(false)
@@ -4044,6 +4067,54 @@ class MainActivity : TauriActivity() {
             }.toString()
         }
 
+        private fun resolveMediaStoreContentUri(file: File, mime: String): Uri? {
+            return try {
+                val collection = when {
+                    mime.startsWith("image/") -> MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+                    mime.startsWith("video/") -> MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+                    mime.startsWith("audio/") -> MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
+                    else -> MediaStore.Files.getContentUri("external")
+                }
+                val projection = arrayOf(MediaStore.MediaColumns._ID)
+                val selection = "${MediaStore.MediaColumns.DATA}=?"
+                val args = arrayOf(file.absolutePath)
+                activity.contentResolver.query(collection, projection, selection, args, null)?.use { cursor ->
+                    if (cursor.moveToFirst()) {
+                        val idCol = cursor.getColumnIndex(MediaStore.MediaColumns._ID)
+                        if (idCol >= 0) {
+                            val id = cursor.getLong(idCol)
+                            if (id > 0L) return ContentUris.withAppendedId(collection, id)
+                        }
+                    }
+                }
+                null
+            } catch (_: Throwable) {
+                null
+            }
+        }
+
+        private fun grantUriToResolvedActivities(targetIntent: Intent, targetUri: Uri, grantFlags: Int) {
+            try {
+                val resList = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    activity.packageManager.queryIntentActivities(
+                        targetIntent,
+                        PackageManager.ResolveInfoFlags.of(PackageManager.MATCH_DEFAULT_ONLY.toLong())
+                    )
+                } else {
+                    @Suppress("DEPRECATION")
+                    activity.packageManager.queryIntentActivities(targetIntent, PackageManager.MATCH_DEFAULT_ONLY)
+                }
+                for (ri in resList) {
+                    val pkg = ri.activityInfo?.packageName
+                    if (!pkg.isNullOrBlank()) {
+                        try {
+                            activity.grantUriPermission(pkg, targetUri, grantFlags)
+                        } catch (_: Throwable) {}
+                    }
+                }
+            } catch (_: Throwable) {}
+        }
+
         @JavascriptInterface
         fun openLocalFile(filePath: String): String {
             if (!hasLocalFileManagerPermission()) {
@@ -4056,29 +4127,52 @@ class MainActivity : TauriActivity() {
                 return JSONObject().put("ok", false).put("error", "Not a file").toString()
             }
             return try {
-                val uri = FileProvider.getUriForFile(activity, "${activity.packageName}.myserverfileprovider", file)
                 val mime = resolveMimeTypeForFile(file)
+                val mediaUri = resolveMediaStoreContentUri(file, mime)
+                val isMediaStoreUri = mediaUri != null
+                val targetUri = mediaUri ?: FileProvider.getUriForFile(
+                    activity,
+                    "${activity.packageName}.myserverfileprovider",
+                    file
+                )
+                val grantFlags = if (isMediaStoreUri) {
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION
+                } else {
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                }
                 activity.runOnUiThread {
                     try {
                         val viewIntent = Intent(Intent.ACTION_VIEW).apply {
-                            setDataAndType(uri, mime)
-                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+                            setDataAndType(targetUri, mime)
+                            clipData = ClipData.newRawUri(file.name, targetUri)
+                            addFlags(grantFlags)
                         }
-                        activity.startActivity(viewIntent)
-                    } catch (_: Exception) {
+                        if (!isMediaStoreUri) grantUriToResolvedActivities(viewIntent, targetUri, grantFlags)
+                        val chooser = Intent.createChooser(viewIntent, "Open with").apply {
+                            clipData = ClipData.newRawUri(file.name, targetUri)
+                            addFlags(grantFlags)
+                        }
+                        activity.startActivity(chooser)
+                    } catch (_: Throwable) {
                         try {
                             val fallback = Intent(Intent.ACTION_VIEW).apply {
-                                setDataAndType(uri, "*/*")
-                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+                                setDataAndType(targetUri, "*/*")
+                                clipData = ClipData.newRawUri(file.name, targetUri)
+                                addFlags(grantFlags)
                             }
-                            activity.startActivity(fallback)
-                        } catch (_: Exception) {
+                            if (!isMediaStoreUri) grantUriToResolvedActivities(fallback, targetUri, grantFlags)
+                            val fallbackChooser = Intent.createChooser(fallback, "Open with").apply {
+                                clipData = ClipData.newRawUri(file.name, targetUri)
+                                addFlags(grantFlags)
+                            }
+                            activity.startActivity(fallbackChooser)
+                        } catch (_: Throwable) {
                             Toast.makeText(activity, "No app available to open this file", Toast.LENGTH_SHORT).show()
                         }
                     }
                 }
                 JSONObject().put("ok", true).toString()
-            } catch (ex: Exception) {
+            } catch (ex: Throwable) {
                 JSONObject().put("ok", false).put("error", ex.message ?: "Unable to open file").toString()
             }
         }
@@ -4102,18 +4196,21 @@ class MainActivity : TauriActivity() {
                         val sendIntent = Intent(Intent.ACTION_SEND).apply {
                             type = mime
                             putExtra(Intent.EXTRA_STREAM, uri)
+                            clipData = ClipData.newRawUri(file.name, uri)
                             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                         }
+                        grantUriToResolvedActivities(sendIntent, uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
                         val chooser = Intent.createChooser(sendIntent, file.name).apply {
-                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            clipData = ClipData.newRawUri(file.name, uri)
+                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                         }
                         activity.startActivity(chooser)
-                    } catch (_: Exception) {
+                    } catch (_: Throwable) {
                         Toast.makeText(activity, "Unable to share file", Toast.LENGTH_SHORT).show()
                     }
                 }
                 JSONObject().put("ok", true).toString()
-            } catch (ex: Exception) {
+            } catch (ex: Throwable) {
                 JSONObject().put("ok", false).put("error", ex.message ?: "Unable to share file").toString()
             }
         }
@@ -4204,16 +4301,12 @@ class MainActivity : TauriActivity() {
             }
         }
 
-        private val localThumbCache = LruCache<String, String>(96)
-        private val localFsExecutor = Executors.newFixedThreadPool(2)
-        private val localThumbExecutor = Executors.newFixedThreadPool(2)
-
         @JavascriptInterface
         fun listLocalFilesAsync(reqId: String, dirPath: String, showHidden: Boolean) {
-            localFsExecutor.execute {
+            sharedLocalFsExecutor.execute {
                 val payload = try {
                     listLocalFiles(dirPath, showHidden)
-                } catch (ex: Exception) {
+                } catch (ex: Throwable) {
                     JSONObject().apply {
                         put("ok", false)
                         put("error", ex.message ?: "Unable to read folder contents")
@@ -4224,7 +4317,7 @@ class MainActivity : TauriActivity() {
                     try {
                         val js = "window.__onLocalDirResult && window.__onLocalDirResult(${JSONObject.quote(reqId)}, ${JSONObject.quote(payload)});"
                         activity.activeWebView?.evaluateJavascript(js, null)
-                    } catch (_: Exception) {}
+                    } catch (_: Throwable) {}
                 }
             }
         }
@@ -4234,51 +4327,47 @@ class MainActivity : TauriActivity() {
             val resolved = resolveAllowedLocalPath(filePath, requireExists = true) ?: return ""
             val file = resolved.first
             if (!file.isFile) return ""
-            val cap = maxSize.coerceIn(64, 256)
+            val cap = maxSize.coerceIn(64, 144)
             val cacheKey = "${file.absolutePath}|${file.lastModified()}|$cap"
-            localThumbCache.get(cacheKey)?.let { return it }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                val mime = resolveMimeTypeForFile(file)
+            sharedLocalThumbCache.get(cacheKey)?.let { return it }
+            val mime = resolveMimeTypeForFile(file)
+            if (mime.startsWith("video/") && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 val fastBmp: Bitmap? = try {
-                    if (mime.startsWith("image/")) {
-                        ThumbnailUtils.createImageThumbnail(file, Size(cap, cap), null)
-                    } else if (mime.startsWith("video/")) {
-                        ThumbnailUtils.createVideoThumbnail(file, Size(cap, cap), null)
-                    } else null
-                } catch (_: Exception) {
+                    ThumbnailUtils.createVideoThumbnail(file, Size(cap, cap), null)
+                } catch (_: Throwable) {
                     null
                 }
                 if (fastBmp != null) {
                     return try {
                         val baos = ByteArrayOutputStream()
-                        fastBmp.compress(Bitmap.CompressFormat.JPEG, 74, baos)
+                        fastBmp.compress(Bitmap.CompressFormat.JPEG, 72, baos)
                         val dataUri = "data:image/jpeg;base64," + Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP)
                         fastBmp.recycle()
-                        localThumbCache.put(cacheKey, dataUri)
+                        sharedLocalThumbCache.put(cacheKey, dataUri)
                         dataUri
-                    } catch (_: Exception) {
-                        try { fastBmp.recycle() } catch (_: Exception) {}
-                        getLocalThumbnailBase64(filePath, maxSize)
+                    } catch (_: Throwable) {
+                        try { fastBmp.recycle() } catch (_: Throwable) {}
+                        ""
                     }
                 }
             }
-            return getLocalThumbnailBase64(filePath, maxSize)
+            return getLocalThumbnailBase64(filePath, cap)
         }
 
         @JavascriptInterface
         fun getLocalThumbnailAsync(reqId: String, filePath: String, maxSize: Int) {
-            val cap = maxSize.coerceIn(64, 256)
-            localThumbExecutor.execute {
+            val cap = maxSize.coerceIn(64, 144)
+            sharedLocalThumbExecutor.execute {
                 val dataUri = try {
                     computeFastLocalThumbnailBase64(filePath, cap)
-                } catch (_: Exception) {
+                } catch (_: Throwable) {
                     ""
                 }
                 activity.runOnUiThread {
                     try {
                         val js = "window.__onLocalThumbResult && window.__onLocalThumbResult(${JSONObject.quote(reqId)}, ${JSONObject.quote(dataUri)});"
                         activity.activeWebView?.evaluateJavascript(js, null)
-                    } catch (_: Exception) {}
+                    } catch (_: Throwable) {}
                 }
             }
         }
@@ -4561,9 +4650,9 @@ class MainActivity : TauriActivity() {
             val resolved = resolveAllowedLocalPath(filePath, requireExists = true) ?: return ""
             val file = resolved.first
             if (!file.isFile) return ""
-            val cap = maxSize.coerceIn(64, 256)
+            val cap = maxSize.coerceIn(64, 144)
             val cacheKey = "${file.absolutePath}|${file.lastModified()}|$cap"
-            localThumbCache.get(cacheKey)?.let { return it }
+            sharedLocalThumbCache.get(cacheKey)?.let { return it }
             val mime = resolveMimeTypeForFile(file)
             val bmp: Bitmap? = try {
                 if (mime.startsWith("image/")) {
@@ -4573,7 +4662,10 @@ class MainActivity : TauriActivity() {
                     while (bounds.outWidth / sample > cap * 2 && bounds.outHeight / sample > cap * 2) {
                         sample *= 2
                     }
-                    val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+                    val opts = BitmapFactory.Options().apply {
+                        inSampleSize = sample
+                        inPreferredConfig = Bitmap.Config.RGB_565
+                    }
                     BitmapFactory.decodeFile(file.absolutePath, opts)
                 } else if (mime.startsWith("video/")) {
                     val mmr = MediaMetadataRetriever()
@@ -4582,10 +4674,10 @@ class MainActivity : TauriActivity() {
                         mmr.getFrameAtTime(500_000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
                             ?: mmr.frameAtTime
                     } finally {
-                        try { mmr.release() } catch (_: Exception) {}
+                        try { mmr.release() } catch (_: Throwable) {}
                     }
                 } else null
-            } catch (_: Exception) {
+            } catch (_: Throwable) {
                 null
             }
             if (bmp == null) return ""
@@ -4595,14 +4687,14 @@ class MainActivity : TauriActivity() {
                     Bitmap.createScaledBitmap(bmp, maxOf(1, (bmp.width * scale).toInt()), maxOf(1, (bmp.height * scale).toInt()), true)
                 } else bmp
                 val baos = ByteArrayOutputStream()
-                outBmp.compress(Bitmap.CompressFormat.JPEG, 76, baos)
+                outBmp.compress(Bitmap.CompressFormat.JPEG, 72, baos)
                 val dataUri = "data:image/jpeg;base64," + Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP)
                 if (outBmp !== bmp) outBmp.recycle()
                 bmp.recycle()
-                localThumbCache.put(cacheKey, dataUri)
+                sharedLocalThumbCache.put(cacheKey, dataUri)
                 dataUri
-            } catch (_: Exception) {
-                try { bmp.recycle() } catch (_: Exception) {}
+            } catch (_: Throwable) {
+                try { bmp.recycle() } catch (_: Throwable) {}
                 ""
             }
         }

@@ -278,6 +278,22 @@ if app_el is not None:
         md.set(attr("name"), "android.support.FILE_PROVIDER_PATHS")
         md.set(attr("resource"), "@xml/myserver_file_paths")
 
+    queries_el = root.find("queries")
+    if queries_el is None:
+        queries_el = ET.SubElement(root, "queries")
+    existing_query_actions = {
+        act_el.get(attr("name"))
+        for it_el in queries_el.findall("intent")
+        for act_el in it_el.findall("action")
+    }
+    for q_action in ("android.intent.action.VIEW", "android.intent.action.SEND"):
+        if q_action not in existing_query_actions:
+            qi = ET.SubElement(queries_el, "intent")
+            qa = ET.SubElement(qi, "action")
+            qa.set(attr("name"), q_action)
+            qd = ET.SubElement(qi, "data")
+            qd.set(attr("mimeType"), "*/*")
+
 tree.write(manifest_path, encoding="utf-8", xml_declaration=True)
 print(f"Merged MyServer Android manifest attributes into {manifest_path}")
 PY
