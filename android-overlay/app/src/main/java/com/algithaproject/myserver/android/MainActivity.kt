@@ -31,6 +31,7 @@ import android.os.Bundle
 import android.os.Environment
 import android.os.Message
 import android.os.Process
+import android.os.StatFs
 import android.os.SystemClock
 import android.os.VibrationEffect
 import android.os.Vibrator
@@ -77,16 +78,19 @@ import androidx.core.view.WindowInsetsControllerCompat
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.HttpURLConnection
 import java.net.InetAddress
 import java.net.URL
+import java.net.URLEncoder
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.security.MessageDigest
 import java.util.ArrayDeque
+import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
@@ -357,7 +361,7 @@ class MainActivity : TauriActivity() {
             acquireRemotePowerLocks()
         }
         if (!ClipboardSyncService.isRunning &&
-            ClipboardSyncClient.isAnySyncEnabled(this) &&
+            ClipboardSyncClient.isAnyBackgroundServiceNeeded(this) &&
             ClipboardSyncClient.getBackendUrl(this).isNotEmpty() &&
             ClipboardSyncClient.getAuthToken(this).isNotEmpty()
         ) {
@@ -3077,7 +3081,8 @@ class MainActivity : TauriActivity() {
                 receiveImage,
                 username = username
             )
-            val shouldRun = sendText || receiveText || sendImage || receiveImage
+            val shouldRun = sendText || receiveText || sendImage || receiveImage ||
+                ClipboardSyncClient.isMobileShareEnabled(activity)
             if (shouldRun) {
                 val targetAction = if (!ClipboardSyncService.isRunning) {
                     ClipboardSyncService.ACTION_START
@@ -3569,6 +3574,53 @@ class MainActivity : TauriActivity() {
         }
 
         @JavascriptInterface
+        fun getMobileShareConfig(): String {
+            return JSONObject()
+                .put("enabled", ClipboardSyncClient.isMobileShareEnabled(activity))
+                .put("auto_extract", ClipboardSyncClient.isMobileShareAutoExtractEnabled(activity))
+                .put("uri", ClipboardSyncClient.getMobileShareFolderUri(activity))
+                .put("label", ClipboardSyncClient.getMobileShareFolderLabel(activity))
+                .toString()
+        }
+
+        @JavascriptInterface
+        fun setMobileShareConfig(enabled: Boolean, autoExtract: Boolean) {
+            ClipboardSyncClient.setMobileShareEnabled(activity, enabled)
+            ClipboardSyncClient.setMobileShareAutoExtractEnabled(activity, autoExtract)
+            val shouldRun = ClipboardSyncClient.isAnyBackgroundServiceNeeded(activity) &&
+                ClipboardSyncClient.getBackendUrl(activity).isNotEmpty() &&
+                ClipboardSyncClient.getAuthToken(activity).isNotEmpty()
+            val svcIntent = Intent(activity, ClipboardSyncService::class.java).apply {
+                action = if (shouldRun) ClipboardSyncService.ACTION_START else ClipboardSyncService.ACTION_STOP
+            }
+            try {
+                if (shouldRun && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !ClipboardSyncService.isRunning) {
+                    activity.startForegroundService(svcIntent)
+                } else if (shouldRun || ClipboardSyncService.isRunning) {
+                    activity.startService(svcIntent)
+                }
+            } catch (_: Exception) {
+            }
+        }
+
+        @JavascriptInterface
+        fun downloadMobileShareItem(jsonStr: String) {
+            if (jsonStr.isBlank()) return
+            val svcIntent = Intent(activity, ClipboardSyncService::class.java).apply {
+                action = ClipboardSyncService.ACTION_DOWNLOAD_MOBILE_SHARE
+                putExtra(ClipboardSyncService.EXTRA_MOBILE_SHARE_JSON, jsonStr)
+            }
+            try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !ClipboardSyncService.isRunning) {
+                    activity.startForegroundService(svcIntent)
+                } else {
+                    activity.startService(svcIntent)
+                }
+            } catch (_: Exception) {
+            }
+        }
+
+        @JavascriptInterface
         @Suppress("DEPRECATION")
         fun pickLocalBackupFolder() {
             activity.runOnUiThread {
@@ -3711,6 +3763,473 @@ class MainActivity : TauriActivity() {
                 action = NativeBackupService.ACTION_CLEAR_FAILED
             }
             try { activity.startService(svcIntent) } catch (_: Exception) {}
+        }
+
+        // ---- Local Mobile File Manager (Server | Phone) ----
+
+        private fun collectLocalStorageRoots(): List<Pair<String, File>> {
+            val out = mutableListOf<Pair<String, File>>()
+            val seen = mutableSetOf<String>()
+            try {
+                val primary = Environment.getExternalStorageDirectory()
+                if (primary != null) {
+                    val canon = primary.canonicalFile
+                    if (seen.add(canon.absolutePath)) {
+                        out.add("Internal Storage" to canon)
+                    }
+                }
+            } catch (_: Exception) {}
+            try {
+                val extDirs = activity.getExternalFilesDirs(null)
+                var sdIndex = 1
+                for (dir in extDirs) {
+                    if (dir == null) continue
+                    val raw = dir.absolutePath
+                    val marker = raw.indexOf("/Android/data")
+                    if (marker <= 0) continue
+                    val rootDir = File(raw.substring(0, marker))
+                    if (!rootDir.exists() || !rootDir.isDirectory) continue
+                    val canon = try { rootDir.canonicalFile } catch (_: Exception) { continue }
+                    if (seen.add(canon.absolutePath)) {
+                        val label = if (sdIndex == 1) "SD Card" else "SD Card $sdIndex"
+                        sdIndex++
+                        out.add(label to canon)
+                    }
+                }
+            } catch (_: Exception) {}
+            return out
+        }
+
+        private fun resolveAllowedLocalPath(rawPath: String, requireExists: Boolean = true): Triple<File, File, String>? {
+            val roots = collectLocalStorageRoots()
+            if (roots.isEmpty()) return null
+            val target = try {
+                val f = if (rawPath.isBlank()) roots[0].second else File(rawPath)
+                f.canonicalFile
+            } catch (_: Exception) {
+                return null
+            }
+            val matched = roots.firstOrNull { (_, r) ->
+                target.absolutePath == r.absolutePath ||
+                    target.absolutePath.startsWith(r.absolutePath.trimEnd('/') + "/")
+            } ?: return null
+            if (requireExists && !target.exists()) return null
+            return Triple(target, matched.second, matched.first)
+        }
+
+        private fun sanitizeLocalItemName(rawName: String): String {
+            val trimmed = rawName.trim()
+            if (trimmed.isEmpty() || trimmed == "." || trimmed == "..") return ""
+            if (trimmed.contains('/') || trimmed.contains('\\') || trimmed.contains('\u0000')) return ""
+            return trimmed
+        }
+
+        private fun resolveMimeTypeForFile(file: File): String {
+            val ext = file.extension.lowercase(Locale.ROOT)
+            if (ext.isNotEmpty()) {
+                val mime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext)
+                if (!mime.isNullOrBlank()) return mime
+            }
+            return "*/*"
+        }
+
+        @JavascriptInterface
+        fun hasLocalFileManagerPermission(): Boolean {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                return Environment.isExternalStorageManager()
+            }
+            val readOk = ContextCompat.checkSelfPermission(
+                activity,
+                Manifest.permission.READ_EXTERNAL_STORAGE
+            ) == PackageManager.PERMISSION_GRANTED
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+                val writeOk = ContextCompat.checkSelfPermission(
+                    activity,
+                    Manifest.permission.WRITE_EXTERNAL_STORAGE
+                ) == PackageManager.PERMISSION_GRANTED
+                return readOk && writeOk
+            }
+            return readOk
+        }
+
+        @JavascriptInterface
+        fun requestLocalFileManagerPermission() {
+            activity.runOnUiThread {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    if (!Environment.isExternalStorageManager()) {
+                        try {
+                            val intent = Intent(
+                                android.provider.Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                                Uri.parse("package:${activity.packageName}")
+                            )
+                            activity.startActivity(intent)
+                        } catch (_: Exception) {
+                            try {
+                                activity.startActivity(Intent(android.provider.Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION))
+                            } catch (_: Exception) {
+                                Toast.makeText(activity, "Storage access settings unavailable", Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    }
+                } else {
+                    val perms = mutableListOf(Manifest.permission.READ_EXTERNAL_STORAGE)
+                    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+                        perms.add(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+                    }
+                    try {
+                        ActivityCompat.requestPermissions(activity, perms.toTypedArray(), REQ_MEDIA_PERMS)
+                    } catch (_: Exception) {}
+                }
+            }
+        }
+
+        @JavascriptInterface
+        fun listLocalStorageRoots(): String {
+            val arr = JSONArray()
+            for ((label, root) in collectLocalStorageRoots()) {
+                val obj = JSONObject()
+                obj.put("name", label)
+                obj.put("path", root.absolutePath)
+                obj.put("is_primary", label == "Internal Storage")
+                try {
+                    val stat = StatFs(root.absolutePath)
+                    obj.put("total_bytes", stat.totalBytes)
+                    obj.put("free_bytes", stat.availableBytes)
+                } catch (_: Exception) {
+                    obj.put("total_bytes", 0L)
+                    obj.put("free_bytes", 0L)
+                }
+                arr.put(obj)
+            }
+            return arr.toString()
+        }
+
+        @JavascriptInterface
+        fun listLocalFiles(dirPath: String, showHidden: Boolean): String {
+            if (!hasLocalFileManagerPermission()) {
+                return JSONObject().apply {
+                    put("ok", false)
+                    put("needs_permission", true)
+                    put("error", "Storage permission required")
+                    put("items", JSONArray())
+                }.toString()
+            }
+            val resolved = resolveAllowedLocalPath(dirPath, requireExists = true)
+            if (resolved == null) {
+                return JSONObject().apply {
+                    put("ok", false)
+                    put("error", "Folder not found or not accessible")
+                    put("items", JSONArray())
+                }.toString()
+            }
+            val (target, rootFile, rootName) = resolved
+            if (!target.isDirectory) {
+                return JSONObject().apply {
+                    put("ok", false)
+                    put("error", "Path is not a folder")
+                    put("items", JSONArray())
+                }.toString()
+            }
+            val rawChildren = try {
+                target.listFiles()
+            } catch (_: Exception) {
+                null
+            } ?: return JSONObject().apply {
+                put("ok", false)
+                put("error", "Unable to read folder contents")
+                put("items", JSONArray())
+            }.toString()
+
+            val filtered = rawChildren.filter { showHidden || !it.name.startsWith(".") }
+            val sorted = filtered.sortedWith(
+                compareBy<File>({ !it.isDirectory }, { it.name.lowercase(Locale.ROOT) })
+            )
+            val limit = 2000
+            val truncated = sorted.size > limit
+            val itemsArr = JSONArray()
+            for (child in sorted.take(limit)) {
+                val isDir = child.isDirectory
+                val extRaw = if (isDir) "" else child.extension.lowercase(Locale.ROOT)
+                val ext = if (extRaw.isNotEmpty()) ".$extRaw" else ""
+                itemsArr.put(JSONObject().apply {
+                    put("name", child.name)
+                    put("path", child.absolutePath)
+                    put("is_dir", isDir)
+                    put("size", if (isDir) 0L else child.length())
+                    put("mtime", child.lastModified() / 1000L)
+                    put("extension", ext)
+                    put("is_local", true)
+                })
+            }
+            val parentPath = if (target.absolutePath == rootFile.absolutePath) {
+                ""
+            } else {
+                target.parentFile?.absolutePath ?: ""
+            }
+            return JSONObject().apply {
+                put("ok", true)
+                put("path", target.absolutePath)
+                put("parent_path", parentPath)
+                put("root_path", rootFile.absolutePath)
+                put("root_name", rootName)
+                put("truncated", truncated)
+                put("items", itemsArr)
+            }.toString()
+        }
+
+        @JavascriptInterface
+        fun openLocalFile(filePath: String): String {
+            if (!hasLocalFileManagerPermission()) {
+                return JSONObject().put("ok", false).put("error", "Storage permission required").toString()
+            }
+            val resolved = resolveAllowedLocalPath(filePath, requireExists = true)
+                ?: return JSONObject().put("ok", false).put("error", "File not found").toString()
+            val file = resolved.first
+            if (!file.isFile) {
+                return JSONObject().put("ok", false).put("error", "Not a file").toString()
+            }
+            return try {
+                val uri = FileProvider.getUriForFile(activity, "${activity.packageName}.myserverfileprovider", file)
+                val mime = resolveMimeTypeForFile(file)
+                activity.runOnUiThread {
+                    try {
+                        val viewIntent = Intent(Intent.ACTION_VIEW).apply {
+                            setDataAndType(uri, mime)
+                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                        activity.startActivity(viewIntent)
+                    } catch (_: Exception) {
+                        try {
+                            val fallback = Intent(Intent.ACTION_VIEW).apply {
+                                setDataAndType(uri, "*/*")
+                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+                            }
+                            activity.startActivity(fallback)
+                        } catch (_: Exception) {
+                            Toast.makeText(activity, "No app available to open this file", Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                }
+                JSONObject().put("ok", true).toString()
+            } catch (ex: Exception) {
+                JSONObject().put("ok", false).put("error", ex.message ?: "Unable to open file").toString()
+            }
+        }
+
+        @JavascriptInterface
+        fun shareLocalFile(filePath: String): String {
+            if (!hasLocalFileManagerPermission()) {
+                return JSONObject().put("ok", false).put("error", "Storage permission required").toString()
+            }
+            val resolved = resolveAllowedLocalPath(filePath, requireExists = true)
+                ?: return JSONObject().put("ok", false).put("error", "File not found").toString()
+            val file = resolved.first
+            if (!file.isFile) {
+                return JSONObject().put("ok", false).put("error", "Only files can be shared").toString()
+            }
+            return try {
+                val uri = FileProvider.getUriForFile(activity, "${activity.packageName}.myserverfileprovider", file)
+                val mime = resolveMimeTypeForFile(file)
+                activity.runOnUiThread {
+                    try {
+                        val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                            type = mime
+                            putExtra(Intent.EXTRA_STREAM, uri)
+                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        }
+                        val chooser = Intent.createChooser(sendIntent, file.name).apply {
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                        activity.startActivity(chooser)
+                    } catch (_: Exception) {
+                        Toast.makeText(activity, "Unable to share file", Toast.LENGTH_SHORT).show()
+                    }
+                }
+                JSONObject().put("ok", true).toString()
+            } catch (ex: Exception) {
+                JSONObject().put("ok", false).put("error", ex.message ?: "Unable to share file").toString()
+            }
+        }
+
+        @JavascriptInterface
+        fun createLocalFolder(parentPath: String, folderName: String): String {
+            if (!hasLocalFileManagerPermission()) {
+                return JSONObject().put("ok", false).put("error", "Storage permission required").toString()
+            }
+            val cleanName = sanitizeLocalItemName(folderName)
+            if (cleanName.isEmpty()) {
+                return JSONObject().put("ok", false).put("error", "Invalid folder name").toString()
+            }
+            val resolved = resolveAllowedLocalPath(parentPath, requireExists = true)
+                ?: return JSONObject().put("ok", false).put("error", "Parent folder not found").toString()
+            val parent = resolved.first
+            if (!parent.isDirectory) {
+                return JSONObject().put("ok", false).put("error", "Parent is not a folder").toString()
+            }
+            val newDir = File(parent, cleanName)
+            if (newDir.exists()) {
+                return JSONObject().put("ok", false).put("error", "Folder already exists").toString()
+            }
+            return if (newDir.mkdir()) {
+                JSONObject().put("ok", true).put("path", newDir.absolutePath).toString()
+            } else {
+                JSONObject().put("ok", false).put("error", "Failed to create folder").toString()
+            }
+        }
+
+        @JavascriptInterface
+        fun renameLocalItem(filePath: String, newName: String): String {
+            if (!hasLocalFileManagerPermission()) {
+                return JSONObject().put("ok", false).put("error", "Storage permission required").toString()
+            }
+            val cleanName = sanitizeLocalItemName(newName)
+            if (cleanName.isEmpty()) {
+                return JSONObject().put("ok", false).put("error", "Invalid name").toString()
+            }
+            val resolved = resolveAllowedLocalPath(filePath, requireExists = true)
+                ?: return JSONObject().put("ok", false).put("error", "Item not found").toString()
+            val (item, rootFile, _) = resolved
+            if (item.absolutePath == rootFile.absolutePath) {
+                return JSONObject().put("ok", false).put("error", "Cannot rename storage root").toString()
+            }
+            val parent = item.parentFile
+                ?: return JSONObject().put("ok", false).put("error", "Parent folder missing").toString()
+            val dest = File(parent, cleanName)
+            if (dest.exists()) {
+                return JSONObject().put("ok", false).put("error", "An item with that name already exists").toString()
+            }
+            return if (item.renameTo(dest)) {
+                JSONObject().put("ok", true).put("path", dest.absolutePath).toString()
+            } else {
+                JSONObject().put("ok", false).put("error", "Failed to rename item").toString()
+            }
+        }
+
+        @JavascriptInterface
+        fun deleteLocalItem(filePath: String): String {
+            if (!hasLocalFileManagerPermission()) {
+                return JSONObject().put("ok", false).put("error", "Storage permission required").toString()
+            }
+            val resolved = resolveAllowedLocalPath(filePath, requireExists = true)
+                ?: return JSONObject().put("ok", false).put("error", "Item not found").toString()
+            val (item, rootFile, _) = resolved
+            if (item.absolutePath == rootFile.absolutePath) {
+                return JSONObject().put("ok", false).put("error", "Cannot delete storage root").toString()
+            }
+            val ok = try {
+                if (item.isDirectory) item.deleteRecursively() else item.delete()
+            } catch (_: Exception) {
+                false
+            }
+            return if (ok) {
+                JSONObject().put("ok", true).toString()
+            } else {
+                JSONObject().put("ok", false).put("error", "Failed to delete item").toString()
+            }
+        }
+
+        @JavascriptInterface
+        fun uploadLocalFileToServer(
+            localPath: String,
+            serverDestPath: String,
+            serverUrl: String,
+            authToken: String
+        ): String {
+            if (!hasLocalFileManagerPermission()) {
+                return JSONObject().put("ok", false).put("error", "Storage permission required").toString()
+            }
+            val resolved = resolveAllowedLocalPath(localPath, requireExists = true)
+                ?: return JSONObject().put("ok", false).put("error", "Local file not found").toString()
+            val file = resolved.first
+            if (!file.isFile) {
+                return JSONObject().put("ok", false).put("error", "Only files can be uploaded").toString()
+            }
+            val baseUrl = serverUrl.trim().trimEnd('/')
+            val token = authToken.trim()
+            if (baseUrl.isEmpty() || token.isEmpty()) {
+                return JSONObject().put("ok", false).put("error", "Missing server connection or auth token").toString()
+            }
+            val cleanDest = serverDestPath.trim().replace('\\', '/').trim('/')
+            Thread {
+                var conn: HttpURLConnection? = null
+                var ok = false
+                var errMsg = ""
+                try {
+                    val qPath = URLEncoder.encode(cleanDest, "UTF-8")
+                    val qName = URLEncoder.encode(file.name, "UTF-8")
+                    val url = URL("$baseUrl/api/v1/storage/upload?path=$qPath&filename=$qName")
+                    val boundary = "----MyServerLocalUpload${System.currentTimeMillis()}"
+                    conn = (url.openConnection() as HttpURLConnection).apply {
+                        requestMethod = "POST"
+                        doOutput = true
+                        useCaches = false
+                        connectTimeout = 20000
+                        readTimeout = 300000
+                        setChunkedStreamingMode(65536)
+                        setRequestProperty("Authorization", "Bearer $token")
+                        setRequestProperty("Content-Type", "multipart/form-data; boundary=$boundary")
+                    }
+                    val safeHeaderName = file.name.replace("\"", "_")
+                    val mime = resolveMimeTypeForFile(file).let { if (it == "*/*") "application/octet-stream" else it }
+                    val header = buildString {
+                        append("--$boundary\r\n")
+                        append("Content-Disposition: form-data; name=\"path\"\r\n\r\n")
+                        append(cleanDest)
+                        append("\r\n--$boundary\r\n")
+                        append("Content-Disposition: form-data; name=\"file\"; filename=\"$safeHeaderName\"\r\n")
+                        append("Content-Type: $mime\r\n\r\n")
+                    }.toByteArray(Charsets.UTF_8)
+                    val footer = "\r\n--$boundary--\r\n".toByteArray(Charsets.UTF_8)
+                    conn.outputStream.use { os ->
+                        os.write(header)
+                        FileInputStream(file).use { fis ->
+                            val buf = ByteArray(65536)
+                            while (true) {
+                                val read = fis.read(buf)
+                                if (read <= 0) break
+                                os.write(buf, 0, read)
+                            }
+                        }
+                        os.write(footer)
+                        os.flush()
+                    }
+                    val code = conn.responseCode
+                    if (code in 200..299) {
+                        ok = true
+                    } else {
+                        val errBody = try {
+                            conn.errorStream?.bufferedReader()?.use { it.readText() } ?: ""
+                        } catch (_: Exception) { "" }
+                        errMsg = try {
+                            JSONObject(errBody).optString("detail", "Upload failed ($code)")
+                        } catch (_: Exception) {
+                            "Upload failed ($code)"
+                        }
+                    }
+                } catch (ex: Exception) {
+                    errMsg = ex.message ?: "Upload failed"
+                } finally {
+                    try { conn?.disconnect() } catch (_: Exception) {}
+                }
+                val detailJson = JSONObject().apply {
+                    put("ok", ok)
+                    put("name", file.name)
+                    put("path", file.absolutePath)
+                    put("dest", cleanDest)
+                    put("error", errMsg)
+                }.toString()
+                activity.runOnUiThread {
+                    val toastText = if (ok) "Uploaded ${file.name} to server" else "Upload failed: $errMsg"
+                    Toast.makeText(activity, toastText, Toast.LENGTH_SHORT).show()
+                    try {
+                        activity.webView.evaluateJavascript(
+                            "window.dispatchEvent(new CustomEvent('myserver-local-upload-done',{detail:$detailJson}));",
+                            null
+                        )
+                    } catch (_: Exception) {}
+                }
+            }.start()
+            return JSONObject().put("ok", true).put("started", true).toString()
         }
     }
 }

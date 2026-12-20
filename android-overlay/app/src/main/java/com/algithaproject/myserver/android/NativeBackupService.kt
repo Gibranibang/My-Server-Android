@@ -96,7 +96,7 @@ class NativeBackupService : Service() {
         private const val CHUNK_SIZE_LAN_BYTES = 4 * 1024 * 1024 // 4 MB
         private const val MAX_UPLOAD_WORKERS = 2
         private const val HASH_BATCH_SIZE = 50
-        private const val MAX_LOG_LINES = 40
+        private const val MAX_LOG_LINES = 120
         private const val MAX_HASH_CACHE_ENTRIES = 100_000
         private const val MAX_FAILED_ITEMS = 200
         private const val STABILIZATION_WINDOW_MS = 5000L
@@ -799,11 +799,46 @@ class NativeBackupService : Service() {
             }
         }
 
-        private fun appendLog(line: String) {
+        private fun persistSummaryLocked(prefs: android.content.SharedPreferences) {
+            try {
+                val totalB = bytesTotal.get()
+                val upB = bytesUploaded.get()
+                val pct = if (totalB > 0L) ((upB * 100L) / totalB).toInt().coerceIn(0, 100)
+                else if (filesTotal > 0) (((filesUploaded + filesSkipped) * 100) / filesTotal).coerceIn(0, 100)
+                else if (currentState == "completed") 100 else 0
+                prefs.edit()
+                    .putString("lastState", currentState)
+                    .putInt("lastProgressPct", pct)
+                    .putInt("lastFilesTotal", filesTotal)
+                    .putInt("lastFilesUploaded", filesUploaded)
+                    .putInt("lastFilesSkipped", filesSkipped)
+                    .putInt("lastFilesFailed", filesFailed)
+                    .putLong("lastBytesUploaded", upB)
+                    .putLong("lastBytesTotal", totalB)
+                    .putString("lastError", lastError)
+                    .apply()
+            } catch (_: Exception) {
+            }
+        }
+
+        private fun persistLogsLocked(ctx: Context, profileKey: String) {
+            if (profileKey.isBlank()) return
+            try {
+                val arr = JSONArray()
+                for (l in logsQueue) arr.put(l)
+                getProfilePrefs(ctx, profileKey).edit().putString("lastLogsJson", arr.toString()).apply()
+            } catch (_: Exception) {
+            }
+        }
+
+        private fun appendLog(line: String, ctx: Context? = null, profileKey: String = "") {
             val ts = SimpleDateFormat("HH:mm:ss", Locale.US).format(Date())
             synchronized(statusLock) {
                 if (logsQueue.size >= MAX_LOG_LINES) logsQueue.removeFirst()
                 logsQueue.addLast("$ts $line")
+                if (ctx != null && profileKey.isNotBlank()) {
+                    persistLogsLocked(ctx, profileKey)
+                }
             }
         }
 
@@ -811,14 +846,44 @@ class NativeBackupService : Service() {
             val activeKey = getActiveProfileKey(ctx)
             val prefs = getProfilePrefs(ctx, activeKey)
             synchronized(statusLock) {
-                val totalB = bytesTotal.get()
-                val upB = bytesUploaded.get()
-                val pct = if (totalB > 0L) ((upB * 100L) / totalB).toInt().coerceIn(0, 100)
-                else if (filesTotal > 0) (((filesUploaded + filesSkipped) * 100) / filesTotal).coerceIn(0, 100)
-                else if (currentState == "completed") 100 else 0
+                val isIdleFresh = !runActive.get() && currentState == "idle" && filesTotal == 0 && bytesTotal.get() == 0L
+                val effState = if (isIdleFresh && activeKey.isNotBlank()) {
+                    prefs.getString("lastState", "idle").orEmpty().ifEmpty { "idle" }
+                } else {
+                    currentState
+                }
+                val effTotalB = if (isIdleFresh && activeKey.isNotBlank()) prefs.getLong("lastBytesTotal", 0L) else bytesTotal.get()
+                val effUpB = if (isIdleFresh && activeKey.isNotBlank()) prefs.getLong("lastBytesUploaded", 0L) else bytesUploaded.get()
+                val effFilesTotal = if (isIdleFresh && activeKey.isNotBlank()) prefs.getInt("lastFilesTotal", 0) else filesTotal
+                val effFilesUploaded = if (isIdleFresh && activeKey.isNotBlank()) prefs.getInt("lastFilesUploaded", 0) else filesUploaded
+                val effFilesSkipped = if (isIdleFresh && activeKey.isNotBlank()) prefs.getInt("lastFilesSkipped", 0) else filesSkipped
+                val effFilesFailed = if (isIdleFresh && activeKey.isNotBlank()) prefs.getInt("lastFilesFailed", 0) else filesFailed
+                val effLastError = if (isIdleFresh && activeKey.isNotBlank()) prefs.getString("lastError", "").orEmpty() else lastError
+                val pct = if (isIdleFresh && activeKey.isNotBlank() && prefs.contains("lastProgressPct")) {
+                    prefs.getInt("lastProgressPct", if (effState == "completed") 100 else 0).coerceIn(0, 100)
+                } else if (effTotalB > 0L) {
+                    ((effUpB * 100L) / effTotalB).toInt().coerceIn(0, 100)
+                } else if (effFilesTotal > 0) {
+                    (((effFilesUploaded + effFilesSkipped) * 100) / effFilesTotal).coerceIn(0, 100)
+                } else if (effState == "completed") {
+                    100
+                } else {
+                    0
+                }
 
                 val arr = JSONArray()
-                for (l in logsQueue) arr.put(l)
+                if (logsQueue.isNotEmpty()) {
+                    for (l in logsQueue) arr.put(l)
+                } else if (activeKey.isNotBlank()) {
+                    try {
+                        val savedLogs = prefs.getString("lastLogsJson", "[]").orEmpty()
+                        val parsedLogs = JSONArray(savedLogs)
+                        for (i in 0 until parsedLogs.length()) {
+                            arr.put(parsedLogs.optString(i, ""))
+                        }
+                    } catch (_: Exception) {
+                    }
+                }
 
                 val activeWorkersArr = JSONArray()
                 activeWorkerFiles.entries.sortedBy { it.key }.forEach { entry ->
@@ -827,21 +892,21 @@ class NativeBackupService : Service() {
 
                 return JSONObject().apply {
                     put("profileKey", activeKey)
-                    put("state", currentState)
+                    put("state", effState)
                     put("running", runActive.get())
                     put("paused", pauseRequested.get())
                     put("currentFile", currentFile)
                     put("activeWorkers", activeWorkersArr)
                     put("progressPct", pct)
                     put("filesScanned", filesScanned)
-                    put("filesTotal", filesTotal)
-                    put("filesUploaded", filesUploaded)
-                    put("filesSkipped", filesSkipped)
-                    put("filesFailed", filesFailed)
-                    put("bytesUploaded", upB)
-                    put("bytesTotal", totalB)
+                    put("filesTotal", effFilesTotal)
+                    put("filesUploaded", effFilesUploaded)
+                    put("filesSkipped", effFilesSkipped)
+                    put("filesFailed", effFilesFailed)
+                    put("bytesUploaded", effUpB)
+                    put("bytesTotal", effTotalB)
                     put("speedBps", speedBps.get())
-                    put("lastError", lastError)
+                    put("lastError", effLastError)
                     put("lastRunAt", if (activeKey.isBlank()) 0L else if (lastRunAt > 0L) lastRunAt else prefs.getLong("lastRunAt", 0L))
                     put("lastSuccessAt", if (activeKey.isBlank()) 0L else if (lastSuccessAt > 0L) lastSuccessAt else prefs.getLong("lastSuccessAt", 0L))
                     put("failedItems", loadFailedItemsArray(ctx, activeKey))
@@ -1071,7 +1136,7 @@ class NativeBackupService : Service() {
     }
 
     private fun startForegroundCompat(text: String, progress: Int, max: Int) {
-        val notif = buildNotification("MyServer Backup", text, progress, max, pauseRequested.get())
+        val notif = buildNotification("My-Server Backup", text, progress, max, pauseRequested.get())
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             startForeground(NOTIF_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
         } else {
@@ -1315,7 +1380,7 @@ class NativeBackupService : Service() {
             appendLog("Waiting for Wi-Fi network...")
             if (manual) {
                 stopForegroundSafe()
-                updateNotification("MyServer Backup", "Waiting for Wi-Fi...", false, 0, 0, showControls = false, ongoing = false)
+                updateNotification("My-Server Backup", "Waiting for Wi-Fi...", false, 0, 0, showControls = false, ongoing = false)
             } else {
                 cancelBackupNotification()
             }
@@ -1330,7 +1395,7 @@ class NativeBackupService : Service() {
             appendLog("Waiting for charger...")
             if (manual) {
                 stopForegroundSafe()
-                updateNotification("MyServer Backup", "Waiting for charger...", false, 0, 0, showControls = false, ongoing = false)
+                updateNotification("My-Server Backup", "Waiting for charger...", false, 0, 0, showControls = false, ongoing = false)
             } else {
                 cancelBackupNotification()
             }
@@ -1392,10 +1457,12 @@ class NativeBackupService : Service() {
         val includeVideos = cfg.optBoolean("includeVideos", true)
         val targetFolder = cfg.optString("targetFolder", defaultTargetFolder()).ifEmpty { defaultTargetFolder() }
         val deviceId = cfg.optString("deviceId", getOrCreateDeviceId(this))
+        val savedCanonicalTaskId = prefs.getString("lastCanonicalTaskId", "")?.trim().orEmpty()
         val devPart = deviceId.replace(Regex("[^A-Za-z0-9_-]"), "").take(16).ifEmpty { "android" }
         val profPart = sanitizeProfileHash(runProfileKey).take(8)
-        var taskId = "android_backup_${devPart}"
+        var taskId = savedCanonicalTaskId.ifEmpty { "android_backup_${devPart}" }
         val fallbackTaskId = "android_backup_${devPart}_${profPart}"
+        appendLog("Identity: deviceId=$deviceId, taskId=$taskId, target=$targetFolder", this, runProfileKey)
         livePrimaryUrl = serverUrl
         liveFallbackUrl = fallbackUrl
         liveToken = token
@@ -1443,6 +1510,8 @@ class NativeBackupService : Service() {
         taskId = effectiveTaskId
         liveDeviceId = canonicalDeviceId
         liveTaskId = taskId
+        prefs.edit().putString("lastCanonicalTaskId", taskId).apply()
+        appendLog("Registered: canonicalDeviceId=$canonicalDeviceId, taskId=$taskId", this, runProfileKey)
         reportLiveProgress(force = true)
 
         // Hash & deduplicate in batches using persistent local SHA-256 cache
@@ -1518,23 +1587,35 @@ class NativeBackupService : Service() {
                         }
                     }
                 } catch (e: BackupHttpException) {
-                    if (e.httpCode == 401 || e.httpCode == 403) {
-                        if (hashCacheDirty) saveHashCache(this)
-                        val msg = friendlyMessageFromException(e)
-                        synchronized(statusLock) {
-                            currentState = "auth_required"
-                            lastError = msg
-                        }
-                        appendLog("Authentication required: $msg")
-                        reportLiveProgress(force = true)
-                        cancelBackupNotification()
-                        return
+                    if (hashCacheDirty) saveHashCache(this)
+                    val msg = friendlyMessageFromException(e)
+                    val isAuth = e.httpCode == 401 || e.httpCode == 403
+                    synchronized(statusLock) {
+                        currentState = if (isAuth) "auth_required" else "error"
+                        lastError = if (isAuth) msg else "Deduplication check failed; stopped safely to prevent duplicate uploads ($msg)."
+                        persistSummaryLocked(prefs)
                     }
-                    appendLog("Dedup check failed: ${friendlyMessageFromException(e)}")
-                    uploadQueue.addAll(validBatch)
+                    appendLog(
+                        if (isAuth) "Authentication required: $msg"
+                        else "Dedup check failed (aborted safely, no re-upload): $msg",
+                        this,
+                        runProfileKey
+                    )
+                    reportLiveProgress(force = true)
+                    cancelBackupNotification()
+                    return
                 } catch (e: Exception) {
-                    appendLog("Dedup check failed: ${friendlyMessageFromException(e)}")
-                    uploadQueue.addAll(validBatch)
+                    if (hashCacheDirty) saveHashCache(this)
+                    val msg = friendlyMessageFromException(e)
+                    synchronized(statusLock) {
+                        currentState = "error"
+                        lastError = "Deduplication check failed; stopped safely to prevent duplicate uploads ($msg)."
+                        persistSummaryLocked(prefs)
+                    }
+                    appendLog("Dedup check failed (aborted safely, no re-upload): $msg", this, runProfileKey)
+                    reportLiveProgress(force = true)
+                    cancelBackupNotification()
+                    return
                 }
             }
             reportLiveProgress(force = false)
@@ -1547,7 +1628,7 @@ class NativeBackupService : Service() {
             appendLog("Hash cache hit for $cacheHits file(s)")
         }
 
-        appendLog("${filesSkipped} unchanged file(s) skipped, ${uploadQueue.size} queued for upload")
+        appendLog("${filesSkipped} unchanged file(s) skipped, ${uploadQueue.size} queued for upload", this, runProfileKey)
         if (uploadQueue.isEmpty()) {
             markRunComplete(prefs, runProfileKey)
             return
@@ -1622,7 +1703,7 @@ class NativeBackupService : Service() {
                                     }
                                     appendLog("Backup paused (${item.file.name}): $reason")
                                     stopForegroundSafe()
-                                    updateNotification("MyServer Backup", reason, false, 0, 0, showControls = false, ongoing = false)
+                                    updateNotification("My-Server Backup", reason, false, 0, 0, showControls = false, ongoing = false)
                                     reportLiveProgress(force = true)
                                 }
                                 break
@@ -1637,7 +1718,7 @@ class NativeBackupService : Service() {
                                     }
                                     appendLog("Backup stopped (${item.file.name}): $reason")
                                     stopForegroundSafe()
-                                    updateNotification("MyServer Backup Error", reason, false, 0, 0, showControls = false, ongoing = false)
+                                    updateNotification("My-Server Backup Error", reason, false, 0, 0, showControls = false, ongoing = false)
                                     reportLiveProgress(force = true)
                                 }
                                 break
@@ -1766,13 +1847,14 @@ class NativeBackupService : Service() {
             }
             currentFile = ""
             speedBps.set(0L)
+            persistSummaryLocked(prefs)
         }
         val summary = "$filesUploaded uploaded, $filesSkipped skipped" + if (filesFailed > 0) ", $filesFailed failed" else ""
-        appendLog("Backup finished: $summary")
+        appendLog("Backup finished: $summary", this, runProfileKey)
         if (filesFailed > 0) {
             stopForegroundSafe(detachOnly = true)
             updateNotification(
-                "MyServer Backup Needs Attention",
+                "My-Server Backup Needs Attention",
                 "$filesFailed file(s) failed to back up.",
                 isPaused = false,
                 progress = 0,
@@ -1929,7 +2011,8 @@ class NativeBackupService : Service() {
         token: String,
         method: String,
         path: String,
-        bodyJson: JSONObject?
+        bodyJson: JSONObject?,
+        readTimeoutMs: Int = 30000
     ): JSONObject {
         val candidates = buildOrderedCandidates(primaryBase, fallbackBase)
         var lastEx: Exception? = null
@@ -1940,7 +2023,7 @@ class NativeBackupService : Service() {
                 conn = (url.openConnection() as HttpURLConnection).apply {
                     requestMethod = method
                     connectTimeout = 8000
-                    readTimeout = 30000
+                    readTimeout = readTimeoutMs
                     setRequestProperty("Authorization", "Bearer $token")
                     setRequestProperty("Accept", "application/json")
                     if (bodyJson != null) {
@@ -2052,9 +2135,37 @@ class NativeBackupService : Service() {
             put("task_id", taskId)
             put("files", filesArr)
         }
-        val resp = executeJsonRequest(primaryBase, fallbackBase, token, "POST", "/api/v1/backup/check-hashes", payload)
+        val backoffsMs = longArrayOf(1500L, 3000L, 6000L)
+        var resp: JSONObject? = null
+        var lastErr: Exception? = null
+        for (attempt in 0..2) {
+            try {
+                resp = executeJsonRequest(
+                    primaryBase,
+                    fallbackBase,
+                    token,
+                    "POST",
+                    "/api/v1/backup/check-hashes",
+                    payload,
+                    readTimeoutMs = 90000
+                )
+                break
+            } catch (e: BackupHttpException) {
+                if (e.httpCode == 401 || e.httpCode == 403 || e.httpCode == 404 || e.httpCode == 400) {
+                    throw e
+                }
+                lastErr = e
+            } catch (e: Exception) {
+                lastErr = e
+            }
+            if (attempt < 2 && !stopRequested.get()) {
+                appendLog("check-hashes retry ${attempt + 1}/3: ${lastErr?.message ?: "timeout"}")
+                try { Thread.sleep(backoffsMs[attempt]) } catch (_: InterruptedException) { break }
+            }
+        }
+        val finalResp = resp ?: throw (lastErr ?: RuntimeException("check-hashes failed"))
         val out = HashSet<String>()
-        val neededArr = resp.optJSONArray("needed_files")
+        val neededArr = finalResp.optJSONArray("needed_files")
         if (neededArr != null) {
             for (i in 0 until neededArr.length()) {
                 val obj = neededArr.optJSONObject(i)
@@ -2063,7 +2174,7 @@ class NativeBackupService : Service() {
             }
             return out
         }
-        val legacyArr = resp.optJSONArray("missing_or_modified")
+        val legacyArr = finalResp.optJSONArray("missing_or_modified")
         if (legacyArr != null) {
             for (i in 0 until legacyArr.length()) {
                 val rel = legacyArr.optString(i, "").trim()

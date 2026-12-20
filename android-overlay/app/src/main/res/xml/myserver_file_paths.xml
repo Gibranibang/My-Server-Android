@@ -4,4 +4,6 @@
     <files-path name="open_docs" path="open_docs/" />
     <external-files-path name="open_ext_docs" path="open_docs/" />
     <external-cache-path name="open_ext_cache" path="open_cache/" />
+    <external-path name="local_external" path="." />
+    <root-path name="local_root" path="." />
 </paths>

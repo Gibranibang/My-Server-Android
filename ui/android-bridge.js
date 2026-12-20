@@ -286,10 +286,10 @@
       if (window.MyServerNativeAndroid && typeof window.MyServerNativeAndroid.getMobileShareFolder === 'function') {
         try {
           const parsed = JSON.parse(window.MyServerNativeAndroid.getMobileShareFolder() || '{}');
-          return { uri: parsed.uri || '', label: parsed.label || 'Downloads/MyServer' };
+          return { uri: parsed.uri || '', label: parsed.label || 'Downloads/My-Server' };
         } catch (_) {}
       }
-      return { uri: '', label: 'Downloads/MyServer' };
+      return { uri: '', label: 'Downloads/My-Server' };
     },
 
     pickMobileShareFolder() {
@@ -304,10 +304,140 @@
       if (window.MyServerNativeAndroid && typeof window.MyServerNativeAndroid.resetMobileShareFolder === 'function') {
         try {
           const parsed = JSON.parse(window.MyServerNativeAndroid.resetMobileShareFolder() || '{}');
-          return { uri: parsed.uri || '', label: parsed.label || 'Downloads/MyServer' };
+          return { uri: parsed.uri || '', label: parsed.label || 'Downloads/My-Server' };
         } catch (_) {}
       }
-      return { uri: '', label: 'Downloads/MyServer' };
+      return { uri: '', label: 'Downloads/My-Server' };
+    },
+
+    getMobileShareConfig() {
+      if (window.MyServerNativeAndroid && typeof window.MyServerNativeAndroid.getMobileShareConfig === 'function') {
+        try {
+          const parsed = JSON.parse(window.MyServerNativeAndroid.getMobileShareConfig() || '{}');
+          return {
+            enabled: parsed.enabled !== false,
+            auto_extract: parsed.auto_extract !== false,
+            uri: parsed.uri || '',
+            label: parsed.label || 'Downloads/My-Server',
+          };
+        } catch (_) {}
+      }
+      return { enabled: true, auto_extract: true, uri: '', label: 'Downloads/My-Server' };
+    },
+
+    setMobileShareConfig(enabled, autoExtract) {
+      if (window.MyServerNativeAndroid && typeof window.MyServerNativeAndroid.setMobileShareConfig === 'function') {
+        window.MyServerNativeAndroid.setMobileShareConfig(Boolean(enabled), Boolean(autoExtract));
+        return true;
+      }
+      return false;
+    },
+
+    downloadMobileShareItem(itemObj) {
+      if (window.MyServerNativeAndroid && typeof window.MyServerNativeAndroid.downloadMobileShareItem === 'function') {
+        try {
+          window.MyServerNativeAndroid.downloadMobileShareItem(JSON.stringify(itemObj || {}));
+          return true;
+        } catch (_) {}
+      }
+      return false;
+    },
+
+    localFiles: {
+      isSupported() {
+        return Boolean(
+          window.MyServerNativeAndroid &&
+          typeof window.MyServerNativeAndroid.listLocalFiles === 'function'
+        );
+      },
+
+      hasPermission() {
+        if (window.MyServerNativeAndroid && typeof window.MyServerNativeAndroid.hasLocalFileManagerPermission === 'function') {
+          try { return Boolean(window.MyServerNativeAndroid.hasLocalFileManagerPermission()); } catch (_) {}
+        }
+        return false;
+      },
+
+      requestPermission() {
+        if (window.MyServerNativeAndroid && typeof window.MyServerNativeAndroid.requestLocalFileManagerPermission === 'function') {
+          window.MyServerNativeAndroid.requestLocalFileManagerPermission();
+          return true;
+        }
+        return false;
+      },
+
+      listRoots() {
+        if (window.MyServerNativeAndroid && typeof window.MyServerNativeAndroid.listLocalStorageRoots === 'function') {
+          try { return JSON.parse(window.MyServerNativeAndroid.listLocalStorageRoots() || '[]'); } catch (_) {}
+        }
+        return [];
+      },
+
+      listDir(dirPath, showHidden) {
+        if (window.MyServerNativeAndroid && typeof window.MyServerNativeAndroid.listLocalFiles === 'function') {
+          try {
+            return JSON.parse(window.MyServerNativeAndroid.listLocalFiles(String(dirPath || ''), Boolean(showHidden)) || '{}');
+          } catch (_) {}
+        }
+        return { ok: false, error: 'Local file manager unavailable', items: [] };
+      },
+
+      openFile(filePath) {
+        if (window.MyServerNativeAndroid && typeof window.MyServerNativeAndroid.openLocalFile === 'function') {
+          try { return JSON.parse(window.MyServerNativeAndroid.openLocalFile(String(filePath || '')) || '{}'); } catch (_) {}
+        }
+        return { ok: false, error: 'Unable to open file' };
+      },
+
+      shareFile(filePath) {
+        if (window.MyServerNativeAndroid && typeof window.MyServerNativeAndroid.shareLocalFile === 'function') {
+          try { return JSON.parse(window.MyServerNativeAndroid.shareLocalFile(String(filePath || '')) || '{}'); } catch (_) {}
+        }
+        return { ok: false, error: 'Unable to share file' };
+      },
+
+      createFolder(parentPath, folderName) {
+        if (window.MyServerNativeAndroid && typeof window.MyServerNativeAndroid.createLocalFolder === 'function') {
+          try {
+            return JSON.parse(window.MyServerNativeAndroid.createLocalFolder(String(parentPath || ''), String(folderName || '')) || '{}');
+          } catch (_) {}
+        }
+        return { ok: false, error: 'Unable to create folder' };
+      },
+
+      renameItem(filePath, newName) {
+        if (window.MyServerNativeAndroid && typeof window.MyServerNativeAndroid.renameLocalItem === 'function') {
+          try {
+            return JSON.parse(window.MyServerNativeAndroid.renameLocalItem(String(filePath || ''), String(newName || '')) || '{}');
+          } catch (_) {}
+        }
+        return { ok: false, error: 'Unable to rename item' };
+      },
+
+      deleteItem(filePath) {
+        if (window.MyServerNativeAndroid && typeof window.MyServerNativeAndroid.deleteLocalItem === 'function') {
+          try {
+            return JSON.parse(window.MyServerNativeAndroid.deleteLocalItem(String(filePath || '')) || '{}');
+          } catch (_) {}
+        }
+        return { ok: false, error: 'Unable to delete item' };
+      },
+
+      uploadToServer(localPath, serverDestPath, serverUrl, authToken) {
+        if (window.MyServerNativeAndroid && typeof window.MyServerNativeAndroid.uploadLocalFileToServer === 'function') {
+          try {
+            return JSON.parse(
+              window.MyServerNativeAndroid.uploadLocalFileToServer(
+                String(localPath || ''),
+                String(serverDestPath || ''),
+                String(serverUrl || ''),
+                String(authToken || '')
+              ) || '{}'
+            );
+          } catch (_) {}
+        }
+        return { ok: false, error: 'Native upload unavailable' };
+      },
     },
   };
 })();

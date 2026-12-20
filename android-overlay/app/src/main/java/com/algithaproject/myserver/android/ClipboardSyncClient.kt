@@ -58,11 +58,13 @@ object ClipboardSyncClient {
     private const val KEY_MOBILE_SHARE_FOLDER_URI = "mobile_share_folder_uri"
     private const val KEY_MOBILE_SHARE_FOLDER_LABEL = "mobile_share_folder_label"
     private const val KEY_LAST_MOBILE_FILE_ID = "last_mobile_file_id"
-    const val DEFAULT_MOBILE_SHARE_LABEL = "Downloads/MyServer"
+    private const val KEY_MOBILE_SHARE_ENABLED = "mobile_share_enabled"
+    private const val KEY_MOBILE_SHARE_AUTO_EXTRACT = "mobile_share_auto_extract"
+    const val DEFAULT_MOBILE_SHARE_LABEL = "Downloads/My-Server"
 
     const val NOTIFICATION_ID_PAUSED = 4111
     private const val PAUSED_CHANNEL_ID = "myserver_clipboard_alerts"
-    private const val MAX_IMAGE_BYTES = 15 * 1024 * 1024
+    private const val MAX_IMAGE_BYTES = 25 * 1024 * 1024
 
     private val ownedLedgerLock = Any()
     private val protectedLock = Any()
@@ -140,6 +142,27 @@ object ClipboardSyncClient {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         prefs.edit().putString(KEY_LAST_MOBILE_FILE_ID, id.trim()).apply()
     }
+
+    fun isMobileShareEnabled(context: Context): Boolean =
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getBoolean(KEY_MOBILE_SHARE_ENABLED, true)
+
+    fun setMobileShareEnabled(context: Context, enabled: Boolean) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit().putBoolean(KEY_MOBILE_SHARE_ENABLED, enabled).apply()
+    }
+
+    fun isMobileShareAutoExtractEnabled(context: Context): Boolean =
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getBoolean(KEY_MOBILE_SHARE_AUTO_EXTRACT, true)
+
+    fun setMobileShareAutoExtractEnabled(context: Context, enabled: Boolean) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit().putBoolean(KEY_MOBILE_SHARE_AUTO_EXTRACT, enabled).apply()
+    }
+
+    fun isAnyBackgroundServiceNeeded(context: Context): Boolean =
+        isAnySyncEnabled(context) || isMobileShareEnabled(context)
 
     fun getDeviceId(context: Context): String {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)

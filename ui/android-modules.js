@@ -521,6 +521,27 @@
       updateServerIndicators();
       await resolveActiveRouteAndSync(true);
 
+      // Sync custom Server Name to Backend (admin only; best-effort)
+      if (saved && saved.name && saved.id === androidState.activeServerId && typeof authFetch === 'function' && typeof backendOrigin !== 'undefined' && backendOrigin && typeof authToken !== 'undefined' && authToken) {
+        try {
+          const snRes = await authFetch(`${backendOrigin}/api/v1/system/server-name`, {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ server_name: String(saved.name).trim() }),
+          });
+          if (snRes && snRes.ok) {
+            const snData = await snRes.json().catch(() => ({}));
+            const syncedName = String(snData.server_name || saved.name);
+            if (typeof dashboardSummary !== 'undefined' && dashboardSummary && typeof dashboardSummary === 'object') {
+              dashboardSummary.server_name = syncedName;
+            }
+            if (typeof v3SyncHomeHero === 'function') v3SyncHomeHero();
+            const metaEl = document.getElementById('v3ToolsGroup2Meta');
+            if (metaEl) metaEl.textContent = syncedName;
+          }
+        } catch (_) {}
+      }
+
       closeSetupWizard();
       notify(wasEditingId ? `Updated ${saved.name}` : `Connected to ${saved.name}`, 'ok');
       if (!wasEditingId && typeof checkAuthOnLoad === 'function') {
@@ -1470,11 +1491,81 @@
     }
   }, 35000);
 
+  function copyBackupLogs() {
+    const st = androidState.backupStatus || {};
+    const lines = Array.isArray(st.logs) ? st.logs : [];
+    const header = [
+      'My-Server Android Phone Backup Logs',
+      `State: ${st.state || 'idle'} (${Number(st.progressPct || 0)}%)`,
+      `Files: ${Number(st.filesUploaded || 0)} uploaded, ${Number(st.filesSkipped || 0)} skipped, ${Number(st.filesFailed || 0)} failed / ${Number(st.filesTotal || 0)} total`,
+      st.lastError ? `Last Error: ${st.lastError}` : '',
+      '---',
+    ].filter(Boolean);
+    const fullText = [...header, ...(lines.length ? lines : ['No backup runs yet.'])].join('\n');
+    const doneToast = () => {
+      if (typeof showToast === 'function') showToast('Backup logs copied', 'ok');
+    };
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+      navigator.clipboard.writeText(fullText).then(doneToast).catch(() => {
+        try {
+          const ta = document.createElement('textarea');
+          ta.value = fullText;
+          ta.style.position = 'fixed';
+          ta.style.opacity = '0';
+          document.body.appendChild(ta);
+          ta.select();
+          document.execCommand('copy');
+          ta.remove();
+          doneToast();
+        } catch (_) {
+          if (typeof showToast === 'function') showToast('Could not copy logs', 'error');
+        }
+      });
+      return;
+    }
+    try {
+      const ta = document.createElement('textarea');
+      ta.value = fullText;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand('copy');
+      ta.remove();
+      doneToast();
+    } catch (_) {
+      if (typeof showToast === 'function') showToast('Could not copy logs', 'error');
+    }
+  }
+
   function syncMobileShareFolderDisplay(info) {
     const el = document.getElementById('mobileShareFolderDisplay');
-    if (!el) return;
-    const data = info || (window.MyServerAndroidBridge?.getMobileShareFolder?.() || { label: 'Downloads/MyServer' });
-    el.textContent = data.label || 'Downloads/MyServer';
+    const qEl = document.getElementById('quickShareFolderDisplay');
+    const cfg = info || (window.MyServerAndroidBridge?.getMobileShareConfig?.() || window.MyServerAndroidBridge?.getMobileShareFolder?.() || { label: 'Downloads/My-Server', enabled: true, auto_extract: true });
+    const labelText = cfg.label || 'Downloads/My-Server';
+    if (el) el.textContent = labelText;
+    if (qEl) qEl.textContent = labelText;
+    const enEl = document.getElementById('chkMobileShareEnabled');
+    if (enEl && typeof cfg.enabled === 'boolean') enEl.checked = cfg.enabled;
+    const exEl = document.getElementById('chkMobileShareAutoExtract');
+    if (exEl && typeof cfg.auto_extract === 'boolean') exEl.checked = cfg.auto_extract;
+    const qExEl = document.getElementById('chkQuickShareAutoExtract');
+    if (qExEl && typeof cfg.auto_extract === 'boolean') qExEl.checked = cfg.auto_extract;
+  }
+
+  function syncQuickShareAutoExtract(checked) {
+    const exEl = document.getElementById('chkMobileShareAutoExtract');
+    if (exEl) exEl.checked = Boolean(checked);
+    saveMobileShareConfigUI();
+  }
+
+  function saveMobileShareConfigUI() {
+    const enabled = Boolean(document.getElementById('chkMobileShareEnabled')?.checked);
+    const autoExtract = Boolean(document.getElementById('chkMobileShareAutoExtract')?.checked);
+    const qExEl = document.getElementById('chkQuickShareAutoExtract');
+    if (qExEl) qExEl.checked = autoExtract;
+    window.MyServerAndroidBridge?.setMobileShareConfig?.(enabled, autoExtract);
+    if (typeof showToast === 'function') showToast('Share to Mobile options saved', 'ok');
   }
 
   function pickMobileShareFolder() {
@@ -1484,7 +1575,7 @@
   }
 
   function resetMobileShareFolder() {
-    const data = window.MyServerAndroidBridge?.resetMobileShareFolder?.() || { uri: '', label: 'Downloads/MyServer' };
+    const data = window.MyServerAndroidBridge?.resetMobileShareFolder?.() || { uri: '', label: 'Downloads/My-Server' };
     syncMobileShareFolderDisplay(data);
     if (typeof showToast === 'function') showToast('Share to Mobile', `Saved folder reset to ${data.label}`);
   }
@@ -1536,8 +1627,11 @@
     createBackupDestSubfolder,
     confirmBackupDestFolder,
     syncMobileShareFolderDisplay,
+    syncQuickShareAutoExtract,
+    saveMobileShareConfigUI,
     pickMobileShareFolder,
     resetMobileShareFolder,
+    copyBackupLogs,
   };
 
   if (document.readyState === 'loading') {

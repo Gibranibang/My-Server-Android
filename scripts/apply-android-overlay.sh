@@ -152,7 +152,7 @@ if app_el is not None:
     if ".ClipboardAccessibilityService" not in existing_services:
         svc = ET.SubElement(app_el, "service")
         svc.set(attr("name"), ".ClipboardAccessibilityService")
-        svc.set(attr("label"), "MyServer Auto Clipboard")
+        svc.set(attr("label"), "My-Server Auto Clipboard")
         svc.set(attr("permission"), "android.permission.BIND_ACCESSIBILITY_SERVICE")
         svc.set(attr("exported"), "false")
         inf = ET.SubElement(svc, "intent-filter")
@@ -217,7 +217,7 @@ if app_el is not None:
     if ".ShareToMyServerActivity" not in existing_acts:
         act = ET.SubElement(app_el, "activity")
         act.set(attr("name"), ".ShareToMyServerActivity")
-        act.set(attr("label"), "Share to MyServer")
+        act.set(attr("label"), "Share to My-Server")
         act.set(attr("exported"), "true")
         act.set(attr("taskAffinity"), "")
         act.set(attr("excludeFromRecents"), "true")
@@ -225,7 +225,7 @@ if app_el is not None:
         act.set(attr("theme"), "@android:style/Theme.Translucent.NoTitleBar")
         for act_name_int in ("android.intent.action.SEND", "android.intent.action.SEND_MULTIPLE"):
             inf = ET.SubElement(act, "intent-filter")
-            inf.set(attr("label"), "Share to MyServer")
+            inf.set(attr("label"), "Share to My-Server")
             a = ET.SubElement(inf, "action")
             a.set(attr("name"), act_name_int)
             c = ET.SubElement(inf, "category")
@@ -236,7 +236,7 @@ if app_el is not None:
     if ".ClipboardProcessTextActivity" not in existing_acts:
         act = ET.SubElement(app_el, "activity")
         act.set(attr("name"), ".ClipboardProcessTextActivity")
-        act.set(attr("label"), "Send to MyServer")
+        act.set(attr("label"), "Send to My-Server")
         act.set(attr("exported"), "true")
         act.set(attr("enabled"), "true")
         act.set(attr("taskAffinity"), "")
@@ -246,7 +246,7 @@ if app_el is not None:
         act.set(attr("windowSoftInputMode"), "stateUnchanged|adjustNothing")
         act.set(attr("theme"), "@android:style/Theme.Translucent.NoTitleBar")
         inf = ET.SubElement(act, "intent-filter")
-        inf.set(attr("label"), "Send to MyServer")
+        inf.set(attr("label"), "Send to My-Server")
         a = ET.SubElement(inf, "action")
         a.set(attr("name"), "android.intent.action.PROCESS_TEXT")
         c = ET.SubElement(inf, "category")
