@@ -363,6 +363,9 @@
     if (autoFoIn) autoFoIn.checked = o.auto_failover !== false;
 
     setWizardStep(1);
+    if (typeof closeServerManagerModal === 'function') closeServerManagerModal();
+    if (typeof closeAccountSwitcherPopover === 'function') closeAccountSwitcherPopover();
+    document.documentElement.classList.add('is-auth-active');
     const loginShell = document.querySelector('#authOverlay .login-shell');
     if (loginShell) {
       loginShell.style.opacity = '0';
@@ -393,16 +396,21 @@
     _configureWizardForm(srv);
   }
 
-  function closeSetupWizard() {
+  function closeSetupWizard(keepAuthActive = false) {
     androidState.editingServerId = null;
     const overlay = document.getElementById('setupWizardOverlay');
     const restoreLogin = () => {
+      const authOv = document.getElementById('authOverlay');
+      const authIsOpen = Boolean(authOv && authOv.classList.contains('active'));
       const loginShell = document.querySelector('#authOverlay .login-shell');
       if (loginShell) {
         loginShell.style.opacity = '';
         loginShell.style.pointerEvents = '';
       }
-      if (document.getElementById('authOverlay')?.classList.contains('active') && typeof window.v3ReplayLoginStagger === 'function') {
+      if (!keepAuthActive && !authIsOpen) {
+        document.documentElement.classList.remove('is-auth-active');
+      }
+      if (authIsOpen && typeof window.v3ReplayLoginStagger === 'function') {
         window.v3ReplayLoginStagger();
       }
       if (androidState.lastFocusedTrigger && typeof androidState.lastFocusedTrigger.focus === 'function') {
@@ -582,10 +590,22 @@
         } catch (_) {}
       }
 
-      closeSetupWizard();
-      notify(wasEditingId ? `Updated ${saved.name}` : `Connected to ${saved.name}`, 'ok');
-      if (!wasEditingId && typeof checkAuthOnLoad === 'function') {
-        checkAuthOnLoad();
+      if (!wasEditingId) {
+        document.documentElement.classList.add('is-auth-active');
+        if (typeof _authOverlayAddAccountMode !== 'undefined') _authOverlayAddAccountMode = false;
+        if (typeof _authOverlayReauthMode !== 'undefined') _authOverlayReauthMode = false;
+        if (typeof _v3AuthIntroPlayed !== 'undefined') _v3AuthIntroPlayed = false;
+        if (typeof resetWorkspaceStateForSwitch === 'function') {
+          resetWorkspaceStateForSwitch();
+        }
+        closeSetupWizard(true);
+        notify(`Connected to ${saved.name}`, 'ok');
+        if (typeof checkAuthOnLoad === 'function') {
+          checkAuthOnLoad();
+        }
+      } else {
+        closeSetupWizard(false);
+        notify(`Updated ${saved.name}`, 'ok');
       }
     } catch (err) {
       notify(err.message || 'Failed to save server.', 'error');
@@ -823,6 +843,12 @@
       androidState.activeServerId = activated.id;
       const restored = window.MyServerAndroidBridge.restoreSessionForServer(activated.id);
       if (typeof authToken !== 'undefined') authToken = restored.token || '';
+      if (!authToken) {
+        document.documentElement.classList.add('is-auth-active');
+        if (typeof _authOverlayAddAccountMode !== 'undefined') _authOverlayAddAccountMode = false;
+        if (typeof _authOverlayReauthMode !== 'undefined') _authOverlayReauthMode = false;
+        if (typeof _v3AuthIntroPlayed !== 'undefined') _v3AuthIntroPlayed = false;
+      }
       const remEl = document.getElementById('loginRememberServer');
       if (remEl) remEl.checked = restored.remember !== false;
       updateServerIndicators();

@@ -4385,18 +4385,54 @@ class MainActivity : TauriActivity() {
             return File(parent, "${stem}_${System.currentTimeMillis()}$ext")
         }
 
-        private fun copyFileOrDirRecursive(src: File, dest: File) {
+        private fun calcLocalBytes(file: File): Long {
+            return try {
+                if (!file.exists()) {
+                    0L
+                } else if (file.isDirectory) {
+                    var total = 0L
+                    val children = file.listFiles() ?: return 0L
+                    for (child in children) {
+                        total += calcLocalBytes(child)
+                    }
+                    total
+                } else {
+                    file.length().coerceAtLeast(0L)
+                }
+            } catch (_: Throwable) {
+                0L
+            }
+        }
+
+        private fun formatCompactTransferBytes(bytes: Long): String {
+            val safe = bytes.coerceAtLeast(0L).toDouble()
+            if (safe < 1024.0) return "${safe.toLong()} B"
+            val kb = safe / 1024.0
+            if (kb < 1024.0) return String.format(java.util.Locale.US, "%.1f KB", kb)
+            val mb = kb / 1024.0
+            if (mb < 1024.0) return String.format(java.util.Locale.US, "%.1f MB", mb)
+            val gb = mb / 1024.0
+            return String.format(java.util.Locale.US, "%.2f GB", gb)
+        }
+
+        private fun copyFileOrDirRecursive(src: File, dest: File, onBytesCopied: ((Long) -> Unit)? = null) {
             if (src.isDirectory) {
                 if (!dest.exists()) dest.mkdirs()
                 val children = src.listFiles() ?: return
                 for (child in children) {
-                    copyFileOrDirRecursive(child, File(dest, child.name))
+                    copyFileOrDirRecursive(child, File(dest, child.name), onBytesCopied)
                 }
             } else {
                 dest.parentFile?.mkdirs()
                 FileInputStream(src).use { inp ->
                     FileOutputStream(dest).use { out ->
-                        inp.copyTo(out, 65536)
+                        val buf = ByteArray(262144)
+                        while (true) {
+                            val r = inp.read(buf)
+                            if (r <= 0) break
+                            out.write(buf, 0, r)
+                            onBytesCopied?.invoke(r.toLong())
+                        }
                     }
                 }
             }
@@ -4501,11 +4537,11 @@ class MainActivity : TauriActivity() {
             sharedLocalFsExecutor.execute {
                 var done = 0
                 var failed = 0
-                var total = 0
+                val verb = if (move) "Moving" else "Copying"
                 try {
                     val arr = JSONArray(pathsJson)
-                    total = maxOf(1, arr.length())
-                    postClipboardProgress(8, "${if (move) "Moving" else "Copying"} ${arr.length()} (Phone)...", false, true)
+                    val entries = ArrayList<Triple<File, File, Long>>()
+                    var totalBytes = 0L
                     for (i in 0 until arr.length()) {
                         val rawSrc = arr.optString(i, "")
                         val srcRes = resolveAllowedLocalPath(rawSrc, requireExists = true)
@@ -4515,22 +4551,57 @@ class MainActivity : TauriActivity() {
                         if (src.isDirectory && (targetDir.absolutePath == src.absolutePath || targetDir.absolutePath.startsWith(src.absolutePath.trimEnd('/') + "/"))) {
                             failed++; continue
                         }
+                        val itemBytes = calcLocalBytes(src)
+                        totalBytes += itemBytes
+                        entries.add(Triple(src, rootFile, itemBytes))
+                    }
+                    val denom = maxOf(1L, totalBytes)
+                    var copiedBytes = 0L
+                    var lastEmitMs = 0L
+                    var lastPct = -1
+                    val emitProgress = { force: Boolean ->
+                        val now = System.currentTimeMillis()
+                        val pct = if (totalBytes > 0L) {
+                            ((copiedBytes.toDouble() / denom.toDouble()) * 100.0).toInt().coerceIn(0, 99)
+                        } else {
+                            ((done.toDouble() / maxOf(1, entries.size).toDouble()) * 100.0).toInt().coerceIn(0, 99)
+                        }
+                        if (force || now - lastEmitMs >= 120L || pct > lastPct) {
+                            lastEmitMs = now
+                            lastPct = pct
+                            val label = if (totalBytes > 0L) {
+                                "$verb ${formatCompactTransferBytes(minOf(copiedBytes, totalBytes))} / ${formatCompactTransferBytes(totalBytes)}"
+                            } else {
+                                "$verb $done/${entries.size} (Phone)"
+                            }
+                            postClipboardProgress(pct, label, false, true)
+                        }
+                    }
+                    postClipboardProgress(0, "$verb 0% (Phone)...", false, true)
+                    for ((src, _, itemBytes) in entries) {
                         val dest = uniqueLocalDest(targetDir, src.name)
                         try {
                             if (move) {
-                                if (!src.renameTo(dest)) {
-                                    copyFileOrDirRecursive(src, dest)
+                                if (src.renameTo(dest)) {
+                                    copiedBytes += itemBytes
+                                } else {
+                                    copyFileOrDirRecursive(src, dest) { delta ->
+                                        copiedBytes += delta
+                                        emitProgress(false)
+                                    }
                                     if (src.isDirectory) src.deleteRecursively() else src.delete()
                                 }
                             } else {
-                                copyFileOrDirRecursive(src, dest)
+                                copyFileOrDirRecursive(src, dest) { delta ->
+                                    copiedBytes += delta
+                                    emitProgress(false)
+                                }
                             }
                             done++
                         } catch (_: Throwable) {
                             failed++
                         }
-                        val pct = (((i + 1).toDouble() / total.toDouble()) * 100.0).toInt().coerceIn(10, 99)
-                        postClipboardProgress(pct, "${if (move) "Moving" else "Copying"} ${i + 1}/$total (Phone)", false, true)
+                        emitProgress(true)
                     }
                 } catch (_: Throwable) {
                     failed++
@@ -4793,7 +4864,14 @@ class MainActivity : TauriActivity() {
             }
         }
 
-        private fun httpStreamUploadSingle(baseUrl: String, token: String, endpointPath: String, file: File, destPath: String = ""): Pair<Boolean, String> {
+        private fun httpStreamUploadSingle(
+            baseUrl: String,
+            token: String,
+            endpointPath: String,
+            file: File,
+            destPath: String = "",
+            onBytesSent: ((Long) -> Unit)? = null
+        ): Pair<Boolean, String> {
             var conn: HttpURLConnection? = null
             return try {
                 val boundary = "----MyServerNativeUp${System.currentTimeMillis()}"
@@ -4831,6 +4909,7 @@ class MainActivity : TauriActivity() {
                             val r = fis.read(buf)
                             if (r <= 0) break
                             os.write(buf, 0, r)
+                            onBytesSent?.invoke(r.toLong())
                         }
                     }
                     os.write(tail)
@@ -4849,7 +4928,13 @@ class MainActivity : TauriActivity() {
             }
         }
 
-        private fun uploadDirRecursiveToServer(baseUrl: String, token: String, dir: File, serverDest: String): Pair<Int, Int> {
+        private fun uploadDirRecursiveToServer(
+            baseUrl: String,
+            token: String,
+            dir: File,
+            serverDest: String,
+            onBytesSent: ((Long) -> Unit)? = null
+        ): Pair<Int, Int> {
             val cleanDest = serverDest.trim().replace('\\', '/').trim('/')
             val targetRel = if (cleanDest.isEmpty()) dir.name else "$cleanDest/${dir.name}"
             httpServerMkdir(baseUrl, token, targetRel)
@@ -4858,12 +4943,12 @@ class MainActivity : TauriActivity() {
             val children = dir.listFiles() ?: return 0 to 0
             for (child in children) {
                 if (child.isDirectory) {
-                    val (o, e) = uploadDirRecursiveToServer(baseUrl, token, child, targetRel)
+                    val (o, e) = uploadDirRecursiveToServer(baseUrl, token, child, targetRel, onBytesSent)
                     okCount += o; errCount += e
                 } else {
                     val qPath = URLEncoder.encode(targetRel, "UTF-8")
                     val qName = URLEncoder.encode(child.name, "UTF-8")
-                    val (ok, _) = httpStreamUploadSingle(baseUrl, token, "/api/v1/storage/upload?path=$qPath&filename=$qName", child, targetRel)
+                    val (ok, _) = httpStreamUploadSingle(baseUrl, token, "/api/v1/storage/upload?path=$qPath&filename=$qName", child, targetRel, onBytesSent)
                     if (ok) okCount++ else errCount++
                 }
             }
@@ -4893,20 +4978,54 @@ class MainActivity : TauriActivity() {
                 val deletedSources = JSONArray()
                 try {
                     val arr = JSONArray(pathsJson)
-                    val total = maxOf(1, arr.length())
-                    postClipboardProgress(6, "${if (deleteSourceAfter) "Moving" else "Copying"} ${arr.length()} to Server...", false, true)
+                    val entries = ArrayList<Pair<File, File>>()
+                    var totalBytes = 0L
                     for (i in 0 until arr.length()) {
                         val res = resolveAllowedLocalPath(arr.optString(i, ""), requireExists = true)
                         if (res == null) { failItems++; continue }
                         val (src, rootFile, _) = res
+                        totalBytes += calcLocalBytes(src)
+                        entries.add(src to rootFile)
+                    }
+                    val verb = if (deleteSourceAfter) "Moving" else "Copying"
+                    val denom = maxOf(1L, totalBytes)
+                    var sentBytes = 0L
+                    var lastEmitMs = 0L
+                    var lastPct = -1
+                    val emitProgress = { force: Boolean ->
+                        val now = System.currentTimeMillis()
+                        val pct = if (totalBytes > 0L) {
+                            ((sentBytes.toDouble() / denom.toDouble()) * 100.0).toInt().coerceIn(0, 99)
+                        } else {
+                            ((okItems.toDouble() / maxOf(1, entries.size).toDouble()) * 100.0).toInt().coerceIn(0, 99)
+                        }
+                        if (force || now - lastEmitMs >= 120L || pct > lastPct) {
+                            lastEmitMs = now
+                            lastPct = pct
+                            val label = if (totalBytes > 0L) {
+                                "$verb ${formatCompactTransferBytes(minOf(sentBytes, totalBytes))} / ${formatCompactTransferBytes(totalBytes)}"
+                            } else {
+                                "$verb $okItems/${entries.size} to Server"
+                            }
+                            postClipboardProgress(pct, label, false, true)
+                        }
+                    }
+                    postClipboardProgress(0, "$verb 0% to Server...", false, true)
+                    for ((src, rootFile) in entries) {
                         val success: Boolean
                         if (src.isDirectory) {
-                            val (o, e) = uploadDirRecursiveToServer(baseUrl, token, src, cleanDest)
+                            val (o, e) = uploadDirRecursiveToServer(baseUrl, token, src, cleanDest) { delta ->
+                                sentBytes += delta
+                                emitProgress(false)
+                            }
                             success = (e == 0 && (o > 0 || (src.listFiles()?.isEmpty() == true)))
                         } else {
                             val qPath = URLEncoder.encode(cleanDest, "UTF-8")
                             val qName = URLEncoder.encode(src.name, "UTF-8")
-                            val (ok, _) = httpStreamUploadSingle(baseUrl, token, "/api/v1/storage/upload?path=$qPath&filename=$qName", src, cleanDest)
+                            val (ok, _) = httpStreamUploadSingle(baseUrl, token, "/api/v1/storage/upload?path=$qPath&filename=$qName", src, cleanDest) { delta ->
+                                sentBytes += delta
+                                emitProgress(false)
+                            }
                             success = ok
                         }
                         if (success) {
@@ -4918,8 +5037,7 @@ class MainActivity : TauriActivity() {
                         } else {
                             failItems++
                         }
-                        val pct = (((i + 1).toDouble() / total.toDouble()) * 100.0).toInt().coerceIn(10, 99)
-                        postClipboardProgress(pct, "${if (deleteSourceAfter) "Moving" else "Copying"} ${i + 1}/$total to Server", false, true)
+                        emitProgress(true)
                     }
                 } catch (_: Exception) {
                     failItems++
@@ -4980,8 +5098,36 @@ class MainActivity : TauriActivity() {
                 val downloadedPaths = JSONArray()
                 try {
                     val arr = JSONArray(itemsJson)
-                    val total = maxOf(1, arr.length())
-                    postClipboardProgress(6, "Copying ${arr.length()} to Phone...", false, true)
+                    var totalExpectedBytes = 0L
+                    for (i in 0 until arr.length()) {
+                        val obj = arr.optJSONObject(i) ?: continue
+                        val sz = obj.optLong("size", 0L)
+                        if (sz > 0L) totalExpectedBytes += sz
+                    }
+                    var downloadedBytes = 0L
+                    var lastEmitMs = 0L
+                    var lastPct = -1
+                    var dynamicDenom = totalExpectedBytes
+                    val emitProgress = { force: Boolean ->
+                        val now = System.currentTimeMillis()
+                        val denom = dynamicDenom
+                        val pct = if (denom > 0L) {
+                            ((downloadedBytes.toDouble() / denom.toDouble()) * 100.0).toInt().coerceIn(0, 99)
+                        } else {
+                            ((okItems.toDouble() / maxOf(1, arr.length()).toDouble()) * 100.0).toInt().coerceIn(0, 99)
+                        }
+                        if (force || now - lastEmitMs >= 120L || pct > lastPct) {
+                            lastEmitMs = now
+                            lastPct = pct
+                            val label = if (denom > 0L) {
+                                "Copying ${formatCompactTransferBytes(minOf(downloadedBytes, denom))} / ${formatCompactTransferBytes(denom)} to Phone"
+                            } else {
+                                "Copying $okItems/${arr.length()} to Phone"
+                            }
+                            postClipboardProgress(pct, label, false, true)
+                        }
+                    }
+                    postClipboardProgress(0, "Copying 0% to Phone...", false, true)
                     for (i in 0 until arr.length()) {
                         val obj = arr.optJSONObject(i) ?: continue
                         val relPath = obj.optString("relative_path", "").trim()
@@ -5000,9 +5146,19 @@ class MainActivity : TauriActivity() {
                                 setRequestProperty("Authorization", "Bearer $token")
                             }
                             if (conn.responseCode in 200..299) {
+                                if (totalExpectedBytes <= 0L && conn.contentLengthLong > 0L) {
+                                    dynamicDenom = maxOf(dynamicDenom, downloadedBytes + conn.contentLengthLong)
+                                }
                                 conn.inputStream.use { inp ->
                                     FileOutputStream(tmpFile).use { out ->
-                                        inp.copyTo(out, 65536)
+                                        val buf = ByteArray(65536)
+                                        while (true) {
+                                            val r = inp.read(buf)
+                                            if (r <= 0) break
+                                            out.write(buf, 0, r)
+                                            downloadedBytes += r.toLong()
+                                            emitProgress(false)
+                                        }
                                     }
                                 }
                                 if (tmpFile.renameTo(destFile)) {
@@ -5021,8 +5177,7 @@ class MainActivity : TauriActivity() {
                         } finally {
                             try { conn?.disconnect() } catch (_: Exception) {}
                         }
-                        val pct = (((i + 1).toDouble() / total.toDouble()) * 100.0).toInt().coerceIn(10, 99)
-                        postClipboardProgress(pct, "Copying ${i + 1}/$total to Phone", false, true)
+                        emitProgress(true)
                     }
                 } catch (_: Exception) {
                     failItems++
