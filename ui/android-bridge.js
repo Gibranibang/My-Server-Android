@@ -274,5 +274,40 @@
       }
       return invokeOrFetch('_preview_backup_clear_failed', {}, 'POST', '/_android/backup/clear-failed', {});
     },
+
+    getStableDeviceId() {
+      if (window.MyServerNativeAndroid && typeof window.MyServerNativeAndroid.getStableDeviceId === 'function') {
+        try { return String(window.MyServerNativeAndroid.getStableDeviceId() || '').trim(); } catch (_) {}
+      }
+      return '';
+    },
+
+    getMobileShareFolder() {
+      if (window.MyServerNativeAndroid && typeof window.MyServerNativeAndroid.getMobileShareFolder === 'function') {
+        try {
+          const parsed = JSON.parse(window.MyServerNativeAndroid.getMobileShareFolder() || '{}');
+          return { uri: parsed.uri || '', label: parsed.label || 'Downloads/MyServer' };
+        } catch (_) {}
+      }
+      return { uri: '', label: 'Downloads/MyServer' };
+    },
+
+    pickMobileShareFolder() {
+      if (window.MyServerNativeAndroid && typeof window.MyServerNativeAndroid.pickMobileShareFolder === 'function') {
+        window.MyServerNativeAndroid.pickMobileShareFolder();
+        return true;
+      }
+      return false;
+    },
+
+    resetMobileShareFolder() {
+      if (window.MyServerNativeAndroid && typeof window.MyServerNativeAndroid.resetMobileShareFolder === 'function') {
+        try {
+          const parsed = JSON.parse(window.MyServerNativeAndroid.resetMobileShareFolder() || '{}');
+          return { uri: parsed.uri || '', label: parsed.label || 'Downloads/MyServer' };
+        } catch (_) {}
+      }
+      return { uri: '', label: 'Downloads/MyServer' };
+    },
   };
 })();

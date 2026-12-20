@@ -7490,22 +7490,22 @@
       left: 0;
       right: 0;
       top: 0;
-      height: calc(114px + env(safe-area-inset-top));
+      height: calc(134px + env(safe-area-inset-top));
       pointer-events: none;
       z-index: 55;
       opacity: 0;
       transform: translateZ(0);
       transition: opacity 180ms var(--ease-in-out);
-      -webkit-backdrop-filter: blur(24px) saturate(1.25);
-      backdrop-filter: blur(24px) saturate(1.25);
-      -webkit-mask-image: linear-gradient(to top, transparent 0%, rgba(0, 0, 0, 0.16) 20%, rgba(0, 0, 0, 0.54) 44%, rgba(0, 0, 0, 0.88) 70%, #000 100%);
-      mask-image: linear-gradient(to top, transparent 0%, rgba(0, 0, 0, 0.16) 20%, rgba(0, 0, 0, 0.54) 44%, rgba(0, 0, 0, 0.88) 70%, #000 100%);
-      background: linear-gradient(to top, transparent 0%, color-mix(in srgb, var(--canvas) 30%, transparent) 24%, color-mix(in srgb, var(--canvas) 74%, transparent) 54%, var(--canvas) 92%);
+      -webkit-backdrop-filter: blur(32px) saturate(1.3);
+      backdrop-filter: blur(32px) saturate(1.3);
+      -webkit-mask-image: linear-gradient(to top, transparent 0%, rgba(0, 0, 0, 0.03) 10%, rgba(0, 0, 0, 0.12) 22%, rgba(0, 0, 0, 0.28) 36%, rgba(0, 0, 0, 0.50) 50%, rgba(0, 0, 0, 0.74) 64%, rgba(0, 0, 0, 0.92) 78%, #000 92%, #000 100%);
+      mask-image: linear-gradient(to top, transparent 0%, rgba(0, 0, 0, 0.03) 10%, rgba(0, 0, 0, 0.12) 22%, rgba(0, 0, 0, 0.28) 36%, rgba(0, 0, 0, 0.50) 50%, rgba(0, 0, 0, 0.74) 64%, rgba(0, 0, 0, 0.92) 78%, #000 92%, #000 100%);
+      background: linear-gradient(to top, transparent 0%, color-mix(in srgb, var(--canvas) 6%, transparent) 12%, color-mix(in srgb, var(--canvas) 22%, transparent) 28%, color-mix(in srgb, var(--canvas) 48%, transparent) 46%, color-mix(in srgb, var(--canvas) 76%, transparent) 66%, color-mix(in srgb, var(--canvas) 94%, transparent) 84%, var(--canvas) 96%);
     }
     html[data-theme="dark"] .top-scrim {
-      -webkit-backdrop-filter: blur(28px) saturate(1.3);
-      backdrop-filter: blur(28px) saturate(1.3);
-      background: linear-gradient(to top, transparent 0%, color-mix(in srgb, var(--canvas) 44%, transparent) 24%, color-mix(in srgb, var(--canvas) 86%, transparent) 54%, var(--canvas) 90%);
+      -webkit-backdrop-filter: blur(36px) saturate(1.35);
+      backdrop-filter: blur(36px) saturate(1.35);
+      background: linear-gradient(to top, transparent 0%, color-mix(in srgb, var(--canvas) 10%, transparent) 12%, color-mix(in srgb, var(--canvas) 30%, transparent) 28%, color-mix(in srgb, var(--canvas) 58%, transparent) 46%, color-mix(in srgb, var(--canvas) 84%, transparent) 66%, color-mix(in srgb, var(--canvas) 96%, transparent) 84%, var(--canvas) 95%);
     }
     .top-scrim.is-scrolled { opacity: 1; }
     .dock-scrim {
@@ -9090,16 +9090,28 @@
 
     .gallery-date-section { margin-bottom: 18px; }
     .gallery-date-group-hdr {
+      position: sticky !important;
+      top: calc(64px + env(safe-area-inset-top)) !important;
+      z-index: 56 !important;
       display: flex !important;
       align-items: center !important;
       justify-content: space-between !important;
-      margin: 10px 2px 10px !important;
-      padding: 0 !important;
+      margin: 4px 0 8px !important;
+      padding: 6px 2px 8px !important;
+      background: transparent !important;
+      box-shadow: none !important;
       font-family: var(--font-display);
       font-size: 16px !important;
       font-weight: 800 !important;
       color: var(--ink) !important;
       letter-spacing: -0.015em;
+    }
+    @media (min-width: 880px) {
+      .gallery-date-group-hdr {
+        background: linear-gradient(to bottom, color-mix(in srgb, var(--canvas) 94%, transparent) 72%, transparent) !important;
+        -webkit-backdrop-filter: blur(12px);
+        backdrop-filter: blur(12px);
+      }
     }
 
     #galleryGridView .gallery-media-grid,
@@ -14458,6 +14470,17 @@
               <div class="switch-info"><strong>Remote Control</strong><span>Configure Touchpad, Xbox &amp; PC layouts</span></div>
               <button type="button" class="btn-sm" onclick="openRemoteTouchpadModal()">Open</button>
             </div>
+            <div class="sheet-field-group">
+              <div class="sheet-field-head">
+                <strong>Share to Mobile Folder</strong>
+                <span>Local folder for files received from Desktop</span>
+              </div>
+              <div class="backup-dest-path mono" id="mobileShareFolderDisplay">Downloads/MyServer</div>
+              <div class="settings-btn-flex-row">
+                <button type="button" class="btn-sm" onclick="window.MyServerAndroidUI?.pickMobileShareFolder?.()">Choose Folder</button>
+                <button type="button" class="btn-sm" onclick="window.MyServerAndroidUI?.resetMobileShareFolder?.()">Reset Default</button>
+              </div>
+            </div>
           </section>
 
           <section class="v3-card" id="settingsClipboardCard" aria-labelledby="lblSettingsClipTitle">
@@ -14739,6 +14762,17 @@
               <span class="tool-desc" id="v3ToolAdminDesc">Manage user credentials &amp; sessions</span>
             </div>
           </button>
+
+          <button type="button" class="tool-card" id="v3ToolOptionsCard" onclick="openGeneralSettingsView()">
+            <div class="tool-card-top">
+              <span class="tool-icon tone-neutral"><svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.08a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.08a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"/></svg></span>
+              <span class="tool-status" id="v3ToolOptionsStatus">App</span>
+            </div>
+            <div class="tool-card-body">
+              <span class="tool-title">Options</span>
+              <span class="tool-desc">Account, sync &amp; app preferences</span>
+            </div>
+          </button>
         </div>
       </div>
     </main>
@@ -14753,7 +14787,7 @@
     <span class="desktop-top-search-badge" aria-hidden="true">
       <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.35-4.35"/></svg>
     </span>
-    <input type="search" class="dock-search-input" id="desktopDockSearchInput" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" enterkeyhint="search" placeholder="Search files, folders, media..." aria-label="Search files, folders, and media" oninput="handleDockSearchInput(this.value)" onkeydown="handleDockSearchKeydown(event)">
+    <input type="search" class="dock-search-input" id="desktopDockSearchInput" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" enterkeyhint="search" placeholder="Search MyServer" aria-label="Search MyServer" oninput="handleDockSearchInput(this.value)" onkeydown="handleDockSearchKeydown(event)">
     <button type="button" class="dock-search-close" id="btnCloseDesktopDockSearch" aria-label="Close search" title="Close" onclick="closeDockSearch()">
       <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>
     </button>
@@ -14784,13 +14818,13 @@
       <div class="dock-search-cap-left-wrap">
         <span class="dock-search-orb-shadow" aria-hidden="true"></span>
         <span class="dock-search-orb-bg" aria-hidden="true"></span>
-        <button type="button" class="dock-search-trigger" id="v3NavSearch" aria-label="Search files, folders, media" title="Search" aria-expanded="false" onclick="toggleDockSearch()">
+        <button type="button" class="dock-search-trigger" id="v3NavSearch" aria-label="Search MyServer" title="Search" aria-expanded="false" onclick="toggleDockSearch()">
           <span class="dock-search-accent" id="dockSearchAccent" aria-hidden="true"></span>
           <svg class="dock-search-ico" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.35-4.35"/></svg>
         </button>
       </div>
       <div class="dock-search-form" id="dockSearchForm">
-        <input type="search" class="dock-search-input" id="dockSearchInput" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" enterkeyhint="search" placeholder="Search files, folders, media..." aria-label="Search files, folders, and media" oninput="handleDockSearchInput(this.value)" onkeydown="handleDockSearchKeydown(event)">
+        <input type="search" class="dock-search-input" id="dockSearchInput" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" enterkeyhint="search" placeholder="Search MyServer" aria-label="Search MyServer" oninput="handleDockSearchInput(this.value)" onkeydown="handleDockSearchKeydown(event)">
         <button type="button" class="dock-search-close" id="btnCloseDockSearch" aria-label="Close search" title="Close" onclick="closeDockSearch()">
           <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>
         </button>
@@ -15222,6 +15256,10 @@
               </div>
               <span class="t-meta">JPG, PNG, WebP (max 5 MB)</span>
             </div>
+          </div>
+          <div class="form-group">
+            <label class="form-label" for="accDisplayNameInput" id="lblAccDisplayName">Name</label>
+            <input type="text" class="form-input" id="accDisplayNameInput" maxlength="64" autocomplete="name" placeholder="Your display name">
           </div>
           <div class="form-group">
             <label class="form-label" for="accUsernameInput" id="lblAccUsername">Username</label>
@@ -16159,6 +16197,7 @@
     let authToken = localStorage.getItem(TOKEN_STORAGE_KEY) || '';
     let currentUserId = 0;
     let currentUser = '';
+    let currentDisplayName = '';
     let currentUserRole = 'user';
     let currentUserIsAdmin = false;
     let currentAvatarUrl = '';
@@ -17354,7 +17393,16 @@
         headers.set('Authorization', `Bearer ${authToken}`);
       }
       try {
-        const devId = localStorage.getItem('myserver_desktop_device_id') || localStorage.getItem(`myserver_web_device_id_${currentUser || 'anon'}`) || '';
+        let devId = localStorage.getItem('myserver_desktop_device_id') || '';
+        if (!devId && window.MyServerAndroidBridge && typeof window.MyServerAndroidBridge.getStableDeviceId === 'function') {
+          devId = window.MyServerAndroidBridge.getStableDeviceId();
+        }
+        if (!devId && typeof getOrCreateWebDeviceInfo === 'function') {
+          devId = getOrCreateWebDeviceInfo().device_id || '';
+        }
+        if (!devId) {
+          devId = localStorage.getItem(`myserver_web_device_id_${currentUser || 'anon'}`) || '';
+        }
         if (devId) headers.set('X-MyServer-Device-Id', devId);
       } catch (e) {}
       let res = await fetch(url, { ...opts, headers });
@@ -17380,6 +17428,7 @@
       authToken = (data && data.access_token) || authToken;
       currentUserId = Number((data && data.user_id) || currentUserId || 0);
       currentUser = (data && data.username) || '';
+      currentDisplayName = String((data && data.display_name) || currentUser || '').trim();
       if (authToken) {
         localStorage.setItem(TOKEN_STORAGE_KEY, authToken);
         if (typeof syncBackgroundClipboardConfig === 'function') syncBackgroundClipboardConfig();
@@ -17401,8 +17450,8 @@
       upsertAccountInVault({ ...(data || {}), user_id: currentUserId, access_token: authToken }, true);
       syncServiceWorkerActiveUser(currentUserId);
       document.getElementById('authOverlay').classList.remove('active');
-      document.getElementById('currentUserBadge').textContent = currentUser ? `@${currentUser}` : '-';
-      syncAvatarButtons(currentUser, currentAvatarUrl);
+      document.getElementById('currentUserBadge').textContent = currentDisplayName || (currentUser ? `@${currentUser}` : '-');
+      syncAvatarButtons(currentDisplayName || currentUser, currentAvatarUrl);
       syncAdminDomElements();
       renderAccountSwitcherPopover();
     }
@@ -17411,6 +17460,8 @@
       closeMobileDrawer();
       const err = document.getElementById('accountModalError');
       if (err) { err.textContent = ''; err.classList.remove('visible'); }
+      const nInp = document.getElementById('accDisplayNameInput');
+      if (nInp) nInp.value = currentDisplayName || currentUser || '';
       const uInp = document.getElementById('accUsernameInput');
       const uHint = document.getElementById('accUsernameHint');
       const isBuiltinAdmin = currentUser === 'admin' || currentUser === 'root';
@@ -17486,6 +17537,7 @@
       e.preventDefault();
       const err = document.getElementById('accountModalError');
       if (err) { err.textContent = ''; err.classList.remove('visible'); }
+      const newDisplayName = (document.getElementById('accDisplayNameInput')?.value || '').trim();
       const newUsername = document.getElementById('accUsernameInput').value.trim().toLowerCase();
       const curPw = document.getElementById('accCurPwInput').value;
       const newPw = document.getElementById('accNewPwInput').value;
@@ -17501,10 +17553,12 @@
           return;
         }
       }
-      const payload = { current_password: curPw };
+      const payload = {};
+      if (curPw) payload.current_password = curPw;
+      if (newDisplayName !== (currentDisplayName || currentUser || '')) payload.display_name = newDisplayName;
       if (newUsername && newUsername !== currentUser) payload.username = newUsername;
       if (newPw) payload.new_password = newPw;
-      if (!payload.username && !payload.new_password) {
+      if (payload.display_name === undefined && !payload.username && !payload.new_password) {
         closeAccountSettingsModal();
         return;
       }
@@ -18403,6 +18457,10 @@
       const toolsEl = document.getElementById('toolsView');
       if (toolsEl) toolsEl.style.display = viewName === 'tools' ? 'flex' : 'none';
       document.getElementById('adminView').style.display = (viewName === 'admin' && currentUserIsAdmin) ? 'flex' : 'none';
+      if (viewName === 'tools') {
+        window.MyServerAndroidUI?.startBackupStatusPolling?.();
+        if (typeof fetchDashboardSummary === 'function') fetchDashboardSummary(false);
+      }
       if (typeof v3SyncShell === 'function') v3SyncShell(viewName);
       if (viewName !== 'home' && typeof stopDashGallerySlideshow === 'function') {
         stopDashGallerySlideshow();
@@ -18548,6 +18606,22 @@
               if (activeView === 'home' && !document.hidden) {
                 fetchDashboardSummary(false);
               }
+            } else if (frame.includes('event: mobile_file_shared')) {
+              try {
+                const dataLine = frame.split('\n').find((l) => l.startsWith('data:'));
+                if (dataLine) {
+                  const parsed = JSON.parse(dataLine.slice(5).trim());
+                  const item = (parsed.data && parsed.data.item) || parsed.item;
+                  if (item && item.filename && typeof showToast === 'function') {
+                    const isNativeApp = Boolean(window.MyServerNativeAndroid && typeof window.MyServerNativeAndroid.getMobileShareFolder === 'function');
+                    const src = item.device_name || 'Desktop';
+                    showToast(
+                      isNativeApp ? `Receiving from ${src}` : `Shared from ${src}`,
+                      isNativeApp ? `${item.filename} (check notification progress)` : item.filename
+                    );
+                  }
+                }
+              } catch (_) {}
             }
           }
         }
@@ -29246,8 +29320,14 @@
     function getOrCreateWebDeviceInfo() {
       let desktopDevId = '';
       try { desktopDevId = (localStorage.getItem('myserver_desktop_device_id') || '').trim(); } catch (e) {}
+      let nativeDevId = '';
+      try {
+        if (window.MyServerAndroidBridge && typeof window.MyServerAndroidBridge.getStableDeviceId === 'function') {
+          nativeDevId = String(window.MyServerAndroidBridge.getStableDeviceId() || '').trim();
+        }
+      } catch (e) {}
       const storageKey = `myserver_web_device_id_${currentUser || 'anon'}`;
-      let devId = desktopDevId;
+      let devId = desktopDevId || nativeDevId;
       if (!devId) {
         try { devId = localStorage.getItem(storageKey) || ''; } catch (e) {}
       }
@@ -29347,7 +29427,11 @@
             ? `<span class="status-pill">${escapeHtml(t('onlineSuffix'))}</span>`
             : `<span class="status-pill neutral">Offline</span>`;
           const metaVer = [d.device_type || 'client', d.app_version ? `v${d.app_version}` : ''].filter(Boolean).join(' · ');
-          const ownerTxt = d.username || d.owner_username || '-';
+          const ownerDisp = String(d.display_name || '').trim();
+          const ownerUser = String(d.username || d.owner_username || '').trim();
+          const ownerTxt = ownerDisp && ownerUser && ownerDisp.toLowerCase() !== ownerUser.toLowerCase()
+            ? `${ownerDisp} (@${ownerUser})`
+            : (ownerDisp || ownerUser || '-');
           const chObj = (d.channels && typeof d.channels === 'object') ? d.channels : {};
           const chBadges = [];
           if (chObj.desktop_agent) {
@@ -37604,14 +37688,16 @@
       trigger.setAttribute('aria-expanded', 'true');
       if (curView === 'explorer') {
         const folderLeaf = currentPath ? String(currentPath).split('/').filter(Boolean).pop() : '';
-        const ph = folderLeaf ? `Search in ${folderLeaf}...` : 'Search files & folders...';
+        const ph = folderLeaf
+          ? (folderLeaf.length <= 12 ? `Search ${folderLeaf}` : 'Search this folder')
+          : 'Search files';
         const curExpQ = document.getElementById('searchFilter')?.value?.trim() || (typeof searchQuery === 'string' ? searchQuery.trim() : '');
         setBothDockSearchInputs(curExpQ, { placeholder: ph, value: curExpQ || undefined });
       } else if (curView === 'gallery') {
         const curGalQ = document.getElementById('galleryFilterSearch')?.value?.trim() || '';
-        setBothDockSearchInputs(curGalQ, { placeholder: 'Search photos, videos, places...', value: curGalQ || undefined });
+        setBothDockSearchInputs(curGalQ, { placeholder: 'Search gallery', value: curGalQ || undefined });
       } else {
-        setBothDockSearchInputs('', { placeholder: 'Search files, folders, media...' });
+        setBothDockSearchInputs('', { placeholder: 'Search MyServer' });
       }
       if (typeof syncExplorerActiveSearchChip === 'function') syncExplorerActiveSearchChip();
       if (typeof syncGalleryActiveSearchChip === 'function') syncGalleryActiveSearchChip();
@@ -37998,7 +38084,9 @@
       const isAdmin = currentUserIsAdmin === true;
       const srvName = v3GetConnectedServerName();
       const routeTag = v3DetectConnectionRouteTag();
-      const uName = (typeof currentUser !== 'undefined' && currentUser) ? String(currentUser) : 'Signed-in Account';
+      const uName = (typeof currentDisplayName !== 'undefined' && currentDisplayName)
+        ? String(currentDisplayName)
+        : ((typeof currentUser !== 'undefined' && currentUser) ? String(currentUser) : 'Signed-in Account');
       const sBadge = document.getElementById('v3SettingsUserBadge');
       if (sBadge) sBadge.textContent = uName;
       const sAvatar = document.getElementById('v3SettingsAvatar');

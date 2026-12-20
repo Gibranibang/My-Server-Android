@@ -825,20 +825,25 @@
     }
   };
 
+  function startBackupStatusPolling() {
+    refreshBackupStatusOnly();
+    if (androidState.backupPollTimer) return;
+    androidState.backupPollTimer = setInterval(() => {
+      if (typeof activeView !== 'undefined' && activeView !== 'backup' && activeView !== 'tools') {
+        stopBackupPolling();
+        return;
+      }
+      refreshBackupStatusOnly();
+    }, 1500);
+  }
+
   async function openBackupView() {
     if (typeof closeMobileDrawer === 'function') closeMobileDrawer();
     if (typeof setActiveView === 'function') setActiveView('backup');
     if (androidState.backupConfig) renderBackupConfig(androidState.backupConfig);
     if (androidState.backupStatus) renderBackupStatus(androidState.backupStatus);
     renderLocalBackupFoldersList();
-    stopBackupPolling();
-    androidState.backupPollTimer = setInterval(() => {
-      if (typeof activeView !== 'undefined' && activeView !== 'backup') {
-        stopBackupPolling();
-        return;
-      }
-      refreshBackupStatusOnly();
-    }, 1500);
+    startBackupStatusPolling();
     requestAnimationFrame(() => {
       setTimeout(() => {
         loadBackupAll(true);
@@ -1388,6 +1393,10 @@
       }
       updateServerIndicators();
       applyAndroidTranslations();
+      syncMobileShareFolderDisplay();
+      if (window.MyServerAndroidBridge && typeof window.MyServerAndroidBridge.backupGetStatus === 'function') {
+        refreshBackupStatusOnly();
+      }
       if (!androidState.servers.length) {
         document.getElementById('authOverlay')?.classList.remove('active');
         openSetupWizard(false);
@@ -1461,6 +1470,32 @@
     }
   }, 35000);
 
+  function syncMobileShareFolderDisplay(info) {
+    const el = document.getElementById('mobileShareFolderDisplay');
+    if (!el) return;
+    const data = info || (window.MyServerAndroidBridge?.getMobileShareFolder?.() || { label: 'Downloads/MyServer' });
+    el.textContent = data.label || 'Downloads/MyServer';
+  }
+
+  function pickMobileShareFolder() {
+    if (!window.MyServerAndroidBridge?.pickMobileShareFolder?.()) {
+      if (typeof showToast === 'function') showToast('Share to Mobile', 'Folder picker is available in the Android app.');
+    }
+  }
+
+  function resetMobileShareFolder() {
+    const data = window.MyServerAndroidBridge?.resetMobileShareFolder?.() || { uri: '', label: 'Downloads/MyServer' };
+    syncMobileShareFolderDisplay(data);
+    if (typeof showToast === 'function') showToast('Share to Mobile', `Saved folder reset to ${data.label}`);
+  }
+
+  window.__onMobileShareFolderChanged = function (info) {
+    syncMobileShareFolderDisplay(info);
+    if (typeof showToast === 'function' && info && info.label) {
+      showToast('Share to Mobile', `Files will be saved to ${info.label}`);
+    }
+  };
+
   window.bootstrapAndroidShell = bootstrapAndroidShell;
   window.applyAndroidTranslations = applyAndroidTranslations;
   window.openBackupView = openBackupView;
@@ -1482,6 +1517,8 @@
     syncRouteFromHeader,
     deleteServer,
     openBackupView,
+    startBackupStatusPolling,
+    refreshBackupStatusOnly,
     refreshLocalBackupFolders,
     toggleLocalBackupFolder,
     pickLocalBackupFolder,
@@ -1498,6 +1535,9 @@
     loadBackupDestDir,
     createBackupDestSubfolder,
     confirmBackupDestFolder,
+    syncMobileShareFolderDisplay,
+    pickMobileShareFolder,
+    resetMobileShareFolder,
   };
 
   if (document.readyState === 'loading') {

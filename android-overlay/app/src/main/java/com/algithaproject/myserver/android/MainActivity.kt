@@ -98,6 +98,7 @@ class MainActivity : TauriActivity() {
     companion object {
         private const val REQ_MEDIA_PERMS = 4108
         private const val REQ_BACKUP_TREE_PICKER = 4115
+        private const val REQ_MOBILE_SHARE_TREE_PICKER = 9304
         private const val DOWNLOAD_CHANNEL_ID = "myserver_downloads"
         private val downloadNotifSeq = AtomicInteger(5200)
     }
@@ -406,6 +407,32 @@ class MainActivity : TauriActivity() {
                 }
             } else {
                 Toast.makeText(this, "Pick a folder inside internal storage (/storage/emulated/0)", Toast.LENGTH_SHORT).show()
+            }
+        } else if (requestCode == REQ_MOBILE_SHARE_TREE_PICKER && resultCode == RESULT_OK) {
+            val treeUri = data?.data ?: return
+            try {
+                contentResolver.takePersistableUriPermission(
+                    treeUri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                )
+            } catch (_: Exception) {
+            }
+            val label = try {
+                val docId = android.provider.DocumentsContract.getTreeDocumentId(treeUri).orEmpty()
+                val parts = docId.split(":", limit = 2)
+                parts.getOrNull(1)?.trimStart('/').orEmpty().ifEmpty { ClipboardSyncClient.DEFAULT_MOBILE_SHARE_LABEL }
+            } catch (_: Exception) {
+                ClipboardSyncClient.DEFAULT_MOBILE_SHARE_LABEL
+            }
+            val uriStr = treeUri.toString()
+            ClipboardSyncClient.setMobileShareFolder(this, uriStr, label)
+            val payload = JSONObject().put("uri", uriStr).put("label", label).toString()
+            val quoted = JSONObject.quote(payload)
+            activeWebView?.post {
+                activeWebView?.evaluateJavascript(
+                    "if(typeof window.__onMobileShareFolderChanged==='function'){window.__onMobileShareFolderChanged(JSON.parse($quoted));}",
+                    null
+                )
             }
         }
     }
@@ -3498,6 +3525,47 @@ class MainActivity : TauriActivity() {
                     )
                 }
             }
+        }
+
+        @JavascriptInterface
+        fun getStableDeviceId(): String {
+            return ClipboardSyncClient.getDeviceId(activity)
+        }
+
+        @JavascriptInterface
+        fun getMobileShareFolder(): String {
+            return JSONObject()
+                .put("uri", ClipboardSyncClient.getMobileShareFolderUri(activity))
+                .put("label", ClipboardSyncClient.getMobileShareFolderLabel(activity))
+                .toString()
+        }
+
+        @JavascriptInterface
+        @Suppress("DEPRECATION")
+        fun pickMobileShareFolder() {
+            activity.runOnUiThread {
+                try {
+                    val intent = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
+                        addFlags(
+                            Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                                Intent.FLAG_GRANT_WRITE_URI_PERMISSION or
+                                Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
+                        )
+                    }
+                    activity.startActivityForResult(intent, REQ_MOBILE_SHARE_TREE_PICKER)
+                } catch (_: Exception) {
+                    Toast.makeText(activity, "Folder picker unavailable on this device", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+
+        @JavascriptInterface
+        fun resetMobileShareFolder(): String {
+            ClipboardSyncClient.resetMobileShareFolder(activity)
+            return JSONObject()
+                .put("uri", "")
+                .put("label", ClipboardSyncClient.DEFAULT_MOBILE_SHARE_LABEL)
+                .toString()
         }
 
         @JavascriptInterface

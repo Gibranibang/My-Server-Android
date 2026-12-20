@@ -55,6 +55,10 @@ object ClipboardSyncClient {
     private const val KEY_SYNC_PAUSED = "sync_paused"
     private const val KEY_AUTO_REENABLE_PENDING = "auto_reenable_pending"
     private const val KEY_SAW_PROTECTED_AFTER_PAUSE = "saw_protected_after_pause"
+    private const val KEY_MOBILE_SHARE_FOLDER_URI = "mobile_share_folder_uri"
+    private const val KEY_MOBILE_SHARE_FOLDER_LABEL = "mobile_share_folder_label"
+    private const val KEY_LAST_MOBILE_FILE_ID = "last_mobile_file_id"
+    const val DEFAULT_MOBILE_SHARE_LABEL = "Downloads/MyServer"
 
     const val NOTIFICATION_ID_PAUSED = 4111
     private const val PAUSED_CHANNEL_ID = "myserver_clipboard_alerts"
@@ -98,6 +102,43 @@ object ClipboardSyncClient {
         synchronized(debugLock) {
             debugEvents.clear()
         }
+    }
+
+    fun getMobileShareFolderUri(context: Context): String {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        return prefs.getString(KEY_MOBILE_SHARE_FOLDER_URI, "") ?: ""
+    }
+
+    fun getMobileShareFolderLabel(context: Context): String {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val lbl = prefs.getString(KEY_MOBILE_SHARE_FOLDER_LABEL, "") ?: ""
+        return if (lbl.isNotBlank()) lbl else DEFAULT_MOBILE_SHARE_LABEL
+    }
+
+    fun setMobileShareFolder(context: Context, uri: String, label: String) {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        prefs.edit()
+            .putString(KEY_MOBILE_SHARE_FOLDER_URI, uri.trim())
+            .putString(KEY_MOBILE_SHARE_FOLDER_LABEL, label.trim().ifEmpty { DEFAULT_MOBILE_SHARE_LABEL })
+            .apply()
+    }
+
+    fun resetMobileShareFolder(context: Context) {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        prefs.edit()
+            .remove(KEY_MOBILE_SHARE_FOLDER_URI)
+            .remove(KEY_MOBILE_SHARE_FOLDER_LABEL)
+            .apply()
+    }
+
+    fun getLastMobileFileId(context: Context): String {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        return prefs.getString(KEY_LAST_MOBILE_FILE_ID, "") ?: ""
+    }
+
+    fun setLastMobileFileId(context: Context, id: String) {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        prefs.edit().putString(KEY_LAST_MOBILE_FILE_ID, id.trim()).apply()
     }
 
     fun getDeviceId(context: Context): String {

@@ -56,6 +56,7 @@ class ClipboardSyncService : Service() {
         private const val ALERT_CHANNEL_ID = "myserver_clipboard_alerts"
         private const val NOTIFICATION_ID = 4109
         private const val NOTIFICATION_ID_IMAGE = 4110
+        private const val NOTIFICATION_ID_MOBILE_SHARE = 4112
         private const val MAX_IMAGE_BYTES = 15 * 1024 * 1024
 
         @Volatile
@@ -405,11 +406,9 @@ class ClipboardSyncService : Service() {
         sseThread = Thread {
             var backoffMs = 4000L
             while (running.get()) {
-                val wantReceive = ClipboardSyncClient.isReceiveTextEnabled(this) ||
-                    ClipboardSyncClient.isReceiveImageEnabled(this)
                 val baseUrl = ClipboardSyncClient.getBackendUrl(this)
                 val token = ClipboardSyncClient.getAuthToken(this)
-                if (!wantReceive || baseUrl.isEmpty() || token.isEmpty() || !isNetworkAvailable) {
+                if (baseUrl.isEmpty() || token.isEmpty() || !isNetworkAvailable) {
                     sseConnected.set(false)
                     isSseConnected = false
                     try {
@@ -440,11 +439,6 @@ class ClipboardSyncService : Service() {
                             ) {
                                 break
                             }
-                            if (!ClipboardSyncClient.isReceiveTextEnabled(this) &&
-                                !ClipboardSyncClient.isReceiveImageEnabled(this)
-                            ) {
-                                break
-                            }
                             val line = reader.readLine() ?: break
                             val trimmed = line.trim()
                             if (trimmed.startsWith("event:")) {
@@ -463,6 +457,25 @@ class ClipboardSyncService : Service() {
                                         val item = dataObj?.optJSONObject("item") ?: obj.optJSONObject("item")
                                         if (item != null) {
                                             handleIncomingItem(baseUrl, token, item)
+                                        }
+                                    }
+                                } catch (_: Exception) {
+                                }
+                                eventType = ""
+                            } else if (trimmed.startsWith("data:") && eventType == "mobile_file_shared") {
+                                val rawJson = trimmed.substring(5).trim()
+                                try {
+                                    val obj = JSONObject(rawJson)
+                                    val dataObj = obj.optJSONObject("data")
+                                    val evUser = (dataObj?.optString("user", "") ?: obj.optString("user", ""))
+                                        .trim().lowercase()
+                                    val activeUser = ClipboardSyncClient.getActiveUsername(this)
+                                    if (evUser.isNotEmpty() && activeUser.isNotEmpty() && evUser != activeUser) {
+                                        ClipboardSyncClient.logDebug("MOBSHARE", "drop_cross_account evUser=$evUser active=$activeUser")
+                                    } else {
+                                        val item = dataObj?.optJSONObject("item") ?: obj.optJSONObject("item")
+                                        if (item != null) {
+                                            handleIncomingMobileFile(baseUrl, token, item)
                                         }
                                     }
                                 } catch (_: Exception) {
@@ -632,6 +645,157 @@ class ClipboardSyncService : Service() {
         }.apply {
             isDaemon = true
             name = "myserver-android-auto-reenable"
+            start()
+        }
+    }
+
+    private fun handleIncomingMobileFile(baseUrl: String, token: String, item: JSONObject) {
+        val clipId = item.optString("id", "").trim()
+        if (clipId.isEmpty()) return
+        if (clipId == ClipboardSyncClient.getLastMobileFileId(this)) return
+        val fileName = item.optString("filename", "shared_file").trim().ifEmpty { "shared_file" }
+        val mimeType = item.optString("mime_type", "application/octet-stream").trim().ifEmpty { "application/octet-stream" }
+        val devName = item.optString("device_name", "Desktop").trim().ifEmpty { "Desktop" }
+        val declaredSize = item.optLong("size_bytes", -1L)
+        ClipboardSyncClient.setLastMobileFileId(this, clipId)
+
+        val appCtx = applicationContext
+        Thread {
+            val nm = appCtx.getSystemService(NotificationManager::class.java)
+            val folderLabel = ClipboardSyncClient.getMobileShareFolderLabel(appCtx)
+            val treeUriStr = ClipboardSyncClient.getMobileShareFolderUri(appCtx)
+            val notifBuilder = NotificationCompat.Builder(appCtx, ALERT_CHANNEL_ID)
+                .setSmallIcon(android.R.drawable.stat_sys_download)
+                .setContentTitle("Receiving from $devName")
+                .setContentText(fileName)
+                .setOngoing(true)
+                .setOnlyAlertOnce(true)
+                .setProgress(100, 0, declaredSize <= 0L)
+            nm?.notify(NOTIFICATION_ID_MOBILE_SHARE, notifBuilder.build())
+
+            var conn: HttpURLConnection? = null
+            var savedUri: Uri? = null
+            var pendingMediaUri: Uri? = null
+            try {
+                conn = (URL("$baseUrl/api/v1/clipboard/file/$clipId").openConnection() as HttpURLConnection).apply {
+                    requestMethod = "GET"
+                    connectTimeout = 15000
+                    readTimeout = 120000
+                    setRequestProperty("Authorization", "Bearer $token")
+                }
+                val code = conn.responseCode
+                if (code !in 200..299) {
+                    throw java.io.IOException("HTTP $code")
+                }
+                val totalBytes = if (conn.contentLengthLong > 0L) conn.contentLengthLong else declaredSize
+
+                val outStream: java.io.OutputStream
+                if (treeUriStr.isNotEmpty()) {
+                    val treeUri = Uri.parse(treeUriStr)
+                    val docId = android.provider.DocumentsContract.getTreeDocumentId(treeUri)
+                    val parentDocUri = android.provider.DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
+                    val created = android.provider.DocumentsContract.createDocument(
+                        appCtx.contentResolver,
+                        parentDocUri,
+                        mimeType,
+                        fileName
+                    ) ?: throw java.io.IOException("Could not create file in $folderLabel")
+                    savedUri = created
+                    outStream = appCtx.contentResolver.openOutputStream(created, "w")
+                        ?: throw java.io.IOException("Could not open output stream")
+                } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    val values = ContentValues().apply {
+                        put(MediaStore.Downloads.DISPLAY_NAME, fileName)
+                        put(MediaStore.Downloads.MIME_TYPE, mimeType)
+                        put(MediaStore.Downloads.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/MyServer")
+                        put(MediaStore.Downloads.IS_PENDING, 1)
+                    }
+                    val itemUri = appCtx.contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                        ?: throw java.io.IOException("Could not insert into Downloads/MyServer")
+                    pendingMediaUri = itemUri
+                    savedUri = itemUri
+                    outStream = appCtx.contentResolver.openOutputStream(itemUri, "w")
+                        ?: throw java.io.IOException("Could not open Downloads stream")
+                } else {
+                    @Suppress("DEPRECATION")
+                    val dir = java.io.File(
+                        Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
+                        "MyServer"
+                    )
+                    if (!dir.exists()) dir.mkdirs()
+                    val target = java.io.File(dir, fileName)
+                    savedUri = Uri.fromFile(target)
+                    outStream = java.io.FileOutputStream(target)
+                }
+
+                var downloaded = 0L
+                var lastUpdateMs = 0L
+                conn.inputStream.use { inp ->
+                    outStream.use { out ->
+                        val buf = ByteArray(64 * 1024)
+                        while (true) {
+                            val n = inp.read(buf)
+                            if (n <= 0) break
+                            out.write(buf, 0, n)
+                            downloaded += n
+                            val now = System.currentTimeMillis()
+                            if (now - lastUpdateMs >= 250L) {
+                                lastUpdateMs = now
+                                val pct = if (totalBytes > 0L) ((downloaded * 100L) / totalBytes).toInt().coerceIn(0, 99) else 0
+                                notifBuilder.setProgress(100, pct, totalBytes <= 0L)
+                                    .setContentText("$fileName ($pct%)")
+                                nm?.notify(NOTIFICATION_ID_MOBILE_SHARE, notifBuilder.build())
+                            }
+                        }
+                    }
+                }
+
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && pendingMediaUri != null) {
+                    val doneVals = ContentValues().apply { put(MediaStore.Downloads.IS_PENDING, 0) }
+                    appCtx.contentResolver.update(pendingMediaUri, doneVals, null, null)
+                }
+
+                val openIntent = Intent(Intent.ACTION_VIEW).apply {
+                    setDataAndType(savedUri, mimeType)
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+                val tapPending = PendingIntent.getActivity(
+                    appCtx,
+                    NOTIFICATION_ID_MOBILE_SHARE,
+                    openIntent,
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                )
+                val doneNotif = NotificationCompat.Builder(appCtx, ALERT_CHANNEL_ID)
+                    .setSmallIcon(android.R.drawable.stat_sys_download_done)
+                    .setContentTitle("Saved to $folderLabel")
+                    .setContentText(fileName)
+                    .setOngoing(false)
+                    .setAutoCancel(true)
+                    .setProgress(0, 0, false)
+                    .setContentIntent(tapPending)
+                    .build()
+                nm?.notify(NOTIFICATION_ID_MOBILE_SHARE, doneNotif)
+                ClipboardSyncClient.logDebug("MOBSHARE", "saved file=$fileName bytes=$downloaded dir=$folderLabel")
+            } catch (exc: Exception) {
+                if (pendingMediaUri != null) {
+                    try { appCtx.contentResolver.delete(pendingMediaUri, null, null) } catch (_: Exception) {}
+                }
+                val errNotif = NotificationCompat.Builder(appCtx, ALERT_CHANNEL_ID)
+                    .setSmallIcon(android.R.drawable.stat_notify_error)
+                    .setContentTitle("Share to Mobile failed")
+                    .setContentText("$fileName: ${exc.message ?: "Error"}")
+                    .setOngoing(false)
+                    .setAutoCancel(true)
+                    .setProgress(0, 0, false)
+                    .build()
+                nm?.notify(NOTIFICATION_ID_MOBILE_SHARE, errNotif)
+                ClipboardSyncClient.logDebug("MOBSHARE", "error file=$fileName err=${exc.message}")
+            } finally {
+                conn?.disconnect()
+            }
+        }.apply {
+            isDaemon = true
+            name = "myserver-mobile-share-dl"
             start()
         }
     }
