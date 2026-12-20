@@ -32,14 +32,14 @@
       switchServerBtn: 'Switch Server',
       manageServersTitle: 'Manage Servers',
       addServerBtn: 'Add Server',
-      setupWizardTitle: 'Connect to MyServer',
-      setupWizardSub: 'Enter the local IP address or domain name of your MyServer backend.',
-      step1Label: 'Server Address',
+      setupWizardTitle: 'New Setup',
+      setupWizardSub: 'Enter your server IP or domain.',
+      step1Label: 'Server',
       step2Label: 'Ready',
       serverNameLabel: 'Server Name',
-      serverAddrLabel: 'IP Address or Domain',
-      serverPortLabel: 'Port (optional)',
-      useHttpsLabel: 'Use HTTPS (TLS)',
+      serverAddrLabel: 'IP / Domain',
+      serverPortLabel: 'Port',
+      useHttpsLabel: 'HTTPS',
       testConnBtn: 'Test Connection',
       testingConn: 'Testing connection...',
       connOkPrefix: 'Connected',
@@ -48,7 +48,7 @@
       saveConnectBtn: 'Save & Connect',
       cancelBtn: 'Cancel',
       readyTitle: 'Server Profile Ready',
-      readySub: 'Review your server connection below, then save to open the sign-in screen.',
+      readySub: 'Review your connection, then save to sign in.',
       backupTitle: 'Phone Backup',
       activeBadge: 'Active',
       switchBtn: 'Switch',
@@ -56,12 +56,12 @@
       deleteBtn: 'Delete',
       saveChangesBtn: 'Save Changes',
       editServerTitle: 'Edit Server',
-      editServerSub: 'Update primary LAN and secondary WAN failover routes.',
-      primaryRouteTitle: 'Primary Route (LAN IP / Local)',
-      secondaryRouteTitle: 'Secondary Route (WAN Domain / Backup - Optional)',
-      secondaryAddrLabel: 'Secondary IP or Domain',
-      autoFailoverTitle: 'Auto Failover Route',
-      autoFailoverSub: 'Prefer Primary (LAN) and switch automatically to Secondary (WAN) when unreachable.',
+      editServerSub: 'Update primary LAN and secondary WAN routes.',
+      primaryRouteTitle: 'Primary (LAN)',
+      secondaryRouteTitle: 'Secondary (WAN)',
+      secondaryAddrLabel: 'Domain',
+      autoFailoverTitle: 'Auto Failover',
+      autoFailoverSub: 'Switch to WAN if LAN is offline.',
       routeAuto: 'Auto Failover',
       routePrimary: 'Primary (LAN)',
       routeSecondary: 'Secondary (WAN)',
@@ -92,14 +92,14 @@
       switchServerBtn: 'Ganti Server',
       manageServersTitle: 'Kelola Server',
       addServerBtn: 'Tambah Server',
-      setupWizardTitle: 'Hubungkan ke MyServer',
-      setupWizardSub: 'Masukkan alamat IP lokal atau domain dari MyServer Backend Anda.',
-      step1Label: 'Alamat Server',
+      setupWizardTitle: 'New Setup',
+      setupWizardSub: 'Masukkan IP atau domain server Anda.',
+      step1Label: 'Server',
       step2Label: 'Siap',
       serverNameLabel: 'Nama Server',
-      serverAddrLabel: 'Alamat IP atau Domain',
-      serverPortLabel: 'Port (opsional)',
-      useHttpsLabel: 'Gunakan HTTPS (TLS)',
+      serverAddrLabel: 'IP / Domain',
+      serverPortLabel: 'Port',
+      useHttpsLabel: 'HTTPS',
       testConnBtn: 'Uji Koneksi',
       testingConn: 'Menguji koneksi...',
       connOkPrefix: 'Terhubung',
@@ -108,7 +108,7 @@
       saveConnectBtn: 'Simpan & Hubungkan',
       cancelBtn: 'Batal',
       readyTitle: 'Profil Server Siap',
-      readySub: 'Periksa ringkasan koneksi server di bawah ini, lalu simpan untuk masuk ke akun Anda.',
+      readySub: 'Periksa koneksi Anda, lalu simpan untuk masuk.',
       backupTitle: 'Cadangan HP',
       activeBadge: 'Aktif',
       switchBtn: 'Pilih',
@@ -116,12 +116,12 @@
       deleteBtn: 'Hapus',
       saveChangesBtn: 'Simpan Perubahan',
       editServerTitle: 'Ubah Server',
-      editServerSub: 'Perbarui rute utama LAN dan rute cadangan WAN auto-failover.',
-      primaryRouteTitle: 'Rute Utama (IP LAN / Lokal)',
-      secondaryRouteTitle: 'Rute Cadangan (Domain WAN / Opsional)',
-      secondaryAddrLabel: 'IP atau Domain Cadangan',
-      autoFailoverTitle: 'Auto Failover Rute',
-      autoFailoverSub: 'Utamakan Rute Utama (LAN) lalu pindah otomatis ke Cadangan (WAN) jika tidak terjangkau.',
+      editServerSub: 'Perbarui rute utama LAN dan cadangan WAN.',
+      primaryRouteTitle: 'Utama (LAN)',
+      secondaryRouteTitle: 'Cadangan (WAN)',
+      secondaryAddrLabel: 'Domain',
+      autoFailoverTitle: 'Auto Failover',
+      autoFailoverSub: 'Pindah ke WAN jika LAN tidak terjangkau.',
       routeAuto: 'Auto Failover',
       routePrimary: 'Utama (LAN)',
       routeSecondary: 'Cadangan (WAN)',
@@ -278,7 +278,15 @@
     [1, 2].forEach((n) => {
       const panel = document.getElementById(`wizardStepPanel${n}`);
       const pill = document.getElementById(`wizardStepPill${n}`);
-      if (panel) panel.classList.toggle('active', n === step);
+      if (panel) {
+        const isActive = n === step;
+        panel.classList.toggle('active', isActive);
+        if (isActive) {
+          panel.classList.remove('wiz-panel-anim');
+          void panel.offsetWidth;
+          panel.classList.add('wiz-panel-anim');
+        }
+      }
       if (pill) {
         pill.classList.toggle('is-active', n === step);
         pill.classList.toggle('is-done', n < step);
@@ -288,14 +296,16 @@
       const nameVal = (document.getElementById('wizServerName')?.value || '').trim();
       const addrVal = (document.getElementById('wizServerAddr')?.value || '').trim();
       const addr2Val = (document.getElementById('wizServerAddr2')?.value || '').trim();
+      const autoFoOn = Boolean(document.getElementById('wizAutoFailover')?.checked);
       const normalized = (androidState.wizardProbe && androidState.wizardProbe.normalized_url) || addrVal;
       const normalized2 = (androidState.wizardProbeSecondary && androidState.wizardProbeSecondary.normalized_url) || addr2Val;
       const sumEl = document.getElementById('wizardSummaryBox');
       if (sumEl) {
         sumEl.innerHTML = `
-          <div style="display:flex;justify-content:space-between;gap:8px;"><span class="t-meta">${escapeHtml(at('serverNameLabel'))}</span><span class="t-body-strong">${escapeHtml(nameVal || normalized)}</span></div>
-          <div style="display:flex;justify-content:space-between;gap:8px;"><span class="t-meta">Primary</span><span class="mono" style="font-size:12px;">${escapeHtml(normalized)}</span></div>
-          ${normalized2 ? `<div style="display:flex;justify-content:space-between;gap:8px;"><span class="t-meta">Secondary</span><span class="mono" style="font-size:12px;">${escapeHtml(normalized2)}</span></div>` : ''}
+          <div class="wiz-summary-row"><span class="t-meta">${escapeHtml(at('serverNameLabel'))}</span><span class="t-body-strong">${escapeHtml(nameVal || normalized)}</span></div>
+          <div class="wiz-summary-row"><span class="t-meta">Primary</span><span class="mono" style="font-size:12px;">${escapeHtml(normalized || '-')}</span></div>
+          ${normalized2 ? `<div class="wiz-summary-row"><span class="t-meta">Secondary</span><span class="mono" style="font-size:12px;">${escapeHtml(normalized2)}</span></div>` : ''}
+          <div class="wiz-summary-row"><span class="t-meta">${escapeHtml(at('autoFailoverTitle'))}</span><span class="t-body-strong">${autoFoOn ? 'On' : 'Off'}</span></div>
         `;
       }
     }
@@ -312,18 +322,20 @@
     if (titleEl) titleEl.textContent = isEdit ? at('editServerTitle') : at('setupWizardTitle');
     if (subEl) subEl.textContent = isEdit ? at('editServerSub') : at('setupWizardSub');
 
+    const backTopBtn = document.getElementById('btnWizBackTop');
+    if (backTopBtn) backTopBtn.style.visibility = androidState.wizardCanCancel ? 'visible' : 'hidden';
     const cancelBtn = document.getElementById('btnWizCancel');
-    if (cancelBtn) cancelBtn.style.display = androidState.wizardCanCancel ? 'inline-flex' : 'none';
+    if (cancelBtn) cancelBtn.style.display = 'none';
     const quickSaveBtn = document.getElementById('btnWizQuickSave');
     if (quickSaveBtn) quickSaveBtn.style.display = isEdit ? 'inline-flex' : 'none';
     const next1Btn = document.getElementById('btnWizNext1');
     if (next1Btn) next1Btn.style.display = isEdit ? 'none' : 'inline-flex';
     const stepsBar = document.getElementById('wizardStepsBar');
-    if (stepsBar) stepsBar.style.display = isEdit ? 'none' : 'grid';
+    if (stepsBar) stepsBar.style.display = isEdit ? 'none' : 'flex';
     const actions1 = document.getElementById('wizardActionsStep1');
     if (actions1) {
       actions1.classList.toggle('is-edit-server', isEdit);
-      actions1.classList.toggle('has-cancel-add', !isEdit && Boolean(androidState.wizardCanCancel));
+      actions1.classList.toggle('has-cancel-add', false);
     }
 
     const probeBox = document.getElementById('wizardProbeBox');
@@ -351,9 +363,17 @@
     if (autoFoIn) autoFoIn.checked = o.auto_failover !== false;
 
     setWizardStep(1);
+    const loginShell = document.querySelector('#authOverlay .login-shell');
+    if (loginShell) {
+      loginShell.style.opacity = '0';
+      loginShell.style.pointerEvents = 'none';
+    }
     const overlay = document.getElementById('setupWizardOverlay');
-    if (overlay) overlay.classList.add('active');
-    if (addrIn) setTimeout(() => addrIn.focus(), 40);
+    if (overlay) {
+      overlay.classList.remove('is-closing');
+      overlay.classList.add('active');
+    }
+    if (addrIn) setTimeout(() => addrIn.focus(), 60);
   }
 
   function openSetupWizard(canCancel = false) {
@@ -376,10 +396,30 @@
   function closeSetupWizard() {
     androidState.editingServerId = null;
     const overlay = document.getElementById('setupWizardOverlay');
-    if (overlay) overlay.classList.remove('active');
-    if (androidState.lastFocusedTrigger && typeof androidState.lastFocusedTrigger.focus === 'function') {
-      androidState.lastFocusedTrigger.focus();
+    const restoreLogin = () => {
+      const loginShell = document.querySelector('#authOverlay .login-shell');
+      if (loginShell) {
+        loginShell.style.opacity = '';
+        loginShell.style.pointerEvents = '';
+      }
+      if (document.getElementById('authOverlay')?.classList.contains('active') && typeof window.v3ReplayLoginStagger === 'function') {
+        window.v3ReplayLoginStagger();
+      }
+      if (androidState.lastFocusedTrigger && typeof androidState.lastFocusedTrigger.focus === 'function') {
+        try { androidState.lastFocusedTrigger.focus(); } catch (_) {}
+      }
+    };
+    const reduced = Boolean(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+    if (!overlay || !overlay.classList.contains('active') || reduced) {
+      if (overlay) overlay.classList.remove('active', 'is-closing');
+      restoreLogin();
+      return;
     }
+    overlay.classList.add('is-closing');
+    setTimeout(() => {
+      overlay.classList.remove('active', 'is-closing');
+      restoreLogin();
+    }, 220);
   }
 
   async function runWizardConnectionTest() {

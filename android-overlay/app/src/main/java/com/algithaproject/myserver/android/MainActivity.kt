@@ -4477,6 +4477,78 @@ class MainActivity : TauriActivity() {
             }
         }
 
+        private fun postClipboardProgress(pct: Int, label: String, done: Boolean, ok: Boolean) {
+            val safePct = pct.coerceIn(0, 100)
+            activity.runOnUiThread {
+                try {
+                    val js = "window.__onExplorerClipboardProgress && window.__onExplorerClipboardProgress($safePct, ${JSONObject.quote(label)}, $done, $ok);"
+                    activity.activeWebView?.evaluateJavascript(js, null)
+                } catch (_: Throwable) {}
+            }
+        }
+
+        @JavascriptInterface
+        fun copyLocalItemsAsync(pathsJson: String, destDir: String, move: Boolean): String {
+            if (!hasLocalFileManagerPermission()) {
+                return JSONObject().put("ok", false).put("error", "Storage permission required").toString()
+            }
+            val destResolved = resolveAllowedLocalPath(destDir, requireExists = true)
+                ?: return JSONObject().put("ok", false).put("error", "Destination folder not found").toString()
+            val targetDir = destResolved.first
+            if (!targetDir.isDirectory) {
+                return JSONObject().put("ok", false).put("error", "Destination is not a folder").toString()
+            }
+            sharedLocalFsExecutor.execute {
+                var done = 0
+                var failed = 0
+                var total = 0
+                try {
+                    val arr = JSONArray(pathsJson)
+                    total = maxOf(1, arr.length())
+                    postClipboardProgress(8, "${if (move) "Moving" else "Copying"} ${arr.length()} (Phone)...", false, true)
+                    for (i in 0 until arr.length()) {
+                        val rawSrc = arr.optString(i, "")
+                        val srcRes = resolveAllowedLocalPath(rawSrc, requireExists = true)
+                        if (srcRes == null) { failed++; continue }
+                        val (src, rootFile, _) = srcRes
+                        if (move && src.absolutePath == rootFile.absolutePath) { failed++; continue }
+                        if (src.isDirectory && (targetDir.absolutePath == src.absolutePath || targetDir.absolutePath.startsWith(src.absolutePath.trimEnd('/') + "/"))) {
+                            failed++; continue
+                        }
+                        val dest = uniqueLocalDest(targetDir, src.name)
+                        try {
+                            if (move) {
+                                if (!src.renameTo(dest)) {
+                                    copyFileOrDirRecursive(src, dest)
+                                    if (src.isDirectory) src.deleteRecursively() else src.delete()
+                                }
+                            } else {
+                                copyFileOrDirRecursive(src, dest)
+                            }
+                            done++
+                        } catch (_: Throwable) {
+                            failed++
+                        }
+                        val pct = (((i + 1).toDouble() / total.toDouble()) * 100.0).toInt().coerceIn(10, 99)
+                        postClipboardProgress(pct, "${if (move) "Moving" else "Copying"} ${i + 1}/$total (Phone)", false, true)
+                    }
+                } catch (_: Throwable) {
+                    failed++
+                }
+                val ok = done > 0 && failed == 0
+                val label = if (ok) {
+                    "${if (move) "Moved" else "Copied"} $done item(s)"
+                } else {
+                    "Finished: $done ok, $failed failed"
+                }
+                postClipboardProgress(if (ok) 100 else 0, label, true, ok)
+                activity.runOnUiThread {
+                    try { Toast.makeText(activity, label, Toast.LENGTH_SHORT).show() } catch (_: Throwable) {}
+                }
+            }
+            return JSONObject().put("ok", true).put("started", true).toString()
+        }
+
         @JavascriptInterface
         fun duplicateLocalItem(filePath: String): String {
             if (!hasLocalFileManagerPermission()) {
@@ -4821,6 +4893,8 @@ class MainActivity : TauriActivity() {
                 val deletedSources = JSONArray()
                 try {
                     val arr = JSONArray(pathsJson)
+                    val total = maxOf(1, arr.length())
+                    postClipboardProgress(6, "${if (deleteSourceAfter) "Moving" else "Copying"} ${arr.length()} to Server...", false, true)
                     for (i in 0 until arr.length()) {
                         val res = resolveAllowedLocalPath(arr.optString(i, ""), requireExists = true)
                         if (res == null) { failItems++; continue }
@@ -4844,10 +4918,14 @@ class MainActivity : TauriActivity() {
                         } else {
                             failItems++
                         }
+                        val pct = (((i + 1).toDouble() / total.toDouble()) * 100.0).toInt().coerceIn(10, 99)
+                        postClipboardProgress(pct, "${if (deleteSourceAfter) "Moving" else "Copying"} ${i + 1}/$total to Server", false, true)
                     }
                 } catch (_: Exception) {
                     failItems++
                 }
+                val upOk = okItems > 0 && failItems == 0
+                postClipboardProgress(if (upOk) 100 else 0, if (upOk) "${if (deleteSourceAfter) "Moved" else "Uploaded"} $okItems item(s)" else "Failed: $failItems error(s)", true, upOk)
                 val detailJson = JSONObject().apply {
                     put("ok", okItems > 0 && failItems == 0)
                     put("direction", "phone_to_server")
@@ -4902,6 +4980,8 @@ class MainActivity : TauriActivity() {
                 val downloadedPaths = JSONArray()
                 try {
                     val arr = JSONArray(itemsJson)
+                    val total = maxOf(1, arr.length())
+                    postClipboardProgress(6, "Copying ${arr.length()} to Phone...", false, true)
                     for (i in 0 until arr.length()) {
                         val obj = arr.optJSONObject(i) ?: continue
                         val relPath = obj.optString("relative_path", "").trim()
@@ -4941,10 +5021,14 @@ class MainActivity : TauriActivity() {
                         } finally {
                             try { conn?.disconnect() } catch (_: Exception) {}
                         }
+                        val pct = (((i + 1).toDouble() / total.toDouble()) * 100.0).toInt().coerceIn(10, 99)
+                        postClipboardProgress(pct, "Copying ${i + 1}/$total to Phone", false, true)
                     }
                 } catch (_: Exception) {
                     failItems++
                 }
+                val dlOk = okItems > 0 && failItems == 0
+                postClipboardProgress(if (dlOk) 100 else 0, if (dlOk) "Saved $okItems item(s) to Phone" else "Failed: $failItems error(s)", true, dlOk)
                 val detailJson = JSONObject().apply {
                     put("ok", okItems > 0 && failItems == 0)
                     put("direction", "server_to_phone")

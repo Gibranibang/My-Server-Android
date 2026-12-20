@@ -485,6 +485,17 @@
         return { ok: false, error: 'Copy/Move unavailable' };
       },
 
+      copyItemsAsync(paths, destDir, move) {
+        if (window.MyServerNativeAndroid && typeof window.MyServerNativeAndroid.copyLocalItemsAsync === 'function') {
+          try {
+            return JSON.parse(
+              window.MyServerNativeAndroid.copyLocalItemsAsync(JSON.stringify(paths || []), String(destDir || ''), Boolean(move)) || '{}'
+            );
+          } catch (_) {}
+        }
+        return this.copyItems(paths, destDir, move);
+      },
+
       duplicateItem(filePath) {
         if (window.MyServerNativeAndroid && typeof window.MyServerNativeAndroid.duplicateLocalItem === 'function') {
           try { return JSON.parse(window.MyServerNativeAndroid.duplicateLocalItem(String(filePath || '')) || '{}'); } catch (_) {}
