@@ -382,6 +382,41 @@
         return { ok: false, error: 'Local file manager unavailable', items: [] };
       },
 
+      listDirAsync(dirPath, showHidden) {
+        const self = this;
+        if (window.MyServerNativeAndroid && typeof window.MyServerNativeAndroid.listLocalFilesAsync === 'function') {
+          return new Promise((resolve) => {
+            if (!window.__localDirPending) window.__localDirPending = Object.create(null);
+            if (!window.__onLocalDirResult) {
+              window.__onLocalDirResult = function (reqId, jsonStr) {
+                const entry = window.__localDirPending && window.__localDirPending[reqId];
+                if (!entry) return;
+                delete window.__localDirPending[reqId];
+                clearTimeout(entry.timer);
+                try { entry.resolve(JSON.parse(jsonStr || '{}')); }
+                catch (_) { entry.resolve({ ok: false, error: 'Invalid folder response', items: [] }); }
+              };
+            }
+            const reqId = 'd_' + Date.now() + '_' + (window.__localAsyncSeq = (window.__localAsyncSeq || 0) + 1);
+            const timer = setTimeout(() => {
+              if (window.__localDirPending && window.__localDirPending[reqId]) {
+                delete window.__localDirPending[reqId];
+                resolve({ ok: false, error: 'Reading phone folder timed out', items: [] });
+              }
+            }, 15000);
+            window.__localDirPending[reqId] = { resolve, timer };
+            try {
+              window.MyServerNativeAndroid.listLocalFilesAsync(reqId, String(dirPath || ''), Boolean(showHidden));
+            } catch (_) {
+              clearTimeout(timer);
+              delete window.__localDirPending[reqId];
+              resolve(self.listDir(dirPath, showHidden));
+            }
+          });
+        }
+        return Promise.resolve(self.listDir(dirPath, showHidden));
+      },
+
       openFile(filePath) {
         if (window.MyServerNativeAndroid && typeof window.MyServerNativeAndroid.openLocalFile === 'function') {
           try { return JSON.parse(window.MyServerNativeAndroid.openLocalFile(String(filePath || '')) || '{}'); } catch (_) {}
@@ -489,6 +524,40 @@
           try { return String(window.MyServerNativeAndroid.getLocalThumbnailBase64(String(filePath || ''), Number(maxSize || 160)) || ''); } catch (_) {}
         }
         return '';
+      },
+
+      getThumbnailAsync(filePath, maxSize) {
+        if (window.MyServerNativeAndroid && typeof window.MyServerNativeAndroid.getLocalThumbnailAsync === 'function') {
+          return new Promise((resolve) => {
+            if (!window.__localThumbPending) window.__localThumbPending = Object.create(null);
+            if (!window.__onLocalThumbResult) {
+              window.__onLocalThumbResult = function (reqId, dataUri) {
+                const entry = window.__localThumbPending && window.__localThumbPending[reqId];
+                if (!entry) return;
+                delete window.__localThumbPending[reqId];
+                clearTimeout(entry.timer);
+                resolveSafe(entry.resolve, String(dataUri || ''));
+              };
+            }
+            const resolveSafe = (fn, val) => { try { fn(val); } catch (_) {} };
+            const reqId = 't_' + Date.now() + '_' + (window.__localAsyncSeq = (window.__localAsyncSeq || 0) + 1);
+            const timer = setTimeout(() => {
+              if (window.__localThumbPending && window.__localThumbPending[reqId]) {
+                delete window.__localThumbPending[reqId];
+                resolve('');
+              }
+            }, 8000);
+            window.__localThumbPending[reqId] = { resolve, timer };
+            try {
+              window.MyServerNativeAndroid.getLocalThumbnailAsync(reqId, String(filePath || ''), Number(maxSize || 160));
+            } catch (_) {
+              clearTimeout(timer);
+              delete window.__localThumbPending[reqId];
+              resolve('');
+            }
+          });
+        }
+        return Promise.resolve('');
       },
 
       uploadPathsToServer(paths, serverDestPath, serverUrl, authToken, deleteSourceAfter) {

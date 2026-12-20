@@ -18,6 +18,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.media.MediaMetadataRetriever
+import android.media.ThumbnailUtils
 import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
@@ -42,6 +43,7 @@ import android.provider.MediaStore
 import android.system.Os
 import android.util.Base64
 import android.util.LruCache
+import android.util.Size
 import android.view.KeyEvent
 import android.view.Surface
 import android.view.View
@@ -100,6 +102,7 @@ import java.nio.ByteOrder
 import java.security.MessageDigest
 import java.util.ArrayDeque
 import java.util.Locale
+import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
@@ -4165,6 +4168,83 @@ class MainActivity : TauriActivity() {
         }
 
         private val localThumbCache = LruCache<String, String>(96)
+        private val localFsExecutor = Executors.newFixedThreadPool(2)
+        private val localThumbExecutor = Executors.newFixedThreadPool(2)
+
+        @JavascriptInterface
+        fun listLocalFilesAsync(reqId: String, dirPath: String, showHidden: Boolean) {
+            localFsExecutor.execute {
+                val payload = try {
+                    listLocalFiles(dirPath, showHidden)
+                } catch (ex: Exception) {
+                    JSONObject().apply {
+                        put("ok", false)
+                        put("error", ex.message ?: "Unable to read folder contents")
+                        put("items", JSONArray())
+                    }.toString()
+                }
+                activity.runOnUiThread {
+                    try {
+                        val js = "window.__onLocalDirResult && window.__onLocalDirResult(${JSONObject.quote(reqId)}, ${JSONObject.quote(payload)});"
+                        activity.activeWebView?.evaluateJavascript(js, null)
+                    } catch (_: Exception) {}
+                }
+            }
+        }
+
+        private fun computeFastLocalThumbnailBase64(filePath: String, maxSize: Int): String {
+            if (!hasLocalFileManagerPermission()) return ""
+            val resolved = resolveAllowedLocalPath(filePath, requireExists = true) ?: return ""
+            val file = resolved.first
+            if (!file.isFile) return ""
+            val cap = maxSize.coerceIn(64, 256)
+            val cacheKey = "${file.absolutePath}|${file.lastModified()}|$cap"
+            localThumbCache.get(cacheKey)?.let { return it }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                val mime = resolveMimeTypeForFile(file)
+                val fastBmp: Bitmap? = try {
+                    if (mime.startsWith("image/")) {
+                        ThumbnailUtils.createImageThumbnail(file, Size(cap, cap), null)
+                    } else if (mime.startsWith("video/")) {
+                        ThumbnailUtils.createVideoThumbnail(file, Size(cap, cap), null)
+                    } else null
+                } catch (_: Exception) {
+                    null
+                }
+                if (fastBmp != null) {
+                    return try {
+                        val baos = ByteArrayOutputStream()
+                        fastBmp.compress(Bitmap.CompressFormat.JPEG, 74, baos)
+                        val dataUri = "data:image/jpeg;base64," + Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP)
+                        fastBmp.recycle()
+                        localThumbCache.put(cacheKey, dataUri)
+                        dataUri
+                    } catch (_: Exception) {
+                        try { fastBmp.recycle() } catch (_: Exception) {}
+                        getLocalThumbnailBase64(filePath, maxSize)
+                    }
+                }
+            }
+            return getLocalThumbnailBase64(filePath, maxSize)
+        }
+
+        @JavascriptInterface
+        fun getLocalThumbnailAsync(reqId: String, filePath: String, maxSize: Int) {
+            val cap = maxSize.coerceIn(64, 256)
+            localThumbExecutor.execute {
+                val dataUri = try {
+                    computeFastLocalThumbnailBase64(filePath, cap)
+                } catch (_: Exception) {
+                    ""
+                }
+                activity.runOnUiThread {
+                    try {
+                        val js = "window.__onLocalThumbResult && window.__onLocalThumbResult(${JSONObject.quote(reqId)}, ${JSONObject.quote(dataUri)});"
+                        activity.activeWebView?.evaluateJavascript(js, null)
+                    } catch (_: Exception) {}
+                }
+            }
+        }
 
         private fun uniqueLocalDest(parent: File, baseName: String): File {
             val direct = File(parent, baseName)
