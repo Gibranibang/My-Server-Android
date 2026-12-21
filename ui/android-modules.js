@@ -273,6 +273,18 @@
   }
 
   // ---------------- Setup Wizard ----------------
+  function syncWizardEdgeScrims() {
+    const overlay = document.getElementById('setupWizardOverlay');
+    if (!overlay) return;
+    const topScrim = overlay.querySelector('.auth-edge-scrim-top');
+    const botScrim = overlay.querySelector('.auth-edge-scrim-bottom');
+    if (topScrim) topScrim.classList.toggle('is-scrolled', overlay.scrollTop > 12);
+    if (botScrim) {
+      const atBottom = overlay.scrollTop + overlay.clientHeight >= overlay.scrollHeight - 12;
+      botScrim.classList.toggle('is-hidden', atBottom);
+    }
+  }
+
   function setWizardStep(step) {
     androidState.wizardStep = step;
     [1, 2].forEach((n) => {
@@ -309,6 +321,7 @@
         `;
       }
     }
+    requestAnimationFrame(syncWizardEdgeScrims);
   }
 
   function _configureWizardForm(opts) {
@@ -375,6 +388,12 @@
     if (overlay) {
       overlay.classList.remove('is-closing');
       overlay.classList.add('active');
+      overlay.scrollTop = 0;
+      if (!overlay._scrimScrollBound) {
+        overlay._scrimScrollBound = true;
+        overlay.addEventListener('scroll', syncWizardEdgeScrims, { passive: true });
+      }
+      requestAnimationFrame(syncWizardEdgeScrims);
     }
     if (addrIn) setTimeout(() => addrIn.focus(), 60);
   }
