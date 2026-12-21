@@ -3512,36 +3512,117 @@ class MainActivity : TauriActivity() {
                     val total = conn.contentLengthLong
                     var copied = 0L
                     var lastPct = -1
-                    conn.inputStream.use { inp ->
-                        FileOutputStream(outFile).use { out ->
-                            val buf = ByteArray(64 * 1024)
-                            while (true) {
-                                val n = inp.read(buf)
-                                if (n <= 0) break
-                                out.write(buf, 0, n)
-                                copied += n
-                                if (notifMgr != null && total > 0) {
-                                    val pct = ((copied * 100L) / total).toInt().coerceIn(0, 100)
-                                    if (pct != lastPct && (pct % 5 == 0 || pct == 100)) {
-                                        lastPct = pct
-                                        try {
-                                            val nb = NotificationCompat.Builder(activity, channelId)
-                                                .setSmallIcon(android.R.drawable.stat_sys_download)
-                                                .setContentTitle("Downloading $safeName")
-                                                .setContentText("$pct%")
-                                                .setProgress(100, pct, false)
-                                                .setOngoing(pct < 100)
-                                                .setOnlyAlertOnce(true)
-                                                .build()
-                                            notifMgr.notify(notifId, nb)
-                                        } catch (_: Throwable) {}
+
+                    // Download directly into MediaStore.Downloads on Android 10+ so the installer gets a real
+                    // MediaStore content:// URI (exact same URI type that works for Phone APKs).
+                    val useMediaStore = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
+                    var msUri: Uri? = null
+                    var fallbackFile: File? = null
+                    val outStream: java.io.OutputStream = if (useMediaStore) {
+                        val values = ContentValues().apply {
+                            put(MediaStore.Downloads.DISPLAY_NAME, safeName)
+                            put(MediaStore.Downloads.MIME_TYPE, "application/vnd.android.package-archive")
+                            put(MediaStore.Downloads.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/My-Server")
+                            put(MediaStore.Downloads.IS_PENDING, 1)
+                        }
+                        val inserted = activity.contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                            ?: throw java.io.IOException("Failed to create MediaStore download entry")
+                        msUri = inserted
+                        activity.contentResolver.openOutputStream(inserted)
+                            ?: throw java.io.IOException("Failed to open MediaStore output stream")
+                    } else {
+                        val dlDir = File(
+                            Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
+                            "My-Server"
+                        ).apply { mkdirs() }
+                        val f = File(dlDir, safeName)
+                        if (f.exists()) f.delete()
+                        fallbackFile = f
+                        FileOutputStream(f)
+                    }
+
+                    var firstB0 = -1
+                    var firstB1 = -1
+                    try {
+                        conn.inputStream.use { inp ->
+                            outStream.use { out ->
+                                val buf = ByteArray(64 * 1024)
+                                while (true) {
+                                    val n = inp.read(buf)
+                                    if (n <= 0) break
+                                    if (copied == 0L && n >= 1) firstB0 = buf[0].toInt() and 0xFF
+                                    if (copied == 0L && n >= 2) firstB1 = buf[1].toInt() and 0xFF
+                                    if (copied == 1L && n >= 1 && firstB1 < 0) firstB1 = buf[0].toInt() and 0xFF
+                                    out.write(buf, 0, n)
+                                    copied += n
+                                    if (notifMgr != null && total > 0) {
+                                        val pct = ((copied * 100L) / total).toInt().coerceIn(0, 100)
+                                        if (pct != lastPct && (pct % 5 == 0 || pct == 100)) {
+                                            lastPct = pct
+                                            try {
+                                                val nb = NotificationCompat.Builder(activity, channelId)
+                                                    .setSmallIcon(android.R.drawable.stat_sys_download)
+                                                    .setContentTitle("Downloading $safeName")
+                                                    .setContentText("$pct%")
+                                                    .setProgress(100, pct, false)
+                                                    .setOngoing(pct < 100)
+                                                    .setOnlyAlertOnce(true)
+                                                    .build()
+                                                notifMgr.notify(notifId, nb)
+                                            } catch (_: Throwable) {}
+                                        }
                                     }
                                 }
                             }
                         }
+                    } catch (ioEx: Throwable) {
+                        if (msUri != null) {
+                            try { activity.contentResolver.delete(msUri, null, null) } catch (_: Throwable) {}
+                        }
+                        if (fallbackFile != null) {
+                            try { fallbackFile.delete() } catch (_: Throwable) {}
+                        }
+                        throw ioEx
                     }
                     try { notifMgr?.cancel(notifId) } catch (_: Throwable) {}
-                    launchApkInstaller(outFile)
+
+                    if (copied < 4L || firstB0 != 0x50 || firstB1 != 0x4B) {
+                        if (msUri != null) {
+                            try { activity.contentResolver.delete(msUri, null, null) } catch (_: Throwable) {}
+                        }
+                        if (fallbackFile != null) {
+                            try { fallbackFile.delete() } catch (_: Throwable) {}
+                        }
+                        emitApkToast("APK Tidak Valid", "Header file bukan ZIP/APK valid ($safeName)", "err")
+                        return@Thread
+                    }
+
+                    if (msUri != null) {
+                        val doneValues = ContentValues().apply {
+                            put(MediaStore.Downloads.IS_PENDING, 0)
+                        }
+                        try { activity.contentResolver.update(msUri, doneValues, null, null) } catch (_: Throwable) {}
+                        val finalUri = msUri
+                        activity.runOnUiThread {
+                            try {
+                                val viewIntent = Intent(Intent.ACTION_VIEW).apply {
+                                    setDataAndType(finalUri, "application/vnd.android.package-archive")
+                                    clipData = ClipData.newRawUri(safeName, finalUri)
+                                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                }
+                                val chooser = Intent.createChooser(viewIntent, "Install $safeName").apply {
+                                    clipData = ClipData.newRawUri(safeName, finalUri)
+                                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+                                }
+                                activity.startActivity(chooser)
+                            } catch (ex: Throwable) {
+                                android.util.Log.e("MyServerAPK", "MediaStore APK launch failed", ex)
+                                emitApkToast("Gagal install APK", "${ex.javaClass.simpleName}: ${ex.message}", "err")
+                            }
+                        }
+                    } else if (fallbackFile != null) {
+                        launchApkInstaller(fallbackFile)
+                    }
                 } catch (ex: Throwable) {
                     try { notifMgr?.cancel(notifId) } catch (_: Throwable) {}
                     emitApkToast("Gagal unduh APK", "${ex.javaClass.simpleName}: ${ex.message}", "err")
