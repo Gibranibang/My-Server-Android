@@ -3401,6 +3401,36 @@ class MainActivity : TauriActivity() {
             return false
         }
 
+        private fun resolveApkContentUri(apkFile: File): Pair<Uri, Boolean>? {
+            // Prefer MediaStore content:// URI (accepted by system & 3rd-party installers like Solid Explorer)
+            val msUri = resolveMediaStoreContentUri(apkFile, "application/vnd.android.package-archive")
+            if (msUri != null) return msUri to true
+            return try {
+                val fpUri = FileProvider.getUriForFile(
+                    activity,
+                    "${activity.packageName}.myserverfileprovider",
+                    apkFile
+                )
+                fpUri to false
+            } catch (ex: Throwable) {
+                emitApkToast("APK URI Error", "${ex.javaClass.simpleName}: ${ex.message}", "err")
+                null
+            }
+        }
+
+        private fun isValidZipHeader(file: File): Boolean {
+            return try {
+                if (!file.exists() || !file.isFile || file.length() < 4L) return false
+                FileInputStream(file).use { inp ->
+                    val b0 = inp.read()
+                    val b1 = inp.read()
+                    b0 == 0x50 && b1 == 0x4B // 'P' 'K'
+                }
+            } catch (_: Throwable) {
+                false
+            }
+        }
+
         private fun launchApkInstaller(apkFile: File): String {
             if (!ensureCanInstallPackages()) {
                 return JSONObject().put("ok", true).put("needs_permission", true).toString()
@@ -3409,27 +3439,32 @@ class MainActivity : TauriActivity() {
                 emitApkToast("APK Install", "File not found or empty", "err")
                 return JSONObject().put("ok", false).put("error", "APK file not found or empty").toString()
             }
-            val apkUri = try {
-                FileProvider.getUriForFile(
-                    activity,
-                    "${activity.packageName}.myserverfileprovider",
-                    apkFile
-                )
-            } catch (ex: Throwable) {
-                val msg = "${ex.javaClass.simpleName}: ${ex.message}"
-                emitApkToast("APK URI Error", msg, "err")
-                return JSONObject().put("ok", false).put("error", msg).toString()
+            if (!isValidZipHeader(apkFile)) {
+                emitApkToast("APK Tidak Valid", "Header file bukan ZIP/APK valid (${apkFile.name})", "err")
+                return JSONObject().put("ok", false).put("error", "Invalid APK header").toString()
             }
+            val uriPair = resolveApkContentUri(apkFile)
+                ?: return JSONObject().put("ok", false).put("error", "Unable to resolve APK URI").toString()
+            val apkUri = uriPair.first
+            val isMediaStore = uriPair.second
+            val grantFlags = Intent.FLAG_GRANT_READ_URI_PERMISSION
             activity.runOnUiThread {
                 try {
                     val viewIntent = Intent(Intent.ACTION_VIEW).apply {
                         setDataAndType(apkUri, "application/vnd.android.package-archive")
                         clipData = ClipData.newRawUri(apkFile.name, apkUri)
-                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+                        addFlags(grantFlags)
                     }
-                    activity.startActivity(viewIntent)
+                    val chooser = Intent.createChooser(viewIntent, "Install ${apkFile.name}").apply {
+                        clipData = ClipData.newRawUri(apkFile.name, apkUri)
+                        addFlags(grantFlags or Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                    if (!isMediaStore) {
+                        grantUriToResolvedActivities(viewIntent, apkUri, grantFlags)
+                    }
+                    activity.startActivity(chooser)
                 } catch (ex: Throwable) {
-                    android.util.Log.e("MyServerAPK", "ACTION_VIEW APK failed", ex)
+                    android.util.Log.e("MyServerAPK", "ACTION_VIEW chooser APK failed", ex)
                     emitApkToast("Gagal install APK", "${ex.javaClass.simpleName}: ${ex.message}", "err")
                 }
             }
