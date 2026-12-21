@@ -850,7 +850,7 @@ class MainActivity : TauriActivity() {
             if (url != null && url.path == "/_local_media") {
                 val host = (url.host ?: "").lowercase(Locale.ROOT)
                 if (host == "tauri.localhost" || host == "localhost" || host == "127.0.0.1" || host == "appassets.androidplatform.net") {
-                    val localResp = activity.serveLocalMediaRequest(url.getQueryParameter("path") ?: "")
+                    val localResp = this@MainActivity.serveLocalMediaRequest(url.getQueryParameter("path") ?: "")
                     if (localResp != null) return localResp
                 }
             }
