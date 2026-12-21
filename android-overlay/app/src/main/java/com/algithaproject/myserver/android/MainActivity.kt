@@ -3356,60 +3356,46 @@ class MainActivity : TauriActivity() {
             activity.openWithExternalApp(url = url, filename = filename, authToken = authToken)
         }
 
-        private fun emitApkToast(title: String, message: String, variant: String = "ok") {
+        private fun emitApkToast(title: String, message: String, @Suppress("UNUSED_PARAMETER") variant: String = "ok") {
+            val fullMsg = if (message.isNotBlank()) "$title: $message" else title
+            android.util.Log.i("MyServerAPK", fullMsg)
             activity.runOnUiThread {
                 try {
-                    Toast.makeText(
-                        activity,
-                        if (message.isNotBlank()) "$title: $message" else title,
-                        Toast.LENGTH_LONG
-                    ).show()
-                } catch (_: Throwable) {}
-                try {
-                    val tEsc = JSONObject.quote(title)
-                    val mEsc = JSONObject.quote(message)
-                    val vEsc = JSONObject.quote(variant)
-                    activity.activeWebView?.evaluateJavascript(
-                        "if(typeof showToast==='function')showToast($tEsc,$mEsc,$vEsc);",
-                        null
-                    )
+                    Toast.makeText(activity, fullMsg, Toast.LENGTH_LONG).show()
                 } catch (_: Throwable) {}
             }
         }
 
         private fun ensureCanInstallPackages(): Boolean {
             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return true
-            if (activity.packageManager.canRequestPackageInstalls()) return true
-            emitApkToast(
-                "Izin Install Diperlukan",
-                "Aktifkan 'Install unknown apps' untuk My-Server",
-                "warn"
-            )
+            val allowed = try {
+                activity.packageManager.canRequestPackageInstalls()
+            } catch (ex: Throwable) {
+                android.util.Log.e("MyServerAPK", "canRequestPackageInstalls failed", ex)
+                return false
+            }
+            if (allowed) return true
+            emitApkToast("Izin Install Diperlukan", "Aktifkan 'Install unknown apps' untuk My-Server", "warn")
             activity.runOnUiThread {
-                val intents = listOf(
-                    Intent(
+                try {
+                    val permIntent = Intent(
                         android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
                         Uri.parse("package:${activity.packageName}")
-                    ),
-                    Intent(android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES),
-                    Intent(
-                        android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                        Uri.parse("package:${activity.packageName}")
-                    )
-                )
-                var launched = false
-                var lastErr: String? = null
-                for (pi in intents) {
-                    try {
-                        activity.startActivity(pi)
-                        launched = true
-                        break
-                    } catch (ex: Throwable) {
-                        lastErr = "${ex.javaClass.simpleName}: ${ex.message}"
+                    ).apply {
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                     }
-                }
-                if (!launched) {
-                    emitApkToast("Gagal buka pengaturan", lastErr ?: "Unknown error", "err")
+                    activity.startActivity(permIntent)
+                } catch (ex: Throwable) {
+                    android.util.Log.e("MyServerAPK", "open unknown apps settings failed", ex)
+                    try {
+                        activity.startActivity(
+                            Intent(android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES).apply {
+                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            }
+                        )
+                    } catch (ex2: Throwable) {
+                        emitApkToast("Gagal buka pengaturan", ex2.message ?: "error", "err")
+                    }
                 }
             }
             return false
@@ -3435,39 +3421,16 @@ class MainActivity : TauriActivity() {
                 return JSONObject().put("ok", false).put("error", msg).toString()
             }
             activity.runOnUiThread {
-                val errors = mutableListOf<String>()
-                // Attempt 1: ACTION_INSTALL_PACKAGE (preferred by many OEM installers)
-                val installPkgIntent = Intent(Intent.ACTION_INSTALL_PACKAGE).apply {
-                    data = apkUri
-                    clipData = ClipData.newRawUri(apkFile.name, apkUri)
-                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                    putExtra(Intent.EXTRA_NOT_UNKNOWN_SOURCE, true)
-                    putExtra(Intent.EXTRA_RETURN_RESULT, false)
-                }
-                // Attempt 2: ACTION_VIEW with application/vnd.android.package-archive
-                val viewIntent = Intent(Intent.ACTION_VIEW).apply {
-                    setDataAndType(apkUri, "application/vnd.android.package-archive")
-                    clipData = ClipData.newRawUri(apkFile.name, apkUri)
-                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                }
-                // Attempt 3: Chooser wrapping ACTION_VIEW
-                val chooserIntent = Intent.createChooser(viewIntent, "Install APK").apply {
-                    clipData = ClipData.newRawUri(apkFile.name, apkUri)
-                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                }
-                var launched = false
-                for (attempt in listOf("INSTALL_PACKAGE" to installPkgIntent, "ACTION_VIEW" to viewIntent, "CHOOSER" to chooserIntent)) {
-                    try {
-                        grantUriToResolvedActivities(attempt.second, apkUri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                        activity.startActivity(attempt.second)
-                        launched = true
-                        break
-                    } catch (ex: Throwable) {
-                        errors.add("${attempt.first}: ${ex.javaClass.simpleName}: ${ex.message}")
+                try {
+                    val viewIntent = Intent(Intent.ACTION_VIEW).apply {
+                        setDataAndType(apkUri, "application/vnd.android.package-archive")
+                        clipData = ClipData.newRawUri(apkFile.name, apkUri)
+                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
                     }
-                }
-                if (!launched) {
-                    emitApkToast("Gagal install APK", errors.joinToString(" | ").ifBlank { "No installer app" }, "err")
+                    activity.startActivity(viewIntent)
+                } catch (ex: Throwable) {
+                    android.util.Log.e("MyServerAPK", "ACTION_VIEW APK failed", ex)
+                    emitApkToast("Gagal install APK", "${ex.javaClass.simpleName}: ${ex.message}", "err")
                 }
             }
             return JSONObject().put("ok", true).toString()
@@ -3476,7 +3439,8 @@ class MainActivity : TauriActivity() {
         @JavascriptInterface
         fun downloadAndInstallApk(url: String, filename: String, authToken: String) {
             if (url.isBlank()) return
-            if (!ensureCanInstallPackages()) return
+            Thread {
+                if (!ensureCanInstallPackages()) return@Thread
             val safeName = filename.replace(Regex("[^a-zA-Z0-9._-]"), "_").ifBlank { "app.apk" }
                 .let { if (it.lowercase(Locale.ROOT).endsWith(".apk")) it else "$it.apk" }
             val notifId = (System.currentTimeMillis() and 0x7FFFFFFF).toInt()
@@ -3492,7 +3456,6 @@ class MainActivity : TauriActivity() {
                 } catch (_: Throwable) {}
             }
             emitApkToast("Mengunduh APK", safeName, "ok")
-            Thread {
                 var conn: java.net.HttpURLConnection? = null
                 try {
                     val dir = File(activity.cacheDir, "open_cache").apply { mkdirs() }
@@ -4396,7 +4359,10 @@ class MainActivity : TauriActivity() {
                 val isApk = file.name.lowercase(Locale.ROOT).endsWith(".apk")
                 val mime = if (isApk) "application/vnd.android.package-archive" else resolveMimeTypeForFile(file)
                 if (isApk) {
-                    return launchApkInstaller(file)
+                    Thread {
+                        launchApkInstaller(file)
+                    }.start()
+                    return JSONObject().put("ok", true).toString()
                 }
                 val mediaUri = resolveMediaStoreContentUri(file, mime)
                 val isMediaStoreUri = mediaUri != null
