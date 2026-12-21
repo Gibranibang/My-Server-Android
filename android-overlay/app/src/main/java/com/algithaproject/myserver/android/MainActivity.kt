@@ -3357,6 +3357,130 @@ class MainActivity : TauriActivity() {
         }
 
         @JavascriptInterface
+        fun downloadAndInstallApk(url: String, filename: String, authToken: String) {
+            if (url.isBlank()) return
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !activity.packageManager.canRequestPackageInstalls()) {
+                activity.runOnUiThread {
+                    Toast.makeText(
+                        activity,
+                        "Allow 'Install unknown apps' for My-Server to install APKs",
+                        Toast.LENGTH_LONG
+                    ).show()
+                    try {
+                        val permIntent = Intent(
+                            android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                            Uri.parse("package:${activity.packageName}")
+                        ).apply {
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                        activity.startActivity(permIntent)
+                    } catch (_: Throwable) {}
+                }
+                return
+            }
+            val safeName = filename.replace(Regex("[^a-zA-Z0-9._-]"), "_").ifBlank { "app.apk" }
+                .let { if (it.lowercase(Locale.ROOT).endsWith(".apk")) it else "$it.apk" }
+            val notifId = (System.currentTimeMillis() and 0x7FFFFFFF).toInt()
+            val notifMgr = activity.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+            val channelId = "myserver_downloads"
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && notifMgr != null) {
+                try {
+                    if (notifMgr.getNotificationChannel(channelId) == null) {
+                        notifMgr.createNotificationChannel(
+                            NotificationChannel(channelId, "My-Server Downloads", NotificationManager.IMPORTANCE_LOW)
+                        )
+                    }
+                } catch (_: Throwable) {}
+            }
+            Thread {
+                var conn: java.net.HttpURLConnection? = null
+                try {
+                    val dir = File(activity.cacheDir, "open_cache").apply { mkdirs() }
+                    val outFile = File(dir, safeName)
+                    if (outFile.exists()) outFile.delete()
+                    conn = (java.net.URL(url).openConnection() as java.net.HttpURLConnection).apply {
+                        connectTimeout = 15000
+                        readTimeout = 30000
+                        instanceFollowRedirects = true
+                        if (authToken.isNotBlank()) {
+                            setRequestProperty("Authorization", "Bearer $authToken")
+                        }
+                    }
+                    conn.connect()
+                    if (conn.responseCode !in 200..299) {
+                        activity.runOnUiThread {
+                            Toast.makeText(activity, "APK download failed (${conn.responseCode})", Toast.LENGTH_SHORT).show()
+                        }
+                        return@Thread
+                    }
+                    val total = conn.contentLengthLong
+                    var copied = 0L
+                    var lastPct = -1
+                    conn.inputStream.use { inp ->
+                        FileOutputStream(outFile).use { out ->
+                            val buf = ByteArray(64 * 1024)
+                            while (true) {
+                                val n = inp.read(buf)
+                                if (n <= 0) break
+                                out.write(buf, 0, n)
+                                copied += n
+                                if (notifMgr != null && total > 0) {
+                                    val pct = ((copied * 100L) / total).toInt().coerceIn(0, 100)
+                                    if (pct != lastPct && (pct % 5 == 0 || pct == 100)) {
+                                        lastPct = pct
+                                        try {
+                                            val nb = NotificationCompat.Builder(activity, channelId)
+                                                .setSmallIcon(android.R.drawable.stat_sys_download)
+                                                .setContentTitle("Downloading $safeName")
+                                                .setContentText("$pct%")
+                                                .setProgress(100, pct, false)
+                                                .setOngoing(pct < 100)
+                                                .setOnlyAlertOnce(true)
+                                                .build()
+                                            notifMgr.notify(notifId, nb)
+                                        } catch (_: Throwable) {}
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    try { notifMgr?.cancel(notifId) } catch (_: Throwable) {}
+                    if (!outFile.exists() || outFile.length() <= 0L) {
+                        activity.runOnUiThread {
+                            Toast.makeText(activity, "Downloaded APK is empty", Toast.LENGTH_SHORT).show()
+                        }
+                        return@Thread
+                    }
+                    val apkUri = FileProvider.getUriForFile(
+                        activity,
+                        "${activity.packageName}.myserverfileprovider",
+                        outFile
+                    )
+                    activity.runOnUiThread {
+                        try {
+                            val installIntent = Intent(Intent.ACTION_VIEW).apply {
+                                setDataAndType(apkUri, "application/vnd.android.package-archive")
+                                clipData = ClipData.newRawUri(safeName, apkUri)
+                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+                            }
+                            grantUriToResolvedActivities(installIntent, apkUri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                            activity.startActivity(installIntent)
+                        } catch (_: Throwable) {
+                            Toast.makeText(activity, "Unable to launch package installer", Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                } catch (ex: Throwable) {
+                    try { notifMgr?.cancel(notifId) } catch (_: Throwable) {}
+                    activity.runOnUiThread {
+                        Toast.makeText(activity, "APK download failed: ${ex.message ?: "error"}", Toast.LENGTH_SHORT).show()
+                    }
+                } finally {
+                    try { conn?.disconnect() } catch (_: Throwable) {}
+                }
+            }.start()
+        }
+
+        @JavascriptInterface
         fun openNativeVideoPlayer(
             backendOriginUrl: String,
             authToken: String,

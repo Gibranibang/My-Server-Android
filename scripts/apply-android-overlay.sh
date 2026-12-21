@@ -63,6 +63,7 @@ required_perms = [
     ("android.permission.READ_EXTERNAL_STORAGE", "32"),
     ("android.permission.WRITE_EXTERNAL_STORAGE", "29"),
     ("android.permission.MANAGE_EXTERNAL_STORAGE", None),
+    ("android.permission.REQUEST_INSTALL_PACKAGES", None),
 ]
 
 for perm_name, max_sdk in required_perms:

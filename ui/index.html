@@ -26175,6 +26175,13 @@
         size: item.size,
         extension: item.extension
       });
+      const serverExt = String(item.extension || '').toLowerCase();
+      if ((serverExt === '.apk' || String(item.name || '').toLowerCase().endsWith('.apk')) && window.MyServerNativeAndroid && typeof window.MyServerNativeAndroid.downloadAndInstallApk === 'function') {
+        const dlUrl = withAuthToken(`${backendOrigin}/api/v1/storage/download?path=${encodeURIComponent(item.relative_path)}`);
+        window.MyServerNativeAndroid.downloadAndInstallApk(dlUrl, item.name || 'app.apk', authToken || '');
+        showToast(currentLang === 'id' ? 'Mengunduh APK...' : 'Downloading APK...', currentLang === 'id' ? 'Popup install akan muncul setelah selesai.' : 'Install prompt will open when ready.', 'ok');
+        return;
+      }
       if (isVideoExtension(item.extension) && window.MyServerNativeAndroid && typeof window.MyServerNativeAndroid.openNativeVideoPlayer === 'function') {
         openVideoInNativePlayer(item, Array.isArray(currentItems) ? currentItems : [item]);
       } else if (isImageExtension(item.extension) || isVideoExtension(item.extension)) {
