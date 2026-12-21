@@ -10279,7 +10279,7 @@
     .widget.is-editing {
       outline: 2px dashed var(--brand-green);
       outline-offset: -2px;
-      touch-action: none !important;
+      touch-action: pan-y !important;
       user-select: none;
       -webkit-user-select: none;
     }
@@ -22900,7 +22900,7 @@
 
       const onTouchScrollBlock = (ev) => {
         if (!dashEditMode) return;
-        if (dragging || manualPan || holdTimer) {
+        if (dragging) {
           if (ev.cancelable) ev.preventDefault();
         }
       };
@@ -26047,11 +26047,118 @@
       return row;
     }
 
+    function buildLocalMediaUrl(item) {
+      const p = (item && (item.path || item.relative_path)) || '';
+      return p ? `/_local_media?path=${encodeURIComponent(p)}` : '';
+    }
+
+    function toLocalViewerItem(item) {
+      const p = (item && (item.path || item.relative_path)) || '';
+      const name = (item && item.name) || p.split('/').pop() || 'file';
+      const dotIdx = name.lastIndexOf('.');
+      const ext = (item && item.extension) || (dotIdx >= 0 ? name.slice(dotIdx).toLowerCase() : '');
+      return { ...item, is_local: true, path: p, relative_path: p, name, extension: ext };
+    }
+
+    function openLocalItemInInternalViewer(item) {
+      const vItem = toLocalViewerItem(item);
+      if (isVideoExtension(vItem.extension) || vItem.media_kind === 'video') {
+        const list = (Array.isArray(currentItems) ? currentItems : [])
+          .filter((x) => x && x.is_local && !x.is_dir && isVideoExtension(x.extension))
+          .map(toLocalViewerItem);
+        if (openVideoInNativePlayer(vItem, list.length ? list : [vItem])) return;
+        viewerMediaList = list.length ? list : [vItem];
+        openLightbox(vItem);
+        return;
+      }
+      if (isImageExtension(vItem.extension)) {
+        const list = (Array.isArray(currentItems) ? currentItems : [])
+          .filter((x) => x && x.is_local && !x.is_dir && isImageExtension(x.extension))
+          .map(toLocalViewerItem);
+        viewerMediaList = list.length ? list : [vItem];
+        openLightbox(vItem);
+        return;
+      }
+      if (isPdfExtension(vItem.extension)) {
+        openPdfViewer(vItem);
+        return;
+      }
+      window.MyServerAndroidBridge?.localFiles?.openFile(vItem.path);
+    }
+
+    function openLocalMediaOpenChooser(item) {
+      const vItem = toLocalViewerItem(item);
+      const isVid = isVideoExtension(vItem.extension) || vItem.media_kind === 'video';
+      const isPdf = isPdfExtension(vItem.extension);
+      const internalLabel = currentLang === 'id'
+        ? (isVid ? 'Buka di Video Player My-Server' : (isPdf ? 'Buka di Preview PDF My-Server' : 'Buka di Preview Gambar My-Server'))
+        : (isVid ? 'Open in My-Server Video Player' : (isPdf ? 'Open in My-Server PDF Preview' : 'Open in My-Server Image Preview'));
+      const externalLabel = currentLang === 'id' ? 'Buka dengan Aplikasi Lain...' : 'Open with another app...';
+      const sheet = document.getElementById('actionSheetBackdrop');
+      const body = document.getElementById('actionSheetBody');
+      if (!sheet || !body) {
+        openLocalItemInInternalViewer(vItem);
+        return;
+      }
+      body.innerHTML = '';
+      const handle = document.createElement('div');
+      handle.className = 'sheet-handle';
+      body.appendChild(handle);
+      const head = document.createElement('div');
+      head.className = 'sheet-item-head';
+      const meta = document.createElement('div');
+      meta.style.cssText = 'min-width:0;flex:1 1 auto;';
+      const title = document.createElement('div');
+      title.className = 't-body truncate';
+      title.style.fontWeight = '600';
+      title.textContent = vItem.name;
+      const sub = document.createElement('div');
+      sub.className = 'file-sub truncate';
+      sub.textContent = currentLang === 'id' ? 'Pilih cara membuka file' : 'Choose how to open this file';
+      meta.appendChild(title);
+      meta.appendChild(sub);
+      head.appendChild(meta);
+      body.appendChild(head);
+
+      const list = document.createElement('div');
+      list.style.cssText = 'display:flex;flex-direction:column;gap:8px;padding:12px 0 4px;';
+      const makeBtn = (label, isPrimary, handler) => {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = isPrimary ? 'btn btn-primary' : 'btn';
+        b.style.cssText = 'width:100%;min-height:46px;justify-content:center;border-radius:14px;font-weight:600;';
+        b.textContent = label;
+        b.onclick = () => {
+          closeActionSheet();
+          handler();
+        };
+        return b;
+      };
+      list.appendChild(makeBtn(internalLabel, true, () => openLocalItemInInternalViewer(vItem)));
+      list.appendChild(makeBtn(externalLabel, false, () => {
+        const res = window.MyServerAndroidBridge?.localFiles?.openFile(vItem.path);
+        if (res && res.ok === false && res.error) showToast(res.error, 'error');
+      }));
+      body.appendChild(list);
+      sheet.classList.add('active');
+      syncOverlayScrollLock();
+    }
+
     // 1-Tap Open / Preview
     function handleItemOpen(item) {
       if (item && item.is_local) {
         if (item.is_dir) {
           navigatePhonePath(item.path);
+          return;
+        }
+        const ext = String(item.extension || '').toLowerCase();
+        if (ext === '.apk' || String(item.name || '').toLowerCase().endsWith('.apk')) {
+          const res = window.MyServerAndroidBridge?.localFiles?.openFile(item.path);
+          if (res && res.ok === false && res.error) showToast(res.error, 'error');
+          return;
+        }
+        if (isImageExtension(ext) || isVideoExtension(ext) || isPdfExtension(ext)) {
+          openLocalMediaOpenChooser(item);
           return;
         }
         const res = window.MyServerAndroidBridge?.localFiles?.openFile(item.path);
@@ -27108,6 +27215,7 @@
 
     function buildThumbUrl(item, size = 256) {
       if (!item || !item.relative_path) return '';
+      if (item.is_local) return buildLocalMediaUrl(item);
       const mVal = item.fs_mtime || item.mtime || '';
       const mParam = mVal ? ('&m=' + encodeURIComponent(mVal)) : '';
       return withAuthToken(backendOrigin + '/api/v1/storage/thumbnail?path=' + encodeURIComponent(item.relative_path) + '&size=' + encodeURIComponent(size) + mParam + '&v=4');
@@ -30072,7 +30180,20 @@
     function syncViewerBodyLock() {
       const vOpen = Boolean(document.getElementById('mediaViewerModal')?.classList.contains('active'));
       const sOpen = Boolean(document.getElementById('memoriesStoryModal')?.classList.contains('active'));
-      document.body.classList.toggle('has-viewer-open', vOpen || sOpen);
+      const viewerOpen = vOpen || sOpen;
+      document.body.classList.toggle('has-viewer-open', viewerOpen);
+      const effectiveLight = viewerOpen ? false : (currentTheme === 'light');
+      try {
+        if (window.MyServerNativeAndroid && typeof window.MyServerNativeAndroid.setSystemBarTheme === 'function') {
+          window.MyServerNativeAndroid.setSystemBarTheme(effectiveLight);
+        } else if (typeof window.__syncNativeSystemBars === 'function') {
+          window.__syncNativeSystemBars();
+        }
+      } catch (_) {}
+      const metaColor = document.getElementById('metaThemeColor');
+      if (metaColor) metaColor.setAttribute('content', effectiveLight ? '#F3F4F6' : '#0D0F10');
+      const appleBar = document.querySelector('meta[name="apple-mobile-web-app-status-bar-style"]');
+      if (appleBar) appleBar.setAttribute('content', effectiveLight ? 'default' : 'black-translucent');
       syncOverlayScrollLock();
     }
 
@@ -30186,7 +30307,9 @@
 
       const content = document.getElementById('viewerContent');
       content.dataset.renderSeq = String(renderSeq);
-      const streamUrl = withAuthToken(`${backendOrigin}/api/v1/storage/stream?path=${encodeURIComponent(mediaItem.relative_path)}`);
+      const streamUrl = mediaItem.is_local
+        ? buildLocalMediaUrl(mediaItem)
+        : withAuthToken(`${backendOrigin}/api/v1/storage/stream?path=${encodeURIComponent(mediaItem.relative_path)}`);
       const isVid = isVideoExtension(mediaItem.extension) || mediaItem.media_kind === 'video';
 
       if (isVid) {
@@ -30339,7 +30462,7 @@
     }
 
     function canManageMediaItem(item) {
-      if (!item || !item.relative_path) return false;
+      if (!item || !item.relative_path || item.is_local) return false;
       if (activeView === 'gallery' || document.getElementById('mediaViewerModal')?.classList.contains('active')) {
         if (item.is_shared_entry && String(item.shared_role || '').toLowerCase() === 'viewer') return false;
         return currentUserIsAdmin === true || ['system_admin', 'owner', 'administrator', 'editor'].includes(String(currentEffectiveRole || 'owner').toLowerCase());
@@ -30422,6 +30545,11 @@
 
     function openViewerFloatingMenu(e) {
       if (e) e.stopPropagation();
+      const pill = document.getElementById('floatingMediaPill');
+      if (pill && pill.classList.contains('active')) {
+        closeFloatingMediaPill();
+        return;
+      }
       if (!activeViewerItem) return;
       const btn = document.getElementById('viewerActionsBtn');
       const r = btn ? btn.getBoundingClientRect() : { right: window.innerWidth - 16, bottom: 56 };
@@ -30454,7 +30582,33 @@
       pill.appendChild(hdr);
 
       const activeVid = document.querySelector('#viewerContent video');
-      const actions = [
+      const actions = item.is_local ? [
+        {
+          id: 'open_with',
+          label: currentLang === 'id' ? 'Buka dengan Aplikasi Lain...' : 'Open with another app...',
+          fn: () => window.MyServerAndroidBridge?.localFiles?.openFile(item.path || item.relative_path),
+        },
+        {
+          id: 'share',
+          label: currentLang === 'id' ? 'Bagikan' : 'Share',
+          fn: () => window.MyServerAndroidBridge?.localFiles?.shareFile(item.path || item.relative_path),
+        },
+        {
+          id: 'upload_server',
+          label: currentLang === 'id' ? 'Upload ke Server' : 'Upload to Server',
+          fn: () => uploadLocalFileToCurrentServer(item),
+        },
+        {
+          id: 'open_desktop',
+          label: t('openOnLaptop') || 'Open on Desktop',
+          fn: () => launchDesktopTargetFlow(item, 'open'),
+        },
+        {
+          id: 'copy_desktop',
+          label: t('copyDesktop') || 'Share to Desktop',
+          fn: () => launchDesktopTargetFlow(item, 'share_save'),
+        },
+      ] : [
         ...(activeVid ? [{
           id: 'loop_play',
           label: activeVid.loop
@@ -30911,7 +31065,9 @@
       const seq = viewerOpenSeq;
       document.getElementById('viewerTitle').textContent = item.name;
       document.getElementById('pdfToolbarControls').style.display = 'flex';
-      const inlineUrl = withAuthToken(`${backendOrigin}/api/v1/storage/stream?path=${encodeURIComponent(item.relative_path)}&inline=1`);
+      const inlineUrl = item.is_local
+        ? buildLocalMediaUrl(item)
+        : withAuthToken(`${backendOrigin}/api/v1/storage/stream?path=${encodeURIComponent(item.relative_path)}&inline=1`);
       document.getElementById('btnPdfOpenTab').href = inlineUrl;
 
       const content = document.getElementById('viewerContent');
@@ -30925,10 +31081,12 @@
         if (seq !== viewerOpenSeq) return;
         pdfjsLib.GlobalWorkerOptions.workerSrc = '/static/pdfjs/pdf.worker.min.mjs';
 
-        const streamUrl = `${backendOrigin}/api/v1/storage/stream?path=${encodeURIComponent(item.relative_path)}`;
+        const streamUrl = item.is_local
+          ? buildLocalMediaUrl(item)
+          : `${backendOrigin}/api/v1/storage/stream?path=${encodeURIComponent(item.relative_path)}`;
         const loadingTask = pdfjsLib.getDocument({
           url: streamUrl,
-          httpHeaders: authToken ? { Authorization: `Bearer ${authToken}` } : {}
+          httpHeaders: (!item.is_local && authToken) ? { Authorization: `Bearer ${authToken}` } : {}
         });
         pdfDocProxy = await loadingTask.promise;
         if (seq !== viewerOpenSeq) return;

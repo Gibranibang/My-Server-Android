@@ -1340,8 +1340,14 @@ class NativeVideoPlayerActivity : AppCompatActivity() {
         prevBtn.alpha = if (currentIndex > 0) 1f else 0.38f
         nextBtn.alpha = if (currentIndex < playlist.size - 1) 1f else 0.38f
 
-        val encodedPath = URLEncoder.encode(item.relativePath, "UTF-8")
-        currentStreamUrl = "$backendOrigin/api/v1/storage/stream?path=$encodedPath&full_range=1"
+        val isLocalFile = item.relativePath.startsWith("/") || item.relativePath.startsWith("file://")
+        currentStreamUrl = if (isLocalFile) {
+            if (item.relativePath.startsWith("file://")) item.relativePath
+            else Uri.fromFile(java.io.File(item.relativePath)).toString()
+        } else {
+            val encodedPath = URLEncoder.encode(item.relativePath, "UTF-8")
+            "$backendOrigin/api/v1/storage/stream?path=$encodedPath&full_range=1"
+        }
         val p = player ?: return
         p.trackSelectionParameters = p.trackSelectionParameters
             .buildUpon()
@@ -1356,7 +1362,9 @@ class NativeVideoPlayerActivity : AppCompatActivity() {
         p.playWhenReady = true
         updateTrackStatusLabels()
         setControlsVisible(true)
-        discoverFolderSubtitlesForCurrentVideo(forceRefresh = false)
+        if (!isLocalFile) {
+            discoverFolderSubtitlesForCurrentVideo(forceRefresh = false)
+        }
     }
 
     private fun formatLanguageName(rawLang: String?): String {

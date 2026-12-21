@@ -846,6 +846,14 @@ class MainActivity : TauriActivity() {
         }
 
         override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): WebResourceResponse? {
+            val url = request?.url
+            if (url != null && url.path == "/_local_media") {
+                val host = (url.host ?: "").lowercase(Locale.ROOT)
+                if (host == "tauri.localhost" || host == "localhost" || host == "127.0.0.1" || host == "appassets.androidplatform.net") {
+                    val localResp = activity.serveLocalMediaRequest(url.getQueryParameter("path") ?: "")
+                    if (localResp != null) return localResp
+                }
+            }
             return origClient?.shouldInterceptRequest(view, request)
                 ?: super.shouldInterceptRequest(view, request)
         }
@@ -2805,6 +2813,67 @@ class MainActivity : TauriActivity() {
         }
     }
 
+    fun serveLocalMediaRequest(rawPath: String): WebResourceResponse? {
+        if (rawPath.isBlank()) return null
+        val errResp = { code: Int, reason: String ->
+            WebResourceResponse(
+                "text/plain",
+                "utf-8",
+                code,
+                reason,
+                mapOf("Cache-Control" to "no-store"),
+                java.io.ByteArrayInputStream(reason.toByteArray(Charsets.UTF_8))
+            )
+        }
+        return try {
+            val hasPerm = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                Environment.isExternalStorageManager()
+            } else {
+                ContextCompat.checkSelfPermission(this, Manifest.permission.READ_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
+            }
+            if (!hasPerm) return errResp(403, "Storage permission required")
+            val roots = mutableListOf<File>()
+            try {
+                val primary = Environment.getExternalStorageDirectory()
+                if (primary != null && primary.exists()) roots.add(primary.canonicalFile)
+            } catch (_: Exception) {}
+            try {
+                getExternalFilesDirs(null).forEach { dir ->
+                    if (dir == null) return@forEach
+                    val p = dir.absolutePath
+                    val idx = p.indexOf("/Android/")
+                    if (idx > 0) {
+                        val rootDir = File(p.substring(0, idx))
+                        if (rootDir.exists() && rootDir.isDirectory) {
+                            val c = rootDir.canonicalFile
+                            if (roots.none { it.absolutePath == c.absolutePath }) roots.add(c)
+                        }
+                    }
+                }
+            } catch (_: Exception) {}
+            val target = File(rawPath).canonicalFile
+            val allowed = roots.any { r ->
+                target.absolutePath == r.absolutePath ||
+                    target.absolutePath.startsWith(r.absolutePath.trimEnd('/') + "/")
+            }
+            if (!allowed || !target.exists() || !target.isFile) return errResp(404, "File not found")
+            val ext = target.extension.lowercase(Locale.ROOT)
+            val mime = if (ext.isNotEmpty()) {
+                MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) ?: "application/octet-stream"
+            } else {
+                "application/octet-stream"
+            }
+            val headers = mapOf(
+                "Content-Length" to target.length().toString(),
+                "Cache-Control" to "no-store",
+                "Access-Control-Allow-Origin" to "*"
+            )
+            WebResourceResponse(mime, null, 200, "OK", headers, java.io.FileInputStream(target))
+        } catch (_: Throwable) {
+            errResp(500, "Unable to read local file")
+        }
+    }
+
     fun applySystemBarAppearance(isLight: Boolean) {
         runOnUiThread {
             val controller = WindowInsetsControllerCompat(window, window.decorView)
@@ -4127,7 +4196,48 @@ class MainActivity : TauriActivity() {
                 return JSONObject().put("ok", false).put("error", "Not a file").toString()
             }
             return try {
-                val mime = resolveMimeTypeForFile(file)
+                val isApk = file.extension.equals("apk", ignoreCase = true)
+                val mime = if (isApk) "application/vnd.android.package-archive" else resolveMimeTypeForFile(file)
+                if (isApk) {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !activity.packageManager.canRequestPackageInstalls()) {
+                        activity.runOnUiThread {
+                            Toast.makeText(
+                                activity,
+                                "Allow 'Install unknown apps' for My-Server to install APKs",
+                                Toast.LENGTH_LONG
+                            ).show()
+                            try {
+                                val permIntent = Intent(
+                                    android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                                    Uri.parse("package:${activity.packageName}")
+                                ).apply {
+                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                }
+                                activity.startActivity(permIntent)
+                            } catch (_: Throwable) {}
+                        }
+                        return JSONObject().put("ok", true).put("needs_permission", true).toString()
+                    }
+                    val apkUri = FileProvider.getUriForFile(
+                        activity,
+                        "${activity.packageName}.myserverfileprovider",
+                        file
+                    )
+                    activity.runOnUiThread {
+                        try {
+                            val installIntent = Intent(Intent.ACTION_VIEW).apply {
+                                setDataAndType(apkUri, "application/vnd.android.package-archive")
+                                clipData = ClipData.newRawUri(file.name, apkUri)
+                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+                            }
+                            grantUriToResolvedActivities(installIntent, apkUri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                            activity.startActivity(installIntent)
+                        } catch (_: Throwable) {
+                            Toast.makeText(activity, "Unable to launch package installer", Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                    return JSONObject().put("ok", true).toString()
+                }
                 val mediaUri = resolveMediaStoreContentUri(file, mime)
                 val isMediaStoreUri = mediaUri != null
                 val targetUri = mediaUri ?: FileProvider.getUriForFile(

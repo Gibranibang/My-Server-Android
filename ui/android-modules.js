@@ -1595,7 +1595,8 @@
   function syncNativeSystemBars(forceSync = false) {
     try {
       if (!forceSync && document.documentElement.classList.contains('is-theme-vt')) return;
-      const isLight = document.documentElement.getAttribute('data-theme') === 'light';
+      const viewerOpen = Boolean(document.body && document.body.classList.contains('has-viewer-open'));
+      const isLight = viewerOpen ? false : (document.documentElement.getAttribute('data-theme') === 'light');
       if (window.MyServerNativeAndroid && typeof window.MyServerNativeAndroid.setSystemBarTheme === 'function') {
         window.MyServerNativeAndroid.setSystemBarTheme(isLight);
       }
