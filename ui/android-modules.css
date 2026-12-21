@@ -25,7 +25,7 @@ a,
   -webkit-user-select: none;
 }
 
-button:active:not(:disabled):not([data-xb-bit]):not([data-xb-trig]):not(.xb-fs-btn):not(.xb-edit-btn):not(.xb-editor-btn),
+button:active:not(:disabled):not([data-xb-bit]):not([data-xb-trig]):not(.xb-fs-btn):not(.xb-edit-btn):not(.xb-editor-btn):not(.viewer-nav-btn),
 .btn:active:not(:disabled),
 .icon-btn:active:not(:disabled),
 .nav-item:active:not(:disabled),

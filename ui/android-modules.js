@@ -884,14 +884,79 @@
 
   async function deleteServer(serverId) {
     try {
+      const prevActiveId = androidState.activeServerId;
+      const wasActiveDeleted = serverId === prevActiveId;
       const store = await window.MyServerAndroidBridge.deleteServer(serverId);
+      if (typeof window.MyServerAndroidBridge.clearSessionForServer === 'function') {
+        window.MyServerAndroidBridge.clearSessionForServer(serverId);
+      }
       androidState.servers = store.servers || [];
       androidState.activeServerId = store.active_server_id || null;
       updateServerIndicators();
       await refreshServerManagerList();
+
       if (!androidState.servers.length) {
+        androidState.backupConfig = null;
+        androidState.backupStatus = null;
+        window.MyServerAndroidBridge.backupClearSession();
+        window.MyServerAndroidBridge.restoreSessionForServer('');
+        if (typeof authToken !== 'undefined') authToken = '';
+        if (typeof window.resetWorkspaceStateForSwitch === 'function') {
+          window.resetWorkspaceStateForSwitch();
+        }
         closeServerManagerModal();
-        openSetupWizard(false);
+        if (typeof _authOverlayAddAccountMode !== 'undefined') _authOverlayAddAccountMode = false;
+        if (typeof _authOverlayReauthMode !== 'undefined') _authOverlayReauthMode = false;
+        if (typeof _v3AuthIntroPlayed !== 'undefined') _v3AuthIntroPlayed = true;
+        const backBtn = document.getElementById('btnAuthBackTop');
+        if (backBtn) backBtn.style.display = 'none';
+        const newSetupBtn = document.getElementById('btnOpenNewSetup');
+        if (newSetupBtn) newSetupBtn.style.display = '';
+        const modeNotice = document.getElementById('loginModeNotice');
+        if (modeNotice) {
+          modeNotice.textContent = (typeof currentLang !== 'undefined' && currentLang === 'id')
+            ? 'Belum ada server. Ketuk New Setup untuk menghubungkan server.'
+            : 'No server configured. Tap New Setup to connect a server.';
+          modeNotice.style.display = 'block';
+        }
+        document.documentElement.classList.add('is-auth-active');
+        if (typeof showAuthScreen === 'function') showAuthScreen('login');
+        if (typeof window.v3ReplayLoginStagger === 'function') window.v3ReplayLoginStagger();
+        return;
+      }
+
+      if (wasActiveDeleted || !prevActiveId) {
+        androidState.backupConfig = null;
+        androidState.backupStatus = null;
+        window.MyServerAndroidBridge.backupClearSession();
+        if (typeof window.resetWorkspaceStateForSwitch === 'function') {
+          window.resetWorkspaceStateForSwitch();
+        }
+        const nextId = androidState.activeServerId || androidState.servers[0].id;
+        if (androidState.activeServerId !== nextId) {
+          await window.MyServerAndroidBridge.setActiveServer(nextId);
+          androidState.activeServerId = nextId;
+        }
+        const restored = window.MyServerAndroidBridge.restoreSessionForServer(nextId);
+        if (typeof authToken !== 'undefined') authToken = restored.token || '';
+        const remEl = document.getElementById('loginRememberServer');
+        if (remEl) remEl.checked = restored.remember !== false;
+        if (typeof _authOverlayAddAccountMode !== 'undefined') _authOverlayAddAccountMode = false;
+        if (typeof _authOverlayReauthMode !== 'undefined') _authOverlayReauthMode = false;
+        if (typeof _v3AuthIntroPlayed !== 'undefined') _v3AuthIntroPlayed = false;
+        const newSetupBtn = document.getElementById('btnOpenNewSetup');
+        if (newSetupBtn) newSetupBtn.style.display = '';
+        const modeNotice = document.getElementById('loginModeNotice');
+        if (modeNotice) { modeNotice.textContent = ''; modeNotice.style.display = 'none'; }
+        if (!authToken) {
+          document.documentElement.classList.add('is-auth-active');
+        }
+        updateServerIndicators();
+        await resolveActiveRouteAndSync(true);
+        closeServerManagerModal();
+        if (typeof checkAuthOnLoad === 'function') {
+          checkAuthOnLoad();
+        }
       }
     } catch (err) {
       notify(err.message || 'Failed to remove server.', 'error');
@@ -1681,6 +1746,7 @@
     closeSetupWizard,
     getActiveServer,
     getActiveServerId: () => androidState.activeServerId || '',
+    hasServers: () => Boolean(androidState.servers && androidState.servers.length > 0),
     setWizardStep,
     runWizardConnectionTest,
     submitWizardSave,

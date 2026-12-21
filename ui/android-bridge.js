@@ -74,10 +74,18 @@
     }
   }
 
+  function clearSessionForServer(serverId) {
+    if (!serverId) return;
+    try {
+      localStorage.removeItem(SERVER_TOKEN_PREFIX + serverId);
+    } catch (_) {}
+  }
+
   window.MyServerAndroidBridge = {
     isNativeTauri: hasTauriInvoke,
     stashSessionForServer,
     restoreSessionForServer,
+    clearSessionForServer,
 
     getBootstrap() {
       return invokeOrFetch('get_app_bootstrap', {}, 'GET', '/_android/bootstrap');

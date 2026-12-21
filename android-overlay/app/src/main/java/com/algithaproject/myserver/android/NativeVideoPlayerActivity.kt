@@ -5,6 +5,7 @@ import android.app.PictureInPictureParams
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ActivityInfo
+import android.content.res.ColorStateList
 import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.Typeface
@@ -25,6 +26,7 @@ import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
+import android.view.WindowManager
 import android.widget.FrameLayout
 import android.widget.ImageButton
 import android.widget.ImageView
@@ -37,6 +39,7 @@ import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.OptIn
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -80,6 +83,7 @@ class NativeVideoPlayerActivity : AppCompatActivity() {
         private const val PREF_SUB_LANG = "sub_preferred_lang"
         private const val PREF_SUB_SIZE_IDX = "sub_size_idx"
         private const val PREF_SUB_STYLE_IDX = "sub_style_idx"
+        private const val PREF_LOOP_ENABLED = "loop_enabled"
         private val SUBTITLE_EXTS = setOf(".srt", ".vtt", ".ass", ".ssa", ".ttml", ".dfxp", ".tx3g")
     }
 
@@ -110,6 +114,8 @@ class NativeVideoPlayerActivity : AppCompatActivity() {
     private val subStyleButtons = mutableListOf<TextView>()
     private lateinit var audioMenuLabel: TextView
     private lateinit var speedMenuLabel: TextView
+    private lateinit var loopMenuLabel: TextView
+    private lateinit var backBtn: ImageButton
     private lateinit var playPauseBtn: ImageButton
     private lateinit var prevBtn: ImageButton
     private lateinit var nextBtn: ImageButton
@@ -132,7 +138,12 @@ class NativeVideoPlayerActivity : AppCompatActivity() {
     private var currentSpeed = 1.0f
     private var isSpeedBoostActive = false
     private var speedBeforeBoost = 1.0f
+    private var isLoopEnabled = false
     private var isLandscapeLocked = false
+    private var insetStartPx = 0
+    private var insetEndPx = 0
+    private var insetTopPx = 0
+    private var insetBottomPx = 0
     private var resumedOnceForTrack = false
     private var cumulativeSeekDeltaMs = 0L
     private var lastSeekDir = 0
@@ -238,6 +249,11 @@ class NativeVideoPlayerActivity : AppCompatActivity() {
         WindowCompat.setDecorFitsSystemWindows(window, false)
         window.statusBarColor = Color.TRANSPARENT
         window.navigationBarColor = Color.TRANSPARENT
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            window.attributes = window.attributes.apply {
+                layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            }
+        }
 
         backendOrigin = (intent.getStringExtra(EXTRA_BACKEND_ORIGIN) ?: "").trim().trimEnd('/')
         authToken = (intent.getStringExtra(EXTRA_AUTH_TOKEN) ?: "").trim()
@@ -273,6 +289,7 @@ class NativeVideoPlayerActivity : AppCompatActivity() {
         preferredSubLang = prefs.getString(PREF_SUB_LANG, "") ?: ""
         subSizeIdx = prefs.getInt(PREF_SUB_SIZE_IDX, 1).coerceIn(0, 3)
         subStyleIdx = prefs.getInt(PREF_SUB_STYLE_IDX, 0).coerceIn(0, 2)
+        isLoopEnabled = prefs.getBoolean(PREF_LOOP_ENABLED, false)
     }
 
     private fun saveSubtitlePrefs() {
@@ -281,6 +298,7 @@ class NativeVideoPlayerActivity : AppCompatActivity() {
             .putString(PREF_SUB_LANG, preferredSubLang)
             .putInt(PREF_SUB_SIZE_IDX, subSizeIdx)
             .putInt(PREF_SUB_STYLE_IDX, subStyleIdx)
+            .putBoolean(PREF_LOOP_ENABLED, isLoopEnabled)
             .apply()
     }
 
@@ -333,14 +351,16 @@ class NativeVideoPlayerActivity : AppCompatActivity() {
     private fun makeIconButton(
         resId: Int,
         desc: String,
-        sizeDp: Int = 42,
-        padDp: Int = 9,
-        bgColor: Int = Color.argb(145, 24, 28, 22),
-        strokeColor: Int = Color.argb(65, 255, 255, 255),
+        sizeDp: Int = 44,
+        padDp: Int = 10,
+        bgColor: Int = Color.argb(204, 22, 25, 27),
+        strokeColor: Int = 0,
+        iconTint: Int = Color.parseColor("#F4F6F8"),
         onClick: () -> Unit
     ): ImageButton {
         return ImageButton(this).apply {
             setImageResource(resId)
+            imageTintList = ColorStateList.valueOf(iconTint)
             contentDescription = desc
             scaleType = ImageView.ScaleType.FIT_CENTER
             setPadding(dp(padDp), dp(padDp), dp(padDp), dp(padDp))
@@ -425,13 +445,13 @@ class NativeVideoPlayerActivity : AppCompatActivity() {
         )
 
         hudPill = TextView(this).apply {
-            setTextColor(Color.WHITE)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+            setTextColor(Color.parseColor("#F4F6F8"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
             typeface = Typeface.DEFAULT_BOLD
-            setPadding(dp(16), dp(10), dp(16), dp(10))
+            setPadding(dp(18), dp(10), dp(18), dp(10))
             background = GradientDrawable().apply {
-                setColor(Color.argb(195, 15, 18, 14))
-                cornerRadius = dp(18).toFloat()
+                setColor(Color.argb(232, 22, 25, 27))
+                cornerRadius = dp(999).toFloat()
             }
             visibility = View.GONE
         }
@@ -446,14 +466,13 @@ class NativeVideoPlayerActivity : AppCompatActivity() {
 
         speedBoostPill = TextView(this).apply {
             text = "2x Speed >>"
-            setTextColor(Color.WHITE)
+            setTextColor(Color.parseColor("#111D04"))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
             typeface = Typeface.DEFAULT_BOLD
             setPadding(dp(16), dp(8), dp(16), dp(8))
             background = GradientDrawable().apply {
-                setColor(Color.argb(215, 20, 26, 18))
-                cornerRadius = dp(20).toFloat()
-                setStroke(dp(1), Color.parseColor("#84CC16"))
+                setColor(Color.parseColor("#A6D957"))
+                cornerRadius = dp(999).toFloat()
             }
             visibility = View.GONE
         }
@@ -479,11 +498,10 @@ class NativeVideoPlayerActivity : AppCompatActivity() {
         seekHudLayout = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(16), dp(10), dp(16), dp(10))
+            setPadding(dp(18), dp(10), dp(18), dp(10))
             background = GradientDrawable().apply {
-                setColor(Color.argb(195, 15, 18, 14))
-                cornerRadius = dp(22).toFloat()
-                setStroke(dp(1), Color.argb(70, 255, 255, 255))
+                setColor(Color.argb(232, 22, 25, 27))
+                cornerRadius = dp(999).toFloat()
             }
             addView(seekHudIcon, LinearLayout.LayoutParams(dp(20), dp(20)))
             addView(seekHudText, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
@@ -500,17 +518,19 @@ class NativeVideoPlayerActivity : AppCompatActivity() {
         topBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(12), dp(28), dp(12), dp(12))
+            isClickable = true
+            isFocusable = false
+            setPadding(dp(16), dp(28), dp(16), dp(14))
             background = GradientDrawable(
                 GradientDrawable.Orientation.TOP_BOTTOM,
-                intArrayOf(Color.argb(215, 0, 0, 0), Color.TRANSPARENT)
+                intArrayOf(Color.argb(218, 13, 15, 16), Color.TRANSPARENT)
             )
         }
-        val backBtn = makeIconButton(R.drawable.ic_vp_back, "Back", sizeDp = 42, padDp = 9) { finish() }
+        backBtn = makeIconButton(R.drawable.ic_vp_back, "Back", sizeDp = 44, padDp = 10) { finish() }
         topBar.addView(backBtn)
 
         titleView = TextView(this).apply {
-            setTextColor(Color.WHITE)
+            setTextColor(Color.parseColor("#F4F6F8"))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
             typeface = Typeface.DEFAULT_BOLD
             maxLines = 1
@@ -522,15 +542,15 @@ class NativeVideoPlayerActivity : AppCompatActivity() {
             LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         )
 
-        subtitleBtn = makeIconButton(R.drawable.ic_vp_tracks, "Subtitles", sizeDp = 42, padDp = 9) {
+        subtitleBtn = makeIconButton(R.drawable.ic_vp_tracks, "Subtitles", sizeDp = 44, padDp = 10) {
             setMoreMenuVisible(false)
             setSubtitleSheetVisible(!subtitleSheetVisible)
         }
-        topBar.addView(subtitleBtn, LinearLayout.LayoutParams(dp(42), dp(42)).apply {
+        topBar.addView(subtitleBtn, LinearLayout.LayoutParams(dp(44), dp(44)).apply {
             marginEnd = dp(8)
         })
 
-        moreBtn = makeIconButton(R.drawable.ic_vp_more, "More Options", sizeDp = 42, padDp = 9) {
+        moreBtn = makeIconButton(R.drawable.ic_vp_more, "More Options", sizeDp = 44, padDp = 10) {
             setSubtitleSheetVisible(false)
             setMoreMenuVisible(!moreMenuVisible)
         }
@@ -546,11 +566,17 @@ class NativeVideoPlayerActivity : AppCompatActivity() {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(6), dp(6), dp(6), dp(6))
             background = GradientDrawable().apply {
-                setColor(Color.argb(238, 18, 22, 16))
-                cornerRadius = dp(18).toFloat()
-                setStroke(dp(1), Color.argb(65, 255, 255, 255))
+                setColor(Color.argb(240, 22, 25, 27))
+                cornerRadius = dp(22).toFloat()
+                setStroke(dp(1), Color.argb(20, 255, 255, 255))
             }
         }
+
+        val (loopRow, loopLbl) = makeMenuRow(R.drawable.ic_vp_loop, if (isLoopEnabled) "Loop Play: On" else "Loop Play: Off") {
+            toggleLoopPlay()
+        }
+        loopMenuLabel = loopLbl
+        moreMenuPill.addView(loopRow)
 
         val (subRow, subLbl) = makeMenuRow(R.drawable.ic_vp_tracks, "Subtitles: Auto") {
             setSubtitleSheetVisible(true)
@@ -611,10 +637,12 @@ class NativeVideoPlayerActivity : AppCompatActivity() {
         // Bottom bar
         bottomBar = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(14), dp(12), dp(14), dp(24))
+            isClickable = true
+            isFocusable = false
+            setPadding(dp(16), dp(14), dp(16), dp(24))
             background = GradientDrawable(
                 GradientDrawable.Orientation.BOTTOM_TOP,
-                intArrayOf(Color.argb(225, 0, 0, 0), Color.TRANSPARENT)
+                intArrayOf(Color.argb(232, 13, 15, 16), Color.TRANSPARENT)
             )
         }
 
@@ -637,6 +665,9 @@ class NativeVideoPlayerActivity : AppCompatActivity() {
         seekBar = SeekBar(this).apply {
             max = 1000
             minimumHeight = dp(32)
+            progressTintList = ColorStateList.valueOf(Color.parseColor("#A6D957"))
+            thumbTintList = ColorStateList.valueOf(Color.parseColor("#A6D957"))
+            progressBackgroundTintList = ColorStateList.valueOf(Color.parseColor("#292E32"))
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                 override fun onProgressChanged(sb: SeekBar?, progress: Int, fromUser: Boolean) {
                     if (fromUser) {
@@ -690,13 +721,21 @@ class NativeVideoPlayerActivity : AppCompatActivity() {
         playPauseBtn = makeIconButton(
             R.drawable.ic_vp_pause,
             "Play or Pause",
-            sizeDp = 56,
-            padDp = 14,
-            bgColor = Color.parseColor("#65A30D"),
-            strokeColor = Color.argb(90, 255, 255, 255)
+            sizeDp = 58,
+            padDp = 15,
+            bgColor = Color.parseColor("#A6D957"),
+            strokeColor = 0,
+            iconTint = Color.parseColor("#111D04")
         ) {
             val p = player ?: return@makeIconButton
-            if (p.isPlaying) p.pause() else p.play()
+            if (p.playbackState == Player.STATE_ENDED) {
+                p.seekTo(0L)
+                p.play()
+            } else if (p.isPlaying) {
+                p.pause()
+            } else {
+                p.play()
+            }
             updatePlayPauseButton()
         }
         nextBtn = makeIconButton(R.drawable.ic_vp_next, "Next Video", sizeDp = 46, padDp = 11) {
@@ -715,7 +754,7 @@ class NativeVideoPlayerActivity : AppCompatActivity() {
             marginStart = dp(12)
             marginEnd = dp(12)
         }
-        val playParams = LinearLayout.LayoutParams(dp(56), dp(56)).apply {
+        val playParams = LinearLayout.LayoutParams(dp(58), dp(58)).apply {
             marginStart = dp(12)
             marginEnd = dp(12)
         }
@@ -744,6 +783,54 @@ class NativeVideoPlayerActivity : AppCompatActivity() {
         )
         buildSubtitleSheetUi()
         setContentView(rootFrame)
+        ViewCompat.setOnApplyWindowInsetsListener(controlsOverlay) { _, insets ->
+            val safe = insets.getInsets(WindowInsetsCompat.Type.displayCutout() or WindowInsetsCompat.Type.systemBars())
+            insetStartPx = safe.left
+            insetEndPx = safe.right
+            insetTopPx = safe.top
+            insetBottomPx = safe.bottom
+            applyControlBarInsets()
+            insets
+        }
+        ViewCompat.requestApplyInsets(controlsOverlay)
+    }
+
+    private fun applyControlBarInsets() {
+        val safeLeft = maxOf(dp(16), insetStartPx + dp(12))
+        val safeRight = maxOf(dp(16), insetEndPx + dp(12))
+        val safeTop = maxOf(dp(20), insetTopPx + dp(10))
+        val safeBottom = maxOf(dp(20), insetBottomPx + dp(12))
+        if (::topBar.isInitialized) {
+            topBar.setPadding(safeLeft, safeTop, safeRight, dp(14))
+        }
+        if (::bottomBar.isInitialized) {
+            bottomBar.setPadding(safeLeft, dp(14), safeRight, safeBottom)
+        }
+        if (::moreMenuScroll.isInitialized) {
+            val lp = (moreMenuScroll.layoutParams as? FrameLayout.LayoutParams)
+            if (lp != null) {
+                lp.topMargin = safeTop + dp(52)
+                lp.marginEnd = safeRight
+                moreMenuScroll.layoutParams = lp
+            }
+        }
+    }
+
+    private fun toggleLoopPlay() {
+        isLoopEnabled = !isLoopEnabled
+        saveSubtitlePrefs()
+        player?.repeatMode = if (isLoopEnabled) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
+        updateTrackStatusLabels()
+        showHud(if (isLoopEnabled) "Loop Play: On" else "Loop Play: Off")
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        enterImmersiveMode()
+        if (::controlsOverlay.isInitialized) {
+            ViewCompat.requestApplyInsets(controlsOverlay)
+            controlsOverlay.post { applyControlBarInsets() }
+        }
     }
 
     private fun makeSheetChip(label: String, onClick: () -> Unit): TextView {
@@ -774,9 +861,9 @@ class NativeVideoPlayerActivity : AppCompatActivity() {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(16), dp(14), dp(16), dp(16))
             background = GradientDrawable().apply {
-                setColor(Color.argb(246, 18, 22, 16))
-                cornerRadius = dp(20).toFloat()
-                setStroke(dp(1), Color.argb(70, 255, 255, 255))
+                setColor(Color.argb(246, 22, 25, 27))
+                cornerRadius = dp(22).toFloat()
+                setStroke(dp(1), Color.argb(22, 255, 255, 255))
             }
             isClickable = true
             isFocusable = true
@@ -939,20 +1026,18 @@ class NativeVideoPlayerActivity : AppCompatActivity() {
     private fun syncSubtitleSheetAppearanceChips() {
         subSizeButtons.forEachIndexed { idx, btn ->
             val active = idx == subSizeIdx
-            btn.setTextColor(if (active) Color.parseColor("#0F172A") else Color.WHITE)
+            btn.setTextColor(if (active) Color.parseColor("#111D04") else Color.parseColor("#F4F6F8"))
             btn.background = GradientDrawable().apply {
-                setColor(if (active) Color.parseColor("#84CC16") else Color.argb(45, 255, 255, 255))
+                setColor(if (active) Color.parseColor("#A6D957") else Color.argb(38, 255, 255, 255))
                 cornerRadius = dp(10).toFloat()
-                if (!active) setStroke(dp(1), Color.argb(55, 255, 255, 255))
             }
         }
         subStyleButtons.forEachIndexed { idx, btn ->
             val active = idx == subStyleIdx
-            btn.setTextColor(if (active) Color.parseColor("#0F172A") else Color.WHITE)
+            btn.setTextColor(if (active) Color.parseColor("#111D04") else Color.parseColor("#F4F6F8"))
             btn.background = GradientDrawable().apply {
-                setColor(if (active) Color.parseColor("#84CC16") else Color.argb(45, 255, 255, 255))
+                setColor(if (active) Color.parseColor("#A6D957") else Color.argb(38, 255, 255, 255))
                 cornerRadius = dp(10).toFloat()
-                if (!active) setStroke(dp(1), Color.argb(55, 255, 255, 255))
             }
         }
     }
@@ -1165,6 +1250,7 @@ class NativeVideoPlayerActivity : AppCompatActivity() {
         val exo = ExoPlayer.Builder(this)
             .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory, extractorsFactory))
             .build()
+        exo.repeatMode = if (isLoopEnabled) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
 
         exo.trackSelectionParameters = exo.trackSelectionParameters
             .buildUpon()
@@ -1479,19 +1565,25 @@ class NativeVideoPlayerActivity : AppCompatActivity() {
         val isSubActive = subtitlePrefEnabled && p?.trackSelectionParameters?.disabledTrackTypes?.contains(C.TRACK_TYPE_TEXT) != true
         if (::subtitleBtn.isInitialized) {
             val hasSelected = isSubActive && activeSubName != null
+            subtitleBtn.imageTintList = ColorStateList.valueOf(
+                if (hasSelected) Color.parseColor("#A6D957") else Color.parseColor("#F4F6F8")
+            )
             subtitleBtn.background = GradientDrawable().apply {
                 shape = GradientDrawable.OVAL
-                setColor(if (hasSelected) Color.parseColor("#65A30D") else Color.argb(145, 24, 28, 22))
-                setStroke(dp(1), if (hasSelected) Color.parseColor("#A3E635") else Color.argb(65, 255, 255, 255))
+                setColor(if (hasSelected) Color.parseColor("#243310") else Color.argb(204, 22, 25, 27))
             }
         }
         if (::subtitleMasterToggleBtn.isInitialized) {
             subtitleMasterToggleBtn.text = if (isSubActive) "ON" else "OFF"
-            subtitleMasterToggleBtn.setTextColor(if (isSubActive) Color.parseColor("#0F172A") else Color.WHITE)
+            subtitleMasterToggleBtn.setTextColor(if (isSubActive) Color.parseColor("#111D04") else Color.parseColor("#F4F6F8"))
             subtitleMasterToggleBtn.background = GradientDrawable().apply {
-                setColor(if (isSubActive) Color.parseColor("#84CC16") else Color.argb(65, 255, 255, 255))
+                setColor(if (isSubActive) Color.parseColor("#A6D957") else Color.argb(50, 255, 255, 255))
                 cornerRadius = dp(999).toFloat()
             }
+        }
+        if (::loopMenuLabel.isInitialized) {
+            loopMenuLabel.text = if (isLoopEnabled) "Loop Play: On" else "Loop Play: Off"
+            loopMenuLabel.setTextColor(if (isLoopEnabled) Color.parseColor("#A6D957") else Color.parseColor("#F4F6F8"))
         }
         if (::subtitleMenuLabel.isInitialized) {
             subtitleMenuLabel.text = when {
