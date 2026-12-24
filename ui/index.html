@@ -13388,6 +13388,15 @@
     html.is-home-splash-enter .dock-cluster {
       animation: homeRevealUp 460ms cubic-bezier(0.22, 1, 0.36, 1) 70ms both;
     }
+    @keyframes homeRevealDockDesktop {
+      0% { opacity: 0; transform: translate3d(0, calc(-50% + 16px), 0); }
+      100% { opacity: 1; transform: translate3d(0, -50%, 0); }
+    }
+    @media (min-width: 880px) {
+      html.is-home-splash-enter .dock-cluster {
+        animation: homeRevealDockDesktop 460ms cubic-bezier(0.22, 1, 0.36, 1) 70ms both;
+      }
+    }
     #authOverlay > .auth-edge-scrim-top,
     #authOverlay > .auth-edge-scrim-bottom {
       display: none !important;
@@ -20098,6 +20107,9 @@
       allowedDisks = Array.isArray(data && data.allowed_disks) ? data.allowed_disks : [];
       upsertAccountInVault({ ...(data || {}), user_id: currentUserId, access_token: authToken }, true);
       syncServiceWorkerActiveUser(currentUserId);
+      if (typeof ensureDashboardLayoutApplied === 'function') {
+        ensureDashboardLayoutApplied();
+      }
       dismissAuthOverlaySmooth(false);
       document.getElementById('currentUserBadge').textContent = currentDisplayName || (currentUser ? `@${currentUser}` : '-');
       syncAvatarButtons(currentDisplayName || currentUser, currentAvatarUrl);
@@ -20921,7 +20933,7 @@
       } else if (targetView === 'admin' && currentUserIsAdmin === true) {
         await openAdminPanel();
       } else {
-        await openHomeView();
+        await openHomeView({ skipPrefsSync: true });
       }
     }
 
@@ -21414,7 +21426,7 @@
       } catch (e) {}
     }
 
-    async function openHomeView() {
+    async function openHomeView(opts = {}) {
       closeMobileDrawer();
       if (typeof ensureDashboardLayoutApplied === 'function') {
         ensureDashboardLayoutApplied();
@@ -21428,7 +21440,9 @@
       pollRemoteActiveTransfers();
       renderRecentFilesWidget();
       renderFavoriteFoldersWidget();
-      syncWorkspacePrefsFromServer(true);
+      if (!(opts && opts.skipPrefsSync)) {
+        syncWorkspacePrefsFromServer(true);
+      }
       await fetchDashboardSummary(!dashboardInitialSkeletonShown);
     }
 
@@ -22878,7 +22892,7 @@
       { id: 'ram', group: 'core', defaultSize: '1x1', allowedSizes: ['1x1', '2x1'], adminOnly: false, titleKey: 'widgetRamTitle', descKey: 'widgetRamDesc' },
       { id: 'storage', group: 'core', defaultSize: '2x1', allowedSizes: ['2x1', '1x1'], adminOnly: false, titleKey: 'widgetStorageTitle', descKey: 'widgetStorageDesc' },
       { id: 'disks', group: 'core', defaultSize: '2x1', allowedSizes: ['2x1', '1x1', '1x2', '2x2'], adminOnly: false, titleKey: 'widgetDisksTitle', descKey: 'widgetDisksDesc' },
-      { id: 'network', group: 'core', defaultSize: '2x1', allowedSizes: ['2x1'], adminOnly: false, titleKey: 'widgetNetworkTitle', descKey: 'widgetNetworkDesc' },
+      { id: 'network', group: 'core', defaultSize: '2x1', allowedSizes: ['2x1', '1x1'], adminOnly: false, titleKey: 'widgetNetworkTitle', descKey: 'widgetNetworkDesc' },
       { id: 'transfer', group: 'core', defaultSize: '2x1', allowedSizes: ['2x1', '1x1'], adminOnly: false, titleKey: 'widgetTransferTitle', descKey: 'widgetTransferDesc' },
       { id: 'role_slot', group: 'core', defaultSize: '2x1', allowedSizes: ['2x1', '1x1'], adminOnly: false, titleKey: 'widgetRoleSlotTitle', descKey: 'widgetRoleSlotDesc' },
       { id: 'gallery_slideshow', group: 'optional', defaultSize: '1x1', allowedSizes: ['1x1', '2x1', '1x2', '2x2'], adminOnly: false, titleKey: 'widgetGallerySlideshowTitle', descKey: 'widgetGallerySlideshowDesc' },
@@ -23512,14 +23526,21 @@
     function hydrateDashboardLayoutFromServer(serverLayout, preferServer = false) {
       const cleanServer = sanitizeClientDashboardLayout(serverLayout);
       const local = loadLocalDashboardLayout();
+      const curJson = activeDashboardLayout ? JSON.stringify(activeDashboardLayout) : '';
       if (cleanServer) {
+        if (JSON.stringify(cleanServer) === curJson) return;
         applyDashboardLayout(cleanServer, { saveLocal: true, persist: false });
       } else if (preferServer && serverLayout === null && !local) {
-        applyDashboardLayout(cloneDefaultDashboardLayout(), { isDefaultReset: true, persist: false });
+        const def = cloneDefaultDashboardLayout();
+        if (JSON.stringify(def) === curJson) return;
+        applyDashboardLayout(def, { isDefaultReset: true, persist: false });
       } else if (local) {
+        if (JSON.stringify(local) === curJson) return;
         applyDashboardLayout(local, { saveLocal: false, persist: false });
       } else {
-        applyDashboardLayout(cloneDefaultDashboardLayout(), { isDefaultReset: true, persist: false });
+        const def = cloneDefaultDashboardLayout();
+        if (JSON.stringify(def) === curJson) return;
+        applyDashboardLayout(def, { isDefaultReset: true, persist: false });
       }
     }
 
