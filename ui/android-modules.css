@@ -940,11 +940,31 @@ html[data-theme="dark"] #serverManagerModal .server-item {
   }
 }
 
+#clipboardSyncModal .modal-dialog,
+#sshTerminalModal .modal-dialog,
+#quickShareHubModal .modal-dialog,
+#devicesModal .modal-dialog,
+#accountSettingsModal .modal-dialog {
+  background: var(--canvas) !important;
+  border: none !important;
+  border-radius: 28px 28px 0 0 !important;
+  box-shadow: 0 -10px 40px rgba(0, 0, 0, 0.22) !important;
+  overflow: hidden !important;
+}
+@media (min-width: 861px) {
+  #clipboardSyncModal .modal-dialog,
+  #sshTerminalModal .modal-dialog,
+  #quickShareHubModal .modal-dialog,
+  #devicesModal .modal-dialog,
+  #accountSettingsModal .modal-dialog {
+    border-radius: 26px !important;
+    box-shadow: 0 24px 60px rgba(0, 0, 0, 0.28) !important;
+  }
+}
 /* --- MyServer v1.0.1 Modern Flat-Card Harmonization for Native Android Views & Sheets --- */
 #backupView .panel-card,
 #settingsView .panel-card,
 #backupDestModal .modal-dialog,
-#clipboardSyncModal .modal-dialog,
 #protectedAppsModal .modal-dialog,
 .server-item-card,
 .wizard-route-card {
@@ -984,7 +1004,6 @@ html[data-theme="dark"] #serverManagerModal .server-item {
 html[data-theme="dark"] #backupView .panel-card,
 html[data-theme="dark"] #settingsView .panel-card,
 html[data-theme="dark"] #backupDestModal .modal-dialog,
-html[data-theme="dark"] #clipboardSyncModal .modal-dialog,
 html[data-theme="dark"] #protectedAppsModal .modal-dialog,
 html[data-theme="dark"] .server-item-card {
   border: 1px solid var(--line) !important;

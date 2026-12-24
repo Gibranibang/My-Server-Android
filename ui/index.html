@@ -13369,6 +13369,7 @@
       align-items: center;
       justify-content: center;
       flex-shrink: 0;
+      position: relative;
       background: var(--accent-card);
       color: var(--accent-card-ink);
     }
@@ -13393,19 +13394,19 @@
     .notif-item-chevron { color: var(--ink-muted); opacity: 0.65; flex-shrink: 0; align-self: center; }
     .notif-badge-dot { width: 8px; height: 8px; }
     #btnNotifClearAll.is-armed { background: #DC2626; color: #FFFFFF; }
-    .notif-item-card.is-unread::after {
+    .notif-item-card.is-unread .notif-item-icon::after {
       content: "";
       position: absolute;
-      top: 12px;
-      left: 42px;
-      width: 8px;
-      height: 8px;
+      top: -3px;
+      right: -3px;
+      width: 9px;
+      height: 9px;
       border-radius: 999px;
       background: var(--brand-green);
       box-shadow: 0 0 0 2px var(--card);
       pointer-events: none;
     }
-    .notif-item-card.is-unread.is-err::after { background: var(--danger); }
+    .notif-item-card.is-unread.is-err .notif-item-icon::after { background: var(--danger); }
     .notif-dismiss-btn {
       width: 30px;
       height: 30px;
@@ -13424,7 +13425,9 @@
     }
     .notif-dismiss-btn svg { display: block; }
     #notifCenterCountPill,
-    #serverManagerCountPill {
+    #serverManagerCountPill,
+    #devicesCountPill,
+    .sheet-count-pill {
       font-family: var(--font-doto), ui-monospace, monospace !important;
       font-weight: 800 !important;
       font-size: 13px !important;
@@ -13437,9 +13440,204 @@
       align-items: center;
       justify-content: center;
       border-radius: 999px;
+      background: var(--card);
+      color: var(--ink);
+      border: none;
+      box-shadow: 0 1px 4px rgba(15, 23, 42, 0.08), 0 0 0 1px rgba(20, 22, 25, 0.08);
+      flex-shrink: 0;
+    }
+    #notifCenterCountPill.is-accent,
+    #serverManagerCountPill.is-accent,
+    #devicesCountPill.is-accent,
+    .sheet-count-pill.is-accent {
+      background: var(--accent-card) !important;
+      color: var(--accent-card-ink) !important;
+      box-shadow: none !important;
+    }
+    html[data-theme="dark"] #notifCenterCountPill,
+    html[data-theme="dark"] #serverManagerCountPill,
+    html[data-theme="dark"] #devicesCountPill,
+    html[data-theme="dark"] .sheet-count-pill {
       background: var(--card-alt);
       color: var(--ink);
+      box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.12);
+    }
+    html[data-theme="dark"] #notifCenterCountPill.is-accent,
+    html[data-theme="dark"] #serverManagerCountPill.is-accent,
+    html[data-theme="dark"] #devicesCountPill.is-accent,
+    html[data-theme="dark"] .sheet-count-pill.is-accent {
+      background: var(--accent-card) !important;
+      color: var(--accent-card-ink) !important;
+      box-shadow: 0 0 0 1px rgba(166, 217, 87, 0.24) !important;
+    }
+    .notif-panel .icon-sm-btn,
+    .sheet-close-btn {
+      width: 40px !important;
+      height: 40px !important;
+      border-radius: 999px !important;
+      border: none !important;
+      background: var(--card) !important;
+      color: var(--ink) !important;
+      box-shadow: 0 2px 10px rgba(15, 23, 42, 0.10), 0 0 0 1px rgba(20, 22, 25, 0.08) !important;
+      display: inline-flex !important;
+      align-items: center !important;
+      justify-content: center !important;
+      padding: 0 !important;
+      flex-shrink: 0 !important;
+    }
+    html[data-theme="dark"] .notif-panel .icon-sm-btn,
+    html[data-theme="dark"] .sheet-close-btn {
+      background: var(--card-alt) !important;
+      color: var(--ink) !important;
+      box-shadow: 0 2px 10px rgba(0, 0, 0, 0.35), 0 0 0 1px rgba(255, 255, 255, 0.12) !important;
+    }
+    /* Unified Bottom-Sheet Harmonization (matches Notifications & Manage Servers) */
+    #clipboardSyncModal,
+    #quickShareHubModal,
+    #devicesModal,
+    #sshTerminalModal,
+    #accountSettingsModal {
+      touch-action: none;
+      overscroll-behavior: none;
+    }
+    #clipboardSyncModal .modal-dialog,
+    #quickShareHubModal .modal-dialog,
+    #devicesModal .modal-dialog,
+    #sshTerminalModal .modal-dialog,
+    #accountSettingsModal .modal-dialog {
+      background: var(--canvas) !important;
+      border: none !important;
+      border-radius: 28px 28px 0 0 !important;
+      box-shadow: 0 -10px 40px rgba(0, 0, 0, 0.22) !important;
+      overflow: hidden !important;
+      max-height: min(88dvh, 760px) !important;
+      display: flex !important;
+      flex-direction: column !important;
+    }
+    @media (min-width: 861px) {
+      #clipboardSyncModal .modal-dialog,
+      #quickShareHubModal .modal-dialog,
+      #devicesModal .modal-dialog,
+      #sshTerminalModal .modal-dialog,
+      #accountSettingsModal .modal-dialog {
+        border-radius: 26px !important;
+        box-shadow: 0 24px 60px rgba(0, 0, 0, 0.28) !important;
+      }
+      #clipboardSyncModal .sheet-handle,
+      #quickShareHubModal .sheet-handle,
+      #devicesModal .sheet-handle,
+      #sshTerminalModal .sheet-handle,
+      #accountSettingsModal .sheet-handle {
+        display: none !important;
+      }
+    }
+    #clipboardSyncModal .sheet-handle,
+    #quickShareHubModal .sheet-handle,
+    #devicesModal .sheet-handle,
+    #sshTerminalModal .sheet-handle,
+    #accountSettingsModal .sheet-handle {
+      width: 40px;
+      height: 4px;
+      border-radius: 999px;
+      background: rgba(20, 22, 25, 0.16);
+      margin: 10px auto 2px;
       flex-shrink: 0;
+    }
+    html[data-theme="dark"] #clipboardSyncModal .sheet-handle,
+    html[data-theme="dark"] #quickShareHubModal .sheet-handle,
+    html[data-theme="dark"] #devicesModal .sheet-handle,
+    html[data-theme="dark"] #sshTerminalModal .sheet-handle,
+    html[data-theme="dark"] #accountSettingsModal .sheet-handle {
+      background: rgba(255, 255, 255, 0.2);
+    }
+    #clipboardSyncModal .modal-header,
+    #quickShareHubModal .modal-header,
+    #devicesModal .modal-header,
+    #sshTerminalModal .modal-header,
+    #accountSettingsModal .modal-header {
+      background: var(--canvas) !important;
+      border-bottom: none !important;
+      padding: 12px 18px 14px !important;
+      display: flex !important;
+      align-items: center !important;
+      justify-content: space-between !important;
+      gap: 10px !important;
+    }
+    #clipboardSyncModal .modal-header .t-heading,
+    #quickShareHubModal .modal-header .t-heading,
+    #devicesModal .modal-header .t-heading,
+    #sshTerminalModal .modal-header .t-heading,
+    #accountSettingsModal .modal-header .t-heading {
+      font-family: var(--font-display) !important;
+      font-size: 22px !important;
+      font-weight: 800 !important;
+      color: var(--ink) !important;
+    }
+    #clipboardSyncModal .modal-body,
+    #quickShareHubModal .modal-body,
+    #devicesModal .modal-body,
+    #sshTerminalModal .modal-body,
+    #accountSettingsModal .modal-body {
+      background: var(--canvas) !important;
+      padding: 2px 18px 14px !important;
+      overflow-y: auto !important;
+      overscroll-behavior: contain !important;
+      touch-action: pan-y !important;
+      -webkit-overflow-scrolling: touch;
+      flex: 1 1 auto !important;
+      min-height: 0 !important;
+    }
+    #clipboardSyncModal .modal-footer,
+    #quickShareHubModal .modal-footer,
+    #devicesModal .modal-footer,
+    #sshTerminalModal .modal-footer,
+    #accountSettingsModal .modal-footer {
+      background: var(--canvas) !important;
+      border-top: none !important;
+      padding: 10px 18px calc(16px + env(safe-area-inset-bottom)) !important;
+      gap: 10px !important;
+    }
+    #clipboardSyncModal .modal-footer button,
+    #quickShareHubModal .modal-footer button,
+    #devicesModal .modal-footer button,
+    #sshTerminalModal .modal-footer button,
+    #accountSettingsModal .modal-footer button {
+      border-radius: 999px !important;
+      min-height: 44px !important;
+      border: none !important;
+      font-weight: 700 !important;
+    }
+    #devicesModal .modal-body .switch-row,
+    #devicesModal .modal-body .device-card {
+      background: var(--card) !important;
+      border: none !important;
+      border-radius: 20px !important;
+      padding: 14px 16px !important;
+      box-shadow: var(--shadow-card) !important;
+      margin-bottom: 10px !important;
+    }
+    html[data-theme="dark"] #devicesModal .modal-body .switch-row,
+    html[data-theme="dark"] #devicesModal .modal-body .device-card {
+      border: 1px solid var(--line) !important;
+    }
+    #accountSettingsModal form {
+      display: flex;
+      flex-direction: column;
+      flex: 1 1 auto;
+      min-height: 0;
+      overflow: hidden;
+    }
+    #quickShareHubModal .sheet-field-group,
+    #clipboardSyncModal .clip-composer {
+      background: var(--card) !important;
+      border: none !important;
+      border-radius: 20px !important;
+      padding: 14px 16px !important;
+      box-shadow: var(--shadow-card) !important;
+    }
+    html[data-theme="dark"] #quickShareHubModal .sheet-field-group,
+    html[data-theme="dark"] #clipboardSyncModal .clip-composer {
+      border: 1px solid var(--line) !important;
     }
     .notif-item-card {
       touch-action: pan-y;
@@ -13535,6 +13733,69 @@
     @media (min-width: 880px) {
       html.is-home-splash-enter .dock-cluster {
         animation: homeRevealDockDesktop 460ms cubic-bezier(0.22, 1, 0.36, 1) 70ms both;
+      }
+    }
+    /* Two-phase Login -> Home Apple transition (reference: myserver-login-preview.html) */
+    #authOverlay > .login-shell {
+      transition: opacity 520ms cubic-bezier(0.32, 0.72, 0, 1),
+                  transform 620ms cubic-bezier(0.32, 0.72, 0, 1);
+      will-change: opacity, transform;
+    }
+    #authOverlay > .login-shell.is-login-form-exiting #loginForm {
+      opacity: 0 !important;
+      transform: translate3d(0, 14px, 0) scale(0.985) !important;
+      transition: opacity 320ms cubic-bezier(0.32, 0.72, 0, 1),
+                  transform 360ms cubic-bezier(0.32, 0.72, 0, 1) !important;
+      pointer-events: none !important;
+    }
+    #authOverlay > .login-shell.is-login-form-exiting #authBrandHead {
+      transform: translate3d(0, var(--exit-dy, 0px), 0) scale(1.06) !important;
+      transition: transform 620ms cubic-bezier(0.32, 0.72, 0, 1) !important;
+      will-change: transform;
+    }
+    #authOverlay > .login-shell.is-login-exiting-to-home {
+      opacity: 0 !important;
+      transform: translate3d(0, -18px, 0) scale(0.975) !important;
+      pointer-events: none !important;
+    }
+    html.is-login-home-entering #dashboardView {
+      opacity: 0;
+      transform: translate3d(0, 26px, 0) scale(0.985);
+      transition: opacity 560ms cubic-bezier(0.32, 0.72, 0, 1),
+                  transform 680ms cubic-bezier(0.32, 0.72, 0, 1);
+      will-change: opacity, transform;
+    }
+    html.is-login-home-entering.is-login-home-revealed #dashboardView {
+      opacity: 1;
+      transform: translate3d(0, 0, 0) scale(1);
+    }
+    html.is-login-home-entering #v3Topbar,
+    html.is-login-home-entering #dash-wrap > .hero-header,
+    html.is-login-home-entering #dash-grid,
+    html.is-login-home-entering .dock-cluster {
+      opacity: 0;
+      transform: translate3d(0, 16px, 0) scale(0.985);
+      transition: opacity 540ms cubic-bezier(0.32, 0.72, 0, 1),
+                  transform 640ms cubic-bezier(0.32, 0.72, 0, 1);
+      will-change: opacity, transform;
+    }
+    html.is-login-home-entering #v3Topbar { transition-delay: 0ms; }
+    html.is-login-home-entering #dash-wrap > .hero-header { transition-delay: 60ms; }
+    html.is-login-home-entering #dash-grid { transition-delay: 120ms; }
+    html.is-login-home-entering .dock-cluster { transition-delay: 180ms; }
+    html.is-login-home-entering.is-login-home-revealed #v3Topbar,
+    html.is-login-home-entering.is-login-home-revealed #dash-wrap > .hero-header,
+    html.is-login-home-entering.is-login-home-revealed #dash-grid,
+    html.is-login-home-entering.is-login-home-revealed .dock-cluster {
+      opacity: 1;
+      transform: translate3d(0, 0, 0) scale(1);
+    }
+    @media (min-width: 880px) {
+      html.is-login-home-entering .dock-cluster {
+        transform: translate3d(0, calc(-50% + 16px), 0) scale(0.985);
+      }
+      html.is-login-home-entering.is-login-home-revealed .dock-cluster {
+        transform: translate3d(0, -50%, 0) scale(1);
       }
     }
     #authOverlay > .auth-edge-scrim-top,
@@ -13753,7 +14014,7 @@
     .switch-server-link { border: none; background: transparent; color: var(--ink-muted); font-size: 13px; font-weight: 600; cursor: pointer; padding: 6px 10px; }
     .switch-server-link.is-accent { color: var(--brand-green); }
     @media (prefers-reduced-motion: reduce) {
-      .notif-backdrop, .notif-panel, .brand-head.is-intro-glide, .brand-head.is-intro-hold, .brand-head, #loginForm .apple-in, .auth-submit-btn, html.is-home-splash-enter .v3-topbar, html.is-home-splash-enter .dock-cluster, #setupWizardOverlay.wizard-overlay.active, #setupWizardOverlay.wizard-overlay.is-closing, #setupWizardOverlay .wiz-panel-anim {
+      .notif-backdrop, .notif-panel, .brand-head.is-intro-glide, .brand-head.is-intro-hold, .brand-head, #loginForm .apple-in, .auth-submit-btn, #authOverlay > .login-shell, #authOverlay > .login-shell #loginForm, #authOverlay > .login-shell #authBrandHead, html.is-login-home-entering #dashboardView, html.is-login-home-entering #v3Topbar, html.is-login-home-entering #dash-wrap > .hero-header, html.is-login-home-entering #dash-grid, html.is-login-home-entering .dock-cluster, html.is-home-splash-enter .v3-topbar, html.is-home-splash-enter .dock-cluster, #setupWizardOverlay.wizard-overlay.active, #setupWizardOverlay.wizard-overlay.is-closing, #setupWizardOverlay .wiz-panel-anim {
         transition: none !important;
         animation: none !important;
       }
@@ -17187,7 +17448,7 @@
         <h2 id="notifCenterTitle" style="font-family:var(--font-display);font-size:22px;font-weight:800;margin:0;color:var(--ink);">Notifications</h2>
         <span class="status-pill neutral mono tabular-nums" id="notifCenterCountPill">0</span>
       </div>
-      <button type="button" class="icon-sm-btn" onclick="v3CloseNotifCenter()" aria-label="Close notifications">
+      <button type="button" class="icon-sm-btn sheet-close-btn" onclick="v3CloseNotifCenter()" aria-label="Close notifications">
         <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>
       </button>
     </div>
@@ -17564,10 +17825,11 @@
   <!-- Account Settings Modal (v2.1.0) -->
   <div class="modal-backdrop" id="accountSettingsModal" role="dialog" aria-modal="true">
     <div class="modal-dialog" onclick="stopSheetProp(event)">
+      <div class="sheet-handle" aria-hidden="true"></div>
       <div class="modal-header">
         <span class="t-heading" id="lblAccountModalTitle">Account Settings</span>
-        <button type="button" class="icon-btn" id="btnCloseAccountModal" aria-label="Close" onclick="closeAccountSettingsModal()">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>
+        <button type="button" class="icon-sm-btn sheet-close-btn" id="btnCloseAccountModal" aria-label="Close" onclick="closeAccountSettingsModal()">
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>
         </button>
       </div>
       <form onsubmit="submitAccountSettings(event)">
@@ -17731,10 +17993,14 @@
   <!-- Connected Devices Modal -->
   <div class="modal-backdrop" id="devicesModal" role="dialog" aria-modal="true">
     <div class="modal-dialog modal-lg" onclick="stopSheetProp(event)">
+      <div class="sheet-handle" aria-hidden="true"></div>
       <div class="modal-header">
-        <span class="t-heading" id="lblDevicesModalTitle">Connected Devices</span>
-        <button type="button" class="icon-btn" aria-label="Close" onclick="closeConnectedDevicesModal()">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>
+        <div style="display:flex;align-items:center;gap:8px;min-width:0;">
+          <span class="t-heading" id="lblDevicesModalTitle">Connected Devices</span>
+          <span class="sheet-count-pill tabular-nums" id="devicesCountPill">0</span>
+        </div>
+        <button type="button" class="icon-sm-btn sheet-close-btn" aria-label="Close" onclick="closeConnectedDevicesModal()">
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>
         </button>
       </div>
       <div class="modal-body" id="devicesModalBody">
@@ -18605,6 +18871,7 @@
     var _cpuThermalTarget = null;
     var _cpuThermalRafId = 0;
     var _v3HomeEnterTimer = null;
+    var _v3LoginToHomeTimers = [];
     var _netReadoutSwapTimer = null;
     var _netReadoutDir = 'down';
     var _netReadoutForcedDir = null;
@@ -19766,21 +20033,112 @@
       }, holdMs));
     }
 
+    function clearLoginToHomeTimers() {
+      if (Array.isArray(_v3LoginToHomeTimers)) {
+        _v3LoginToHomeTimers.forEach((tid) => { try { clearTimeout(tid); } catch (_) {} });
+        _v3LoginToHomeTimers.length = 0;
+      }
+    }
+
+    function resetLoginToHomeTransitionState() {
+      clearLoginToHomeTimers();
+      const overlay = document.getElementById('authOverlay');
+      const shell = overlay ? overlay.querySelector(':scope > .login-shell') : null;
+      const brandHead = document.getElementById('authBrandHead');
+      const loginForm = document.getElementById('loginForm');
+      if (shell) {
+        shell.classList.remove('is-login-form-exiting', 'is-login-exiting-to-home');
+        shell.style.removeProperty('opacity');
+        shell.style.removeProperty('transform');
+      }
+      if (brandHead) {
+        brandHead.style.removeProperty('--exit-dy');
+        brandHead.style.removeProperty('transform');
+        brandHead.style.removeProperty('opacity');
+        brandHead.style.removeProperty('transition');
+      }
+      if (loginForm) {
+        loginForm.style.removeProperty('opacity');
+        loginForm.style.removeProperty('transform');
+        loginForm.style.removeProperty('transition');
+      }
+      document.documentElement.classList.remove('is-login-home-entering', 'is-login-home-revealed');
+    }
+
     function dismissAuthOverlaySmooth(immediate = false) {
       if (_v3SplashExitTimer) { clearTimeout(_v3SplashExitTimer); _v3SplashExitTimer = null; }
       if (_v3HomeEnterTimer) { clearTimeout(_v3HomeEnterTimer); _v3HomeEnterTimer = null; }
+      clearLoginToHomeTimers();
       const overlay = document.getElementById('authOverlay');
       if (!overlay || !overlay.classList.contains('active')) {
+        resetLoginToHomeTransitionState();
         document.documentElement.classList.remove('is-auth-active', 'is-home-splash-enter');
         return;
       }
       const reduced = Boolean(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
       if (immediate || reduced) {
         overlay.classList.remove('active', 'is-splash-checking', 'is-splash-exiting');
+        resetLoginToHomeTransitionState();
         document.documentElement.classList.remove('is-auth-active', 'is-home-splash-enter');
         return;
       }
       const wasChecking = overlay.classList.contains('is-splash-checking');
+      const loginForm = document.getElementById('loginForm');
+      const shell = overlay.querySelector(':scope > .login-shell');
+      const brandHead = document.getElementById('authBrandHead');
+      const isFromLoginScreen = !wasChecking && Boolean(loginForm && loginForm.style.display !== 'none' && shell && brandHead);
+
+      if (isFromLoginScreen) {
+        _clearAuthIntroTimers();
+        const formItems = Array.from(loginForm.querySelectorAll('.stagger-item'));
+        brandHead.classList.remove('is-intro-pre', 'is-intro-hold', 'is-intro-glide');
+        brandHead.style.removeProperty('animation');
+        brandHead.style.removeProperty('opacity');
+        brandHead.style.removeProperty('transform');
+        brandHead.style.removeProperty('transition');
+        loginForm.classList.remove('is-intro-hidden');
+        loginForm.style.removeProperty('opacity');
+        loginForm.style.removeProperty('transform');
+        loginForm.style.removeProperty('transition');
+        formItems.forEach((el) => {
+          el.classList.remove('apple-in', 'is-shown');
+          el.style.removeProperty('transition-delay');
+          el.style.removeProperty('animation');
+          el.style.removeProperty('opacity');
+          el.style.removeProperty('transform');
+        });
+        const frameRect = overlay.getBoundingClientRect();
+        const headRect = brandHead.getBoundingClientRect();
+        const exitDy = Math.round((frameRect.top + frameRect.height * 0.48) - (headRect.top + headRect.height * 0.5));
+        brandHead.style.setProperty('--exit-dy', exitDy + 'px');
+
+        // Phase 1 (280ms): form gently retreats while logo glides to center
+        _v3LoginToHomeTimers.push(setTimeout(() => {
+          shell.classList.add('is-login-form-exiting');
+        }, 280));
+
+        // Phase 2 (980ms): login lifts & fades while Home container + staggered sections enter
+        _v3LoginToHomeTimers.push(setTimeout(() => {
+          shell.classList.add('is-login-exiting-to-home');
+          document.documentElement.classList.add('is-login-home-entering');
+          document.documentElement.classList.remove('is-auth-active', 'is-home-splash-enter');
+          requestAnimationFrame(() => {
+            requestAnimationFrame(() => {
+              if (document.documentElement.classList.contains('is-login-home-entering')) {
+                document.documentElement.classList.add('is-login-home-revealed');
+              }
+            });
+          });
+        }, 980));
+
+        // Final cleanup after all transitions finish
+        _v3LoginToHomeTimers.push(setTimeout(() => {
+          overlay.classList.remove('active', 'is-splash-checking', 'is-splash-exiting');
+          resetLoginToHomeTransitionState();
+        }, 1880));
+        return;
+      }
+
       const waitMs = wasChecking ? Math.max(0, 750 - (Date.now() - _v3BootStartTs)) : 0;
       _v3SplashExitTimer = setTimeout(() => {
         overlay.classList.add('is-splash-exiting');
@@ -19814,6 +20172,7 @@
 
     function showAuthScreen(mode) {
       if (_v3SplashExitTimer) { clearTimeout(_v3SplashExitTimer); _v3SplashExitTimer = null; }
+      resetLoginToHomeTransitionState();
       const overlay = document.getElementById('authOverlay');
       const wasChecking = Boolean(overlay && overlay.classList.contains('is-splash-checking'));
       document.documentElement.classList.add('is-auth-active');
@@ -20270,6 +20629,7 @@
     window.resetWorkspaceStateForSwitch = resetWorkspaceStateForSwitch;
 
     function handleUnauthorizedSession(message = '') {
+      resetLoginToHomeTransitionState();
       const failedUid = currentUserId;
       resetWorkspaceStateForSwitch();
       if (failedUid) removeAccountFromVault(failedUid);
@@ -20436,12 +20796,14 @@
       if (rmBtn) rmBtn.style.display = currentAvatarUrl ? 'inline-flex' : 'none';
       syncAvatarButtons(currentUser, currentAvatarUrl);
       document.getElementById('accountSettingsModal').classList.add('active');
+      if (typeof syncOverlayScrollLock === 'function') syncOverlayScrollLock();
       pushSpaOverlayState('modal:account');
     }
 
     function closeAccountSettingsModal() {
       const el = document.getElementById('accountSettingsModal');
       if (el) el.classList.remove('active');
+      if (typeof syncOverlayScrollLock === 'function') syncOverlayScrollLock();
     }
 
     function triggerAvatarPicker() {
@@ -30637,9 +30999,17 @@
       const switcherOpen = Boolean(document.getElementById('accountSwitcherPopover')?.classList.contains('active'));
       const notifOpen = Boolean(document.getElementById('notifCenterPanel')?.classList.contains('active'));
       const serverMgrOpen = Boolean(document.getElementById('serverManagerModal')?.classList.contains('active'));
+      const sheetOpen = Boolean(
+        serverMgrOpen ||
+        document.getElementById('clipboardSyncModal')?.classList.contains('active') ||
+        document.getElementById('quickShareHubModal')?.classList.contains('active') ||
+        document.getElementById('devicesModal')?.classList.contains('active') ||
+        document.getElementById('sshTerminalModal')?.classList.contains('active') ||
+        document.getElementById('accountSettingsModal')?.classList.contains('active')
+      );
       const nonInlineSearchOpen = Boolean(typeof dockSearchOpen !== 'undefined' && dockSearchOpen && !(typeof isInlineDockSearchView === 'function' && isInlineDockSearchView(activeView)));
-      const shouldLock = viewerOpen || switcherOpen || notifOpen || serverMgrOpen || nonInlineSearchOpen;
-      const hardOverflowLock = viewerOpen || switcherOpen || notifOpen || serverMgrOpen;
+      const shouldLock = viewerOpen || switcherOpen || notifOpen || sheetOpen || nonInlineSearchOpen;
+      const hardOverflowLock = viewerOpen || switcherOpen || notifOpen || sheetOpen;
       document.documentElement.classList.toggle('is-overlay-scroll-locked', hardOverflowLock);
       document.documentElement.classList.toggle('is-dock-search-scroll-locked', nonInlineSearchOpen && !hardOverflowLock);
       if (shouldLock && !_overlayScrollLocked) {
@@ -34074,6 +34444,11 @@
         }
         const rows = await res.json();
         const devices = Array.isArray(rows) ? rows : [];
+        const dPill = document.getElementById('devicesCountPill');
+        if (dPill) {
+          dPill.textContent = String(devices.length);
+          dPill.classList.toggle('is-accent', devices.length > 0);
+        }
         if (!devices.length) {
           body.innerHTML = `<div class="t-meta">${escapeHtml(t('noDevicesFound'))}</div>`;
           return;
@@ -36739,9 +37114,9 @@
       <div class="modal-header">
         <div style="display:flex;align-items:center;gap:8px;min-width:0;">
           <span class="t-heading" id="lblServerManagerTitle">Manage Servers</span>
-          <span class="status-pill neutral tabular-nums" id="serverManagerCountPill">0</span>
+          <span class="status-pill neutral tabular-nums sheet-count-pill" id="serverManagerCountPill">0</span>
         </div>
-        <button type="button" class="icon-sm-btn" aria-label="Close" onclick="window.MyServerAndroidUI.closeServerManagerModal()">
+        <button type="button" class="icon-sm-btn sheet-close-btn" aria-label="Close" onclick="window.MyServerAndroidUI.closeServerManagerModal()">
           <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>
         </button>
       </div>
@@ -36782,10 +37157,11 @@
   <!-- Quick Share Hub Modal (Server | Phone) -->
   <div class="modal-backdrop" id="quickShareHubModal" role="dialog" aria-modal="true" aria-labelledby="lblQuickShareHubTitle" onclick="closeQuickShareHubModal()">
     <div class="modal-dialog" onclick="stopSheetProp(event)">
+      <div class="sheet-handle" aria-hidden="true"></div>
       <div class="modal-header">
         <span class="t-heading" id="lblQuickShareHubTitle">Quick Share</span>
-        <button type="button" class="icon-btn" aria-label="Close" onclick="closeQuickShareHubModal()">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>
+        <button type="button" class="icon-sm-btn sheet-close-btn" aria-label="Close" onclick="closeQuickShareHubModal()">
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>
         </button>
       </div>
       <div class="modal-body" style="display:flex;flex-direction:column;gap:12px;">
@@ -36845,10 +37221,11 @@
   <!-- Universal Clipboard & Screenshot Sync Modal -->
   <div class="modal-backdrop" id="clipboardSyncModal" role="dialog" aria-modal="true" aria-labelledby="lblClipSyncTitle" onclick="closeClipboardSyncModal()">
     <div class="modal-dialog" onclick="stopSheetProp(event)">
+      <div class="sheet-handle" aria-hidden="true"></div>
       <div class="modal-header">
         <span class="t-heading" id="lblClipSyncTitle">Clipboard Sync</span>
-        <button type="button" class="icon-btn" aria-label="Close" onclick="closeClipboardSyncModal()">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>
+        <button type="button" class="icon-sm-btn sheet-close-btn" aria-label="Close" onclick="closeClipboardSyncModal()">
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>
         </button>
       </div>
       <div class="modal-body" style="display:flex;flex-direction:column;gap:12px;">
@@ -36990,10 +37367,11 @@
   <!-- Tools SSH Terminal Modal -->
   <div class="modal-backdrop" id="sshTerminalModal" role="dialog" aria-modal="true" aria-labelledby="lblToolsSshTitle" onclick="closeSshTerminalModal()">
     <div class="modal-dialog" onclick="stopSheetProp(event)">
+      <div class="sheet-handle" aria-hidden="true"></div>
       <div class="modal-header">
         <span class="t-heading" id="lblToolsSshTitle">SSH Terminal</span>
-        <button type="button" class="icon-btn" aria-label="Close" onclick="closeSshTerminalModal()">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>
+        <button type="button" class="icon-sm-btn sheet-close-btn" aria-label="Close" onclick="closeSshTerminalModal()">
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>
         </button>
       </div>
       <div class="modal-body" style="display:flex;flex-direction:column;gap:12px;">
@@ -37090,10 +37468,12 @@
         if (el) el.disabled = !isAdm;
       });
       document.getElementById('sshTerminalModal')?.classList.add('active');
+      if (typeof syncOverlayScrollLock === 'function') syncOverlayScrollLock();
       if (isAdm) loadAdminSshConfig();
     }
     function closeSshTerminalModal() {
       document.getElementById('sshTerminalModal')?.classList.remove('active');
+      if (typeof syncOverlayScrollLock === 'function') syncOverlayScrollLock();
     }
     async function saveAdminSshConfig() {
       if (currentUserIsAdmin !== true) return;
@@ -37178,6 +37558,7 @@
       if (typeof closeMobileDrawer === 'function') closeMobileDrawer();
       switchClipboardModalTab('history');
       document.getElementById('clipboardSyncModal')?.classList.add('active');
+      if (typeof syncOverlayScrollLock === 'function') syncOverlayScrollLock();
       syncBackgroundClipboardConfig();
       loadClipboardHistory();
     }
@@ -37239,7 +37620,10 @@
       }
       if (typeof showToast === 'function') showToast(`Auto-delete set to ${mins} min`, 'ok');
     }
-    function closeClipboardSyncModal() { document.getElementById('clipboardSyncModal')?.classList.remove('active'); }
+    function closeClipboardSyncModal() {
+      document.getElementById('clipboardSyncModal')?.classList.remove('active');
+      if (typeof syncOverlayScrollLock === 'function') syncOverlayScrollLock();
+    }
 
     let remoteCtrlWs = null;
     let remoteMoveAccX = 0;
@@ -44027,7 +44411,11 @@
 
       const tasks = v3CollectLiveNotifTasks();
       const allHistory = _v3ReadNotifHistory();
-      if (pill) pill.textContent = String(allHistory.length + tasks.length);
+      if (pill) {
+        const totalCnt = allHistory.length + tasks.length;
+        pill.textContent = String(totalCnt);
+        pill.classList.toggle('is-accent', totalCnt > 0);
+      }
 
       const showTasks = (_v3NotifFilter === 'all' || _v3NotifFilter === 'active') && tasks.length > 0;
       tasksEl.style.display = showTasks ? 'flex' : 'none';
@@ -44320,12 +44708,14 @@
       const modal = document.getElementById('quickShareHubModal');
       if (!modal) { openUploadDestModal(); return; }
       modal.classList.add('active');
+      if (typeof syncOverlayScrollLock === 'function') syncOverlayScrollLock();
       switchQuickShareTab(initialTab === 'mobile' ? 'mobile' : 'upload');
     }
 
     function closeQuickShareHubModal() {
       const modal = document.getElementById('quickShareHubModal');
       if (modal) modal.classList.remove('active');
+      if (typeof syncOverlayScrollLock === 'function') syncOverlayScrollLock();
     }
 
     window._mobileShareInboxCache = {};

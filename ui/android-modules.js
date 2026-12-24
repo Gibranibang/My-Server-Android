@@ -661,7 +661,10 @@
       const store = await window.MyServerAndroidBridge.listServers();
       androidState.servers = store.servers || [];
       androidState.activeServerId = store.active_server_id || null;
-      if (countPill) countPill.textContent = String(androidState.servers.length);
+      if (countPill) {
+        countPill.textContent = String(androidState.servers.length);
+        countPill.classList.toggle('is-accent', androidState.servers.length > 0);
+      }
       updateServerIndicators();
 
       if (!androidState.servers.length) {
