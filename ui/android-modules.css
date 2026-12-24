@@ -204,6 +204,157 @@ button:active:not(:disabled):not([data-xb-bit]):not([data-xb-trig]):not(.xb-fs-b
 
 #serverManagerModal {
   z-index: 3400;
+  touch-action: none;
+  overscroll-behavior: none;
+}
+
+#serverManagerModal .modal-dialog {
+  background: var(--canvas) !important;
+  border: none !important;
+  border-radius: 28px 28px 0 0 !important;
+  box-shadow: 0 -10px 40px rgba(0, 0, 0, 0.22) !important;
+  overflow: hidden !important;
+  max-height: min(86dvh, 720px) !important;
+  display: flex !important;
+  flex-direction: column !important;
+}
+
+@media (min-width: 861px) {
+  #serverManagerModal .modal-dialog {
+    border-radius: 26px !important;
+    max-width: 460px !important;
+    box-shadow: 0 24px 60px rgba(0, 0, 0, 0.28) !important;
+  }
+  #serverManagerModal .sheet-handle {
+    display: none !important;
+  }
+}
+
+#serverManagerModal .sheet-handle {
+  width: 40px;
+  height: 4px;
+  border-radius: 999px;
+  background: var(--line-strong, rgba(20, 22, 25, 0.16));
+  margin: 10px auto 2px;
+  flex-shrink: 0;
+}
+
+html[data-theme="dark"] #serverManagerModal .sheet-handle {
+  background: rgba(255, 255, 255, 0.2);
+}
+
+#serverManagerModal .modal-header {
+  display: flex !important;
+  align-items: center !important;
+  justify-content: space-between !important;
+  gap: 10px !important;
+  padding: 12px 18px 14px !important;
+  background: var(--canvas) !important;
+  border-bottom: none !important;
+}
+
+#serverManagerModal #lblServerManagerTitle {
+  font-family: var(--font-display) !important;
+  font-size: 22px !important;
+  font-weight: 800 !important;
+  color: var(--ink) !important;
+  margin: 0 !important;
+}
+
+#serverManagerModal .modal-body {
+  background: var(--canvas) !important;
+  padding: 2px 18px 14px !important;
+  display: flex !important;
+  flex-direction: column !important;
+  gap: 12px !important;
+  overflow-y: auto !important;
+  overscroll-behavior: contain !important;
+  touch-action: pan-y !important;
+  -webkit-overflow-scrolling: touch;
+  flex: 1 1 auto !important;
+  min-height: 0 !important;
+}
+
+#serverManagerModal .server-list {
+  display: flex !important;
+  flex-direction: column !important;
+  gap: 12px !important;
+}
+
+#serverManagerModal .server-item {
+  background: var(--card) !important;
+  border: none !important;
+  border-radius: 20px !important;
+  box-shadow: var(--shadow-card) !important;
+  padding: 15px 16px !important;
+  display: flex !important;
+  flex-direction: column !important;
+  gap: 12px !important;
+}
+
+html[data-theme="dark"] #serverManagerModal .server-item {
+  border: 1px solid var(--line) !important;
+}
+
+#serverManagerModal .server-item.is-active {
+  box-shadow: 0 0 0 1.5px color-mix(in srgb, var(--brand-green) 45%, transparent), var(--shadow-card) !important;
+}
+
+#serverManagerModal .server-item-title {
+  font-family: var(--font-display) !important;
+  font-size: 16px !important;
+  font-weight: 800 !important;
+  color: var(--ink) !important;
+}
+
+#serverManagerModal .select-pill-wrap.settings-select-full,
+#serverManagerModal .settings-select {
+  background: var(--card-alt) !important;
+  border: none !important;
+  border-radius: 999px !important;
+  min-height: 40px !important;
+  box-shadow: none !important;
+}
+
+#serverManagerModal .server-item-actions {
+  display: flex !important;
+  align-items: stretch !important;
+  gap: 8px !important;
+  padding-top: 12px !important;
+  border-top: 1px solid var(--line) !important;
+  flex-wrap: nowrap !important;
+}
+
+#serverManagerModal .server-item-actions > button,
+#serverManagerModal .server-item-actions > .btn-sm {
+  flex: 1 1 0 !important;
+  min-width: 0 !important;
+  width: 100% !important;
+  min-height: 38px !important;
+  padding: 0 8px !important;
+  font-size: 12px !important;
+  font-weight: 700 !important;
+  white-space: nowrap !important;
+  overflow: hidden !important;
+  text-overflow: ellipsis !important;
+  border: none !important;
+  border-radius: 999px !important;
+  justify-content: center !important;
+  text-align: center !important;
+}
+
+#serverManagerModal .modal-footer {
+  background: var(--canvas) !important;
+  border-top: none !important;
+  padding: 10px 18px calc(16px + env(safe-area-inset-bottom)) !important;
+  gap: 10px !important;
+}
+
+#serverManagerModal .modal-footer > button {
+  min-height: 44px !important;
+  border-radius: 999px !important;
+  border: none !important;
+  font-weight: 700 !important;
 }
 
 .wizard-overlay.active {
@@ -792,7 +943,6 @@ button:active:not(:disabled):not([data-xb-bit]):not([data-xb-trig]):not(.xb-fs-b
 /* --- MyServer v1.0.1 Modern Flat-Card Harmonization for Native Android Views & Sheets --- */
 #backupView .panel-card,
 #settingsView .panel-card,
-#serverManagerModal .modal-dialog,
 #backupDestModal .modal-dialog,
 #clipboardSyncModal .modal-dialog,
 #protectedAppsModal .modal-dialog,
@@ -833,7 +983,6 @@ button:active:not(:disabled):not([data-xb-bit]):not([data-xb-trig]):not(.xb-fs-b
 
 html[data-theme="dark"] #backupView .panel-card,
 html[data-theme="dark"] #settingsView .panel-card,
-html[data-theme="dark"] #serverManagerModal .modal-dialog,
 html[data-theme="dark"] #backupDestModal .modal-dialog,
 html[data-theme="dark"] #clipboardSyncModal .modal-dialog,
 html[data-theme="dark"] #protectedAppsModal .modal-dialog,

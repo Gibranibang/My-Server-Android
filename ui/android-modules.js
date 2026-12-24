@@ -640,12 +640,14 @@
     if (typeof closeMobileDrawer === 'function') closeMobileDrawer();
     const modal = document.getElementById('serverManagerModal');
     if (modal) modal.classList.add('active');
+    if (typeof syncOverlayScrollLock === 'function') syncOverlayScrollLock();
     await refreshServerManagerList();
   }
 
   function closeServerManagerModal() {
     const modal = document.getElementById('serverManagerModal');
     if (modal) modal.classList.remove('active');
+    if (typeof syncOverlayScrollLock === 'function') syncOverlayScrollLock();
     if (androidState.lastFocusedTrigger && typeof androidState.lastFocusedTrigger.focus === 'function') {
       androidState.lastFocusedTrigger.focus();
     }
@@ -653,11 +655,13 @@
 
   async function refreshServerManagerList() {
     const container = document.getElementById('serverManagerList');
+    const countPill = document.getElementById('serverManagerCountPill');
     if (!container) return;
     try {
       const store = await window.MyServerAndroidBridge.listServers();
       androidState.servers = store.servers || [];
       androidState.activeServerId = store.active_server_id || null;
+      if (countPill) countPill.textContent = String(androidState.servers.length);
       updateServerIndicators();
 
       if (!androidState.servers.length) {
