@@ -890,6 +890,13 @@
       if (typeof window.MyServerAndroidBridge.clearSessionForServer === 'function') {
         window.MyServerAndroidBridge.clearSessionForServer(serverId);
       }
+      try {
+        const safeId = String(serverId || '').replace(/[^a-zA-Z0-9_-]/g, '_');
+        const prefix = `myserver_notif_history_v1:${safeId}:`;
+        Object.keys(localStorage).forEach((k) => {
+          if (k.startsWith(prefix)) localStorage.removeItem(k);
+        });
+      } catch (_) {}
       androidState.servers = store.servers || [];
       androidState.activeServerId = store.active_server_id || null;
       updateServerIndicators();
@@ -1016,6 +1023,9 @@
     renderLocalBackupFoldersList();
     startBackupStatusPolling();
     requestAnimationFrame(() => {
+      const bkpSvg = document.getElementById('v3BackupDotBar');
+      if (bkpSvg && typeof renderSingleDotBar === 'function') renderSingleDotBar(bkpSvg);
+      else if (typeof renderDotBars === 'function') renderDotBars();
       setTimeout(() => {
         loadBackupAll(true);
       }, 0);

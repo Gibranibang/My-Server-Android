@@ -612,6 +612,15 @@
         return { ok: false, error: 'Download to phone unavailable' };
       },
 
+      cancelTransfer() {
+        if (window.MyServerNativeAndroid && typeof window.MyServerNativeAndroid.cancelClipboardTransfer === 'function') {
+          try {
+            return JSON.parse(window.MyServerNativeAndroid.cancelClipboardTransfer() || '{}');
+          } catch (_) {}
+        }
+        return { ok: false };
+      },
+
       relayToDesktop(localPath, mode, deviceId, targetUsername, serverUrl, authToken) {
         if (window.MyServerNativeAndroid && typeof window.MyServerNativeAndroid.relayLocalItemToDesktop === 'function') {
           try {

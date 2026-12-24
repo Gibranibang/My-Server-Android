@@ -122,6 +122,8 @@ class MainActivity : TauriActivity() {
         private val sharedLocalThumbCache = LruCache<String, String>(48)
         private val sharedLocalFsExecutor = Executors.newFixedThreadPool(2)
         private val sharedLocalThumbExecutor = Executors.newSingleThreadExecutor()
+        @Volatile private var clipboardTransferCancelRequested: Boolean = false
+        @Volatile private var activeClipboardHttpConn: HttpURLConnection? = null
     }
 
     private var lastFallbackBackMs: Long = 0L
@@ -4767,24 +4769,40 @@ class MainActivity : TauriActivity() {
             return String.format(java.util.Locale.US, "%.2f GB", gb)
         }
 
-        private fun copyFileOrDirRecursive(src: File, dest: File, onBytesCopied: ((Long) -> Unit)? = null) {
+        private fun copyFileOrDirRecursive(
+            src: File,
+            dest: File,
+            onBytesCopied: ((Long) -> Unit)? = null,
+            shouldCancel: (() -> Boolean)? = null
+        ) {
+            if (shouldCancel?.invoke() == true) throw InterruptedException("Cancelled")
             if (src.isDirectory) {
                 if (!dest.exists()) dest.mkdirs()
                 val children = src.listFiles() ?: return
                 for (child in children) {
-                    copyFileOrDirRecursive(child, File(dest, child.name), onBytesCopied)
+                    if (shouldCancel?.invoke() == true) throw InterruptedException("Cancelled")
+                    copyFileOrDirRecursive(child, File(dest, child.name), onBytesCopied, shouldCancel)
                 }
             } else {
                 dest.parentFile?.mkdirs()
-                FileInputStream(src).use { inp ->
-                    FileOutputStream(dest).use { out ->
-                        val buf = ByteArray(262144)
-                        while (true) {
-                            val r = inp.read(buf)
-                            if (r <= 0) break
-                            out.write(buf, 0, r)
-                            onBytesCopied?.invoke(r.toLong())
+                var completed = false
+                try {
+                    FileInputStream(src).use { inp ->
+                        FileOutputStream(dest).use { out ->
+                            val buf = ByteArray(262144)
+                            while (true) {
+                                if (shouldCancel?.invoke() == true) throw InterruptedException("Cancelled")
+                                val r = inp.read(buf)
+                                if (r <= 0) break
+                                out.write(buf, 0, r)
+                                onBytesCopied?.invoke(r.toLong())
+                            }
                         }
+                    }
+                    completed = true
+                } finally {
+                    if (!completed) {
+                        try { if (dest.exists()) dest.delete() } catch (_: Throwable) {}
                     }
                 }
             }
@@ -4865,14 +4883,26 @@ class MainActivity : TauriActivity() {
             }
         }
 
-        private fun postClipboardProgress(pct: Int, label: String, done: Boolean, ok: Boolean) {
+        private fun postClipboardProgress(pct: Int, label: String, done: Boolean, ok: Boolean, cancelled: Boolean = false) {
             val safePct = pct.coerceIn(0, 100)
             activity.runOnUiThread {
                 try {
-                    val js = "window.__onExplorerClipboardProgress && window.__onExplorerClipboardProgress($safePct, ${JSONObject.quote(label)}, $done, $ok);"
+                    val js = "window.__onExplorerClipboardProgress && window.__onExplorerClipboardProgress($safePct, ${JSONObject.quote(label)}, $done, $ok, $cancelled);"
                     activity.activeWebView?.evaluateJavascript(js, null)
                 } catch (_: Throwable) {}
             }
+        }
+
+        @JavascriptInterface
+        fun cancelClipboardTransfer(): String {
+            clipboardTransferCancelRequested = true
+            val conn = activeClipboardHttpConn
+            if (conn != null) {
+                Thread {
+                    try { conn.disconnect() } catch (_: Throwable) {}
+                }.start()
+            }
+            return JSONObject().put("ok", true).put("cancelling", true).toString()
         }
 
         @JavascriptInterface
@@ -4886,9 +4916,11 @@ class MainActivity : TauriActivity() {
             if (!targetDir.isDirectory) {
                 return JSONObject().put("ok", false).put("error", "Destination is not a folder").toString()
             }
+            clipboardTransferCancelRequested = false
             sharedLocalFsExecutor.execute {
                 var done = 0
                 var failed = 0
+                var cancelled = false
                 val verb = if (move) "Moving" else "Copying"
                 try {
                     val arr = JSONArray(pathsJson)
@@ -4931,40 +4963,58 @@ class MainActivity : TauriActivity() {
                     }
                     postClipboardProgress(0, "$verb 0% (Phone)...", false, true)
                     for ((src, _, itemBytes) in entries) {
+                        if (clipboardTransferCancelRequested) {
+                            cancelled = true
+                            break
+                        }
                         val dest = uniqueLocalDest(targetDir, src.name)
                         try {
                             if (move) {
                                 if (src.renameTo(dest)) {
                                     copiedBytes += itemBytes
                                 } else {
-                                    copyFileOrDirRecursive(src, dest) { delta ->
+                                    copyFileOrDirRecursive(src, dest, { delta ->
                                         copiedBytes += delta
                                         emitProgress(false)
+                                    }, { clipboardTransferCancelRequested })
+                                    if (clipboardTransferCancelRequested) {
+                                        try { if (dest.isDirectory) dest.deleteRecursively() else dest.delete() } catch (_: Throwable) {}
+                                        cancelled = true
+                                        break
                                     }
                                     if (src.isDirectory) src.deleteRecursively() else src.delete()
                                 }
                             } else {
-                                copyFileOrDirRecursive(src, dest) { delta ->
+                                copyFileOrDirRecursive(src, dest, { delta ->
                                     copiedBytes += delta
                                     emitProgress(false)
-                                }
+                                }, { clipboardTransferCancelRequested })
                             }
                             done++
+                        } catch (_: InterruptedException) {
+                            try { if (dest.isDirectory) dest.deleteRecursively() else dest.delete() } catch (_: Throwable) {}
+                            cancelled = true
+                            break
                         } catch (_: Throwable) {
+                            if (clipboardTransferCancelRequested) {
+                                try { if (dest.isDirectory) dest.deleteRecursively() else dest.delete() } catch (_: Throwable) {}
+                                cancelled = true
+                                break
+                            }
                             failed++
                         }
                         emitProgress(true)
                     }
                 } catch (_: Throwable) {
-                    failed++
+                    if (clipboardTransferCancelRequested) cancelled = true else failed++
                 }
-                val ok = done > 0 && failed == 0
-                val label = if (ok) {
-                    "${if (move) "Moved" else "Copied"} $done item(s)"
-                } else {
-                    "Finished: $done ok, $failed failed"
+                val ok = !cancelled && done > 0 && failed == 0
+                val label = when {
+                    cancelled -> "Cancelled"
+                    ok -> "${if (move) "Moved" else "Copied"} $done item(s)"
+                    else -> "Finished: $done ok, $failed failed"
                 }
-                postClipboardProgress(if (ok) 100 else 0, label, true, ok)
+                postClipboardProgress(if (ok) 100 else 0, label, true, ok, cancelled)
                 activity.runOnUiThread {
                     try { Toast.makeText(activity, label, Toast.LENGTH_SHORT).show() } catch (_: Throwable) {}
                 }
@@ -5239,6 +5289,7 @@ class MainActivity : TauriActivity() {
                     setRequestProperty("Content-Type", "multipart/form-data; boundary=$boundary")
                 }
                 conn = activeConn
+                activeClipboardHttpConn = activeConn
                 val safeName = file.name.replace("\"", "_")
                 val mime = resolveMimeTypeForFile(file).let { if (it == "*/*") "application/octet-stream" else it }
                 val head = buildString {
@@ -5258,6 +5309,10 @@ class MainActivity : TauriActivity() {
                     FileInputStream(file).use { fis ->
                         val buf = ByteArray(65536)
                         while (true) {
+                            if (clipboardTransferCancelRequested) {
+                                try { activeConn.disconnect() } catch (_: Exception) {}
+                                return false to "Cancelled"
+                            }
                             val r = fis.read(buf)
                             if (r <= 0) break
                             os.write(buf, 0, r)
@@ -5274,8 +5329,9 @@ class MainActivity : TauriActivity() {
                 } catch (_: Exception) { "{}" }
                 (code in 200..299) to body
             } catch (ex: Exception) {
-                false to (ex.message ?: "Upload failed")
+                false to (if (clipboardTransferCancelRequested) "Cancelled" else (ex.message ?: "Upload failed"))
             } finally {
+                if (activeClipboardHttpConn === conn) activeClipboardHttpConn = null
                 try { conn?.disconnect() } catch (_: Exception) {}
             }
         }
@@ -5294,6 +5350,9 @@ class MainActivity : TauriActivity() {
             var errCount = 0
             val children = dir.listFiles() ?: return 0 to 0
             for (child in children) {
+                if (clipboardTransferCancelRequested) {
+                    return okCount to errCount
+                }
                 if (child.isDirectory) {
                     val (o, e) = uploadDirRecursiveToServer(baseUrl, token, child, targetRel, onBytesSent)
                     okCount += o; errCount += e
@@ -5324,9 +5383,11 @@ class MainActivity : TauriActivity() {
                 return JSONObject().put("ok", false).put("error", "Missing server connection or auth token").toString()
             }
             val cleanDest = serverDestPath.trim().replace('\\', '/').trim('/')
+            clipboardTransferCancelRequested = false
             Thread {
                 var okItems = 0
                 var failItems = 0
+                var cancelled = false
                 val deletedSources = JSONArray()
                 try {
                     val arr = JSONArray(pathsJson)
@@ -5364,13 +5425,17 @@ class MainActivity : TauriActivity() {
                     }
                     postClipboardProgress(0, "$verb 0% to Server...", false, true)
                     for ((src, rootFile) in entries) {
+                        if (clipboardTransferCancelRequested) {
+                            cancelled = true
+                            break
+                        }
                         val success: Boolean
                         if (src.isDirectory) {
                             val (o, e) = uploadDirRecursiveToServer(baseUrl, token, src, cleanDest) { delta ->
                                 sentBytes += delta
                                 emitProgress(false)
                             }
-                            success = (e == 0 && (o > 0 || (src.listFiles()?.isEmpty() == true)))
+                            success = !clipboardTransferCancelRequested && (e == 0 && (o > 0 || (src.listFiles()?.isEmpty() == true)))
                         } else {
                             val qPath = URLEncoder.encode(cleanDest, "UTF-8")
                             val qName = URLEncoder.encode(src.name, "UTF-8")
@@ -5379,6 +5444,10 @@ class MainActivity : TauriActivity() {
                                 emitProgress(false)
                             }
                             success = ok
+                        }
+                        if (clipboardTransferCancelRequested) {
+                            cancelled = true
+                            break
                         }
                         if (success) {
                             okItems++
@@ -5392,12 +5461,18 @@ class MainActivity : TauriActivity() {
                         emitProgress(true)
                     }
                 } catch (_: Exception) {
-                    failItems++
+                    if (clipboardTransferCancelRequested) cancelled = true else failItems++
                 }
-                val upOk = okItems > 0 && failItems == 0
-                postClipboardProgress(if (upOk) 100 else 0, if (upOk) "${if (deleteSourceAfter) "Moved" else "Uploaded"} $okItems item(s)" else "Failed: $failItems error(s)", true, upOk)
+                val upOk = !cancelled && okItems > 0 && failItems == 0
+                val upLabel = when {
+                    cancelled -> "Cancelled"
+                    upOk -> "${if (deleteSourceAfter) "Moved" else "Uploaded"} $okItems item(s)"
+                    else -> "Failed: $failItems error(s)"
+                }
+                postClipboardProgress(if (upOk) 100 else 0, upLabel, true, upOk, cancelled)
                 val detailJson = JSONObject().apply {
-                    put("ok", okItems > 0 && failItems == 0)
+                    put("ok", upOk)
+                    put("cancelled", cancelled)
                     put("direction", "phone_to_server")
                     put("done", okItems)
                     put("failed", failItems)
@@ -5444,9 +5519,11 @@ class MainActivity : TauriActivity() {
             if (baseUrl.isEmpty() || token.isEmpty()) {
                 return JSONObject().put("ok", false).put("error", "Missing server connection or auth token").toString()
             }
+            clipboardTransferCancelRequested = false
             Thread {
                 var okItems = 0
                 var failItems = 0
+                var cancelled = false
                 val downloadedPaths = JSONArray()
                 try {
                     val arr = JSONArray(itemsJson)
@@ -5481,6 +5558,10 @@ class MainActivity : TauriActivity() {
                     }
                     postClipboardProgress(0, "Copying 0% to Phone...", false, true)
                     for (i in 0 until arr.length()) {
+                        if (clipboardTransferCancelRequested) {
+                            cancelled = true
+                            break
+                        }
                         val obj = arr.optJSONObject(i) ?: continue
                         val relPath = obj.optString("relative_path", "").trim()
                         val rawName = obj.optString("name", relPath.substringAfterLast('/')).trim()
@@ -5497,6 +5578,7 @@ class MainActivity : TauriActivity() {
                                 readTimeout = 300000
                                 setRequestProperty("Authorization", "Bearer $token")
                             }
+                            activeClipboardHttpConn = conn
                             if (conn.responseCode in 200..299) {
                                 if (totalExpectedBytes <= 0L && conn.contentLengthLong > 0L) {
                                     dynamicDenom = maxOf(dynamicDenom, downloadedBytes + conn.contentLengthLong)
@@ -5505,6 +5587,9 @@ class MainActivity : TauriActivity() {
                                     FileOutputStream(tmpFile).use { out ->
                                         val buf = ByteArray(65536)
                                         while (true) {
+                                            if (clipboardTransferCancelRequested) {
+                                                throw InterruptedException("Cancelled")
+                                            }
                                             val r = inp.read(buf)
                                             if (r <= 0) break
                                             out.write(buf, 0, r)
@@ -5512,6 +5597,11 @@ class MainActivity : TauriActivity() {
                                             emitProgress(false)
                                         }
                                     }
+                                }
+                                if (clipboardTransferCancelRequested) {
+                                    try { tmpFile.delete() } catch (_: Exception) {}
+                                    cancelled = true
+                                    break
                                 }
                                 if (tmpFile.renameTo(destFile)) {
                                     okItems++
@@ -5523,21 +5613,36 @@ class MainActivity : TauriActivity() {
                             } else {
                                 failItems++
                             }
-                        } catch (_: Exception) {
-                            failItems++
+                        } catch (_: InterruptedException) {
+                            cancelled = true
                             try { tmpFile.delete() } catch (_: Exception) {}
+                            break
+                        } catch (_: Exception) {
+                            try { tmpFile.delete() } catch (_: Exception) {}
+                            if (clipboardTransferCancelRequested) {
+                                cancelled = true
+                                break
+                            }
+                            failItems++
                         } finally {
+                            if (activeClipboardHttpConn === conn) activeClipboardHttpConn = null
                             try { conn?.disconnect() } catch (_: Exception) {}
                         }
                         emitProgress(true)
                     }
                 } catch (_: Exception) {
-                    failItems++
+                    if (clipboardTransferCancelRequested) cancelled = true else failItems++
                 }
-                val dlOk = okItems > 0 && failItems == 0
-                postClipboardProgress(if (dlOk) 100 else 0, if (dlOk) "Saved $okItems item(s) to Phone" else "Failed: $failItems error(s)", true, dlOk)
+                val dlOk = !cancelled && okItems > 0 && failItems == 0
+                val dlLabel = when {
+                    cancelled -> "Cancelled"
+                    dlOk -> "Saved $okItems item(s) to Phone"
+                    else -> "Failed: $failItems error(s)"
+                }
+                postClipboardProgress(if (dlOk) 100 else 0, dlLabel, true, dlOk, cancelled)
                 val detailJson = JSONObject().apply {
-                    put("ok", okItems > 0 && failItems == 0)
+                    put("ok", dlOk)
+                    put("cancelled", cancelled)
                     put("direction", "server_to_phone")
                     put("done", okItems)
                     put("failed", failItems)
