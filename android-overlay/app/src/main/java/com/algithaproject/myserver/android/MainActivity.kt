@@ -20,8 +20,11 @@ import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
+import android.media.AudioFormat
 import android.media.AudioManager
+import android.media.AudioRecord
 import android.media.MediaMetadataRetriever
+import android.media.MediaRecorder
 import android.media.ThumbnailUtils
 import android.hardware.Sensor
 import android.hardware.SensorEvent
@@ -322,6 +325,10 @@ class MainActivity : TauriActivity() {
     private var audioDeviceCb: AudioDeviceCallback? = null
     private val audioOutputHandler = Handler(Looper.getMainLooper())
     private val audioOutputNotifyDebouncer = Runnable { notifyWebViewAudioOutputChanged() }
+    @Volatile private var nativeCalCapturing: Boolean = false
+    @Volatile private var nativeCalAbortRequested: Boolean = false
+    @Volatile private var nativeCalThread: Thread? = null
+    @Volatile private var lastNativeCalPayloadJson: String = ""
     private var backCallbackRegistered: Boolean = false
     private var customFullscreenView: View? = null
     private var customFullscreenContainer: FrameLayout? = null
@@ -1502,7 +1509,164 @@ class MainActivity : TauriActivity() {
         }
     }
 
+    private fun stopNativeCalCaptureInternal() {
+        nativeCalAbortRequested = true
+        val t = nativeCalThread
+        nativeCalThread = null
+        if (t != null) {
+            try { t.interrupt() } catch (_: Throwable) {}
+        }
+        nativeCalCapturing = false
+    }
+
+    private fun startNativeCalCaptureInternal(calId: String, durationMs: Int): Boolean {
+        val hasPerm = ContextCompat.checkSelfPermission(
+            this,
+            Manifest.permission.RECORD_AUDIO
+        ) == PackageManager.PERMISSION_GRANTED
+        if (!hasPerm) return false
+        stopNativeCalCaptureInternal()
+        lastNativeCalPayloadJson = ""
+        val safeDurMs = durationMs.coerceIn(1500, 12000)
+        nativeCalAbortRequested = false
+        nativeCalCapturing = true
+        val thread = Thread({
+            var ar: AudioRecord? = null
+            var chosenSr = 0
+            try {
+                val unprocessedSrc = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                    MediaRecorder.AudioSource.UNPROCESSED
+                } else {
+                    MediaRecorder.AudioSource.MIC
+                }
+                val candidates = listOf(
+                    Pair(unprocessedSrc, 16000),
+                    Pair(MediaRecorder.AudioSource.MIC, 16000),
+                    Pair(MediaRecorder.AudioSource.MIC, 44100),
+                    Pair(MediaRecorder.AudioSource.MIC, 48000)
+                )
+                for ((src, sr) in candidates) {
+                    if (nativeCalAbortRequested) break
+                    val minBuf = try {
+                        AudioRecord.getMinBufferSize(sr, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
+                    } catch (_: Throwable) {
+                        -1
+                    }
+                    if (minBuf <= 0) continue
+                    val bufBytes = maxOf(minBuf * 2, sr)
+                    val rec = try {
+                        AudioRecord(src, sr, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, bufBytes)
+                    } catch (_: Throwable) {
+                        null
+                    }
+                    if (rec != null && rec.state == AudioRecord.STATE_INITIALIZED) {
+                        ar = rec
+                        chosenSr = sr
+                        break
+                    } else {
+                        try { rec?.release() } catch (_: Throwable) {}
+                    }
+                }
+                if (nativeCalAbortRequested || isFinishing || isDestroyed) return@Thread
+                if (ar == null || chosenSr <= 0) {
+                    val qId = JSONObject.quote(calId)
+                    val qErr = JSONObject.quote("AudioRecord init failed")
+                    activeWebView?.post {
+                        try {
+                            activeWebView?.evaluateJavascript(
+                                "window.MusicPlayerUI && window.MusicPlayerUI.onNativeCalAudioError && window.MusicPlayerUI.onNativeCalAudioError($qId, $qErr);",
+                                null
+                            )
+                        } catch (_: Throwable) {}
+                    }
+                    return@Thread
+                }
+                val targetSamples = ((chosenSr.toLong() * safeDurMs.toLong()) / 1000L).toInt()
+                val readChunkShorts = maxOf(512, minOf(2048, chosenSr / 10))
+                val shortBuf = ShortArray(readChunkShorts)
+                val pcmOut = ByteArrayOutputStream(targetSamples * 2)
+                val startEsts = ArrayList<Double>(64)
+                var totalSamples = 0
+                ar.startRecording()
+                while (totalSamples < targetSamples && !nativeCalAbortRequested && !isFinishing && !isDestroyed) {
+                    val toRead = minOf(shortBuf.size, targetSamples - totalSamples)
+                    val n = ar.read(shortBuf, 0, toRead)
+                    if (n < 0) break
+                    if (n == 0) {
+                        try { Thread.sleep(5L) } catch (_: InterruptedException) { break }
+                        continue
+                    }
+                    val byteChunk = ByteArray(n * 2)
+                    for (i in 0 until n) {
+                        val s = shortBuf[i].toInt()
+                        byteChunk[i * 2] = (s and 0xFF).toByte()
+                        byteChunk[i * 2 + 1] = ((s shr 8) and 0xFF).toByte()
+                    }
+                    pcmOut.write(byteChunk, 0, byteChunk.size)
+                    totalSamples += n
+                    startEsts.add(System.currentTimeMillis().toDouble() - (totalSamples.toDouble() * 1000.0 / chosenSr.toDouble()))
+                }
+                if (nativeCalAbortRequested || isFinishing || isDestroyed) return@Thread
+                if (totalSamples <= 0 || startEsts.isEmpty()) {
+                    val qId = JSONObject.quote(calId)
+                    val qErr = JSONObject.quote("No microphone samples captured")
+                    activeWebView?.post {
+                        try {
+                            activeWebView?.evaluateJavascript(
+                                "window.MusicPlayerUI && window.MusicPlayerUI.onNativeCalAudioError && window.MusicPlayerUI.onNativeCalAudioError($qId, $qErr);",
+                                null
+                            )
+                        } catch (_: Throwable) {}
+                    }
+                    return@Thread
+                }
+                startEsts.sort()
+                val recStartWallMs = startEsts[startEsts.size / 2]
+                val b64 = Base64.encodeToString(pcmOut.toByteArray(), Base64.NO_WRAP)
+                lastNativeCalPayloadJson = JSONObject()
+                    .put("calId", calId)
+                    .put("sampleRate", chosenSr)
+                    .put("startWallMs", recStartWallMs)
+                    .put("pcm16B64", b64)
+                    .toString()
+                val qId = JSONObject.quote(calId)
+                activeWebView?.post {
+                    try {
+                        activeWebView?.evaluateJavascript(
+                            "window.MusicPlayerUI && window.MusicPlayerUI.onNativeCalAudioReady && window.MusicPlayerUI.onNativeCalAudioReady($qId);",
+                            null
+                        )
+                    } catch (_: Throwable) {}
+                }
+            } catch (e: Throwable) {
+                if (!nativeCalAbortRequested && !isFinishing && !isDestroyed) {
+                    val qId = JSONObject.quote(calId)
+                    val qErr = JSONObject.quote(e.message ?: "Native mic error")
+                    activeWebView?.post {
+                        try {
+                            activeWebView?.evaluateJavascript(
+                                "window.MusicPlayerUI && window.MusicPlayerUI.onNativeCalAudioError && window.MusicPlayerUI.onNativeCalAudioError($qId, $qErr);",
+                                null
+                            )
+                        } catch (_: Throwable) {}
+                    }
+                }
+            } finally {
+                try { ar?.stop() } catch (_: Throwable) {}
+                try { ar?.release() } catch (_: Throwable) {}
+                nativeCalCapturing = false
+                if (nativeCalThread === Thread.currentThread()) {
+                    nativeCalThread = null
+                }
+            }
+        }, "MyServer-CalMic")
+        nativeCalThread = thread
+        thread.start()
+        return true
+    }
+
     override fun onPause() {
+        stopNativeCalCaptureInternal()
         stopGyroSteerSensor()
         stopAirMouseSensor()
         releaseRemotePowerLocks()
@@ -1561,6 +1725,7 @@ class MainActivity : TauriActivity() {
     }
 
     override fun onDestroy() {
+        stopNativeCalCaptureInternal()
         unregisterNetworkRouteTracker()
         unregisterAudioOutputTracker()
         pendingWebPermissionRequest = null
@@ -3671,6 +3836,23 @@ class MainActivity : TauriActivity() {
                     } catch (_: Throwable) {}
                 }
             }
+        }
+
+        @JavascriptInterface
+        fun startNativeCalCapture(calId: String, durationMs: Int): Boolean {
+            return activity.startNativeCalCaptureInternal(calId, durationMs)
+        }
+
+        @JavascriptInterface
+        fun stopNativeCalCapture() {
+            activity.stopNativeCalCaptureInternal()
+        }
+
+        @JavascriptInterface
+        fun takeNativeCalAudioPayload(): String {
+            val p = activity.lastNativeCalPayloadJson
+            activity.lastNativeCalPayloadJson = ""
+            return p
         }
 
         @JavascriptInterface
