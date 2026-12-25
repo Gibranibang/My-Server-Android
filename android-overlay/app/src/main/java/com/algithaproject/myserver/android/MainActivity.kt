@@ -2926,6 +2926,7 @@ class MainActivity : TauriActivity() {
                 "application/octet-stream"
             }
             val fileLen = target.length()
+            val etag = "\"${fileLen.toString(16)}-${target.lastModified().toString(16)}\""
             val rangeHeader = requestHeaders?.entries?.firstOrNull {
                 it.key.equals("Range", ignoreCase = true)
             }?.value?.trim()
@@ -2963,7 +2964,8 @@ class MainActivity : TauriActivity() {
                     val headers416 = mapOf(
                         "Accept-Ranges" to "bytes",
                         "Content-Range" to "bytes */$fileLen",
-                        "Cache-Control" to "no-store",
+                        "ETag" to etag,
+                        "Cache-Control" to "private, max-age=3600",
                         "Access-Control-Allow-Origin" to "*"
                     )
                     return WebResourceResponse(
@@ -3011,18 +3013,34 @@ class MainActivity : TauriActivity() {
                     "Accept-Ranges" to "bytes",
                     "Content-Range" to "bytes $start-$end/$fileLen",
                     "Content-Length" to contentLen.toString(),
-                    "Cache-Control" to "no-store",
+                    "ETag" to etag,
+                    "Cache-Control" to "private, max-age=3600",
                     "Access-Control-Allow-Origin" to "*"
                 )
-                return WebResourceResponse(mime, null, 206, "Partial Content", headers206, boundedStream)
+                return WebResourceResponse(
+                    mime,
+                    null,
+                    206,
+                    "Partial Content",
+                    headers206,
+                    java.io.BufferedInputStream(boundedStream, 65536)
+                )
             }
             val headers = mapOf(
                 "Accept-Ranges" to "bytes",
                 "Content-Length" to fileLen.toString(),
-                "Cache-Control" to "no-store",
+                "ETag" to etag,
+                "Cache-Control" to "private, max-age=3600",
                 "Access-Control-Allow-Origin" to "*"
             )
-            WebResourceResponse(mime, null, 200, "OK", headers, java.io.FileInputStream(target))
+            WebResourceResponse(
+                mime,
+                null,
+                200,
+                "OK",
+                headers,
+                java.io.BufferedInputStream(java.io.FileInputStream(target), 65536)
+            )
         } catch (_: Throwable) {
             errResp(500, "Unable to read local file")
         }
