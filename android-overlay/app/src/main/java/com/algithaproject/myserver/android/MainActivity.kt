@@ -951,6 +951,7 @@ class MainActivity : TauriActivity() {
             onBackPressedDispatcher.addCallback(this, gamepadBackCallback)
         }
         webView.settings.textZoom = 100
+        webView.settings.mixedContentMode = android.webkit.WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
         webView.overScrollMode = View.OVER_SCROLL_NEVER
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             try {
