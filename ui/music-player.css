@@ -222,9 +222,60 @@ html[data-theme="light"] #musicPlayerOverlay .phone-np .home-indicator {
   display: flex;
 }
 
+#musicPlayerOverlay.is-direct-np {
+  background: transparent;
+}
+#musicPlayerOverlay.is-direct-np #phone-p1,
+#musicPlayerOverlay.is-direct-np #phone-p3,
+#musicPlayerOverlay.is-direct-np #phone-settings {
+  display: none !important;
+}
+
+#musicPlayerOverlay .phone.is-under-p2 {
+  display: flex;
+  transition: transform 360ms cubic-bezier(0.32, 0.72, 0, 1), filter 360ms ease;
+}
+#musicPlayerOverlay .phone.is-under-p2.is-p2-open {
+  transform: scale(0.972);
+  filter: brightness(0.84);
+  pointer-events: none;
+}
+
 #musicPlayerOverlay .phone-np {
   margin-top: 0;
   background: #09080F;
+}
+
+#musicPlayerOverlay #phone-p2 {
+  position: fixed;
+  inset: 0;
+  z-index: 25;
+  display: flex;
+  visibility: hidden;
+  pointer-events: none;
+  transform: translate3d(0, 100%, 0);
+  opacity: 0.96;
+  border-radius: 28px 28px 0 0;
+  will-change: transform, border-radius;
+  transition:
+    transform 320ms cubic-bezier(0.32, 0.72, 0, 1),
+    border-radius 320ms cubic-bezier(0.32, 0.72, 0, 1),
+    visibility 0s linear 320ms;
+}
+#musicPlayerOverlay #phone-p2.is-focused {
+  visibility: visible;
+  pointer-events: auto;
+  transform: translate3d(0, 0, 0);
+  opacity: 1;
+  border-radius: 0;
+  transition:
+    transform 380ms cubic-bezier(0.32, 0.72, 0, 1),
+    border-radius 380ms cubic-bezier(0.32, 0.72, 0, 1),
+    visibility 0s;
+}
+#musicPlayerOverlay #phone-p2.is-p2-dragging {
+  transition: none !important;
+  border-radius: 24px 24px 0 0;
 }
 
 /* Hide fake phone chrome (status bar & home indicator) */
@@ -256,7 +307,7 @@ html[data-theme="light"] #musicPlayerOverlay .phone-np .home-indicator {
   overscroll-behavior: contain;
   -webkit-overflow-scrolling: touch;
   scrollbar-width: none;
-  padding: 0 20px calc(106px + env(safe-area-inset-bottom));
+  padding: calc(74px + env(safe-area-inset-top)) 20px calc(106px + env(safe-area-inset-bottom));
 }
 #musicPlayerOverlay #phone-p1.has-mini-bar .p1-scroll {
   padding-bottom: calc(168px + env(safe-area-inset-bottom));
@@ -268,7 +319,7 @@ html[data-theme="light"] #musicPlayerOverlay .phone-np .home-indicator {
   top: 0;
   left: 0;
   right: 0;
-  height: calc(92px + env(safe-area-inset-top));
+  height: calc(80px + env(safe-area-inset-top));
   z-index: 7;
   pointer-events: none;
   opacity: 0;
@@ -348,14 +399,22 @@ html[data-theme="light"] #musicPlayerOverlay .p1-top-scrim {
 
 /* ==================== PHONE 1: HOME ==================== */
 #musicPlayerOverlay .p1-header {
-  position: sticky;
+  position: fixed;
   top: 0;
+  left: 0;
+  right: 0;
   z-index: 9;
+  width: 100%;
+  max-width: 720px;
+  margin: 0 auto;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: calc(18px + env(safe-area-inset-top)) 0 12px;
-  margin-bottom: 6px;
+  padding: calc(14px + env(safe-area-inset-top)) 20px 10px;
+  pointer-events: none;
+}
+#musicPlayerOverlay .p1-header button {
+  pointer-events: auto;
 }
 #musicPlayerOverlay .p1-avatar {
   width: 44px;
@@ -382,12 +441,13 @@ html[data-theme="light"] #musicPlayerOverlay .p1-top-scrim {
 }
 
 #musicPlayerOverlay .p1-greeting {
-  margin: 0 0 18px;
-  font-size: 31px;
-  font-weight: 500;
-  letter-spacing: -0.025em;
-  line-height: 1.1;
-  color: #FFFFFF;
+  margin: 4px 0 16px;
+  font-family: var(--font-doto), 'Doto', ui-monospace, monospace;
+  font-size: 25px;
+  font-weight: 800;
+  letter-spacing: -0.015em;
+  line-height: 1.15;
+  color: var(--ink);
 }
 
 /* My-Server Borderless Segmented Bar (Server | Phone) */
@@ -492,6 +552,7 @@ html[data-theme="dark"] #musicPlayerOverlay .ms-segmented-bar {
   gap: 12px;
   margin: 0 -20px;
   padding: 0 20px;
+  scroll-padding-inline: 20px;
   overflow-x: auto;
   scroll-snap-type: x mandatory;
   scrollbar-width: none;
@@ -500,9 +561,9 @@ html[data-theme="dark"] #musicPlayerOverlay .ms-segmented-bar {
 #musicPlayerOverlay .curated-rail::-webkit-scrollbar { display: none; }
 #musicPlayerOverlay .discover-card {
   position: relative;
-  flex: 0 0 min(308px, calc(100vw - 56px));
+  flex: 0 0 min(296px, calc(100vw - 68px));
   min-width: 0;
-  height: 158px;
+  height: 152px;
   border-radius: 22px;
   background: linear-gradient(135deg, #D9A9F5 0%, #CC9DED 55%, #C18FE9 100%);
   overflow: hidden;
@@ -530,7 +591,7 @@ html[data-theme="dark"] #musicPlayerOverlay .ms-segmented-bar {
 #musicPlayerOverlay .dc-copy {
   position: relative;
   z-index: 2;
-  padding: 18px 0 16px 18px;
+  padding: 18px 0 16px 20px;
   display: flex;
   flex-direction: column;
   justify-content: space-between;
@@ -538,7 +599,7 @@ html[data-theme="dark"] #musicPlayerOverlay .ms-segmented-bar {
 }
 #musicPlayerOverlay .discover-card.no-portrait .dc-copy {
   width: 100%;
-  padding: 18px 18px 16px 18px;
+  padding: 18px 20px 16px 20px;
 }
 #musicPlayerOverlay .dc-title {
   font-size: 17px;
@@ -551,19 +612,23 @@ html[data-theme="dark"] #musicPlayerOverlay .ms-segmented-bar {
 }
 #musicPlayerOverlay .dc-sub {
   margin: 4px 0 0;
-  font-size: 11.5px;
+  font-size: 12px;
   line-height: 1.38;
   color: #2B1F38;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
 }
 #musicPlayerOverlay .dc-actions {
   display: flex;
   align-items: center;
-  gap: 12px;
-  margin-top: 8px;
+  gap: 10px;
+  margin-top: 10px;
 }
 #musicPlayerOverlay .dc-play {
-  width: 44px;
-  height: 44px;
+  width: 42px;
+  height: 42px;
   border-radius: 50%;
   background: var(--dc-play);
   color: #FFFFFF;
@@ -577,6 +642,9 @@ html[data-theme="dark"] #musicPlayerOverlay .ms-segmented-bar {
   transform: scale(0.92) !important;
 }
 #musicPlayerOverlay .dc-icon {
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
   color: #1B1224;
   display: inline-flex;
   align-items: center;
@@ -1738,6 +1806,7 @@ html[data-theme="light"] #musicPlayerOverlay .p1-mini-bar {
     align-items: center;
     justify-content: center;
   }
+  #musicPlayerOverlay .p1-header,
   #musicPlayerOverlay .p1-scroll,
   #musicPlayerOverlay .p3-scroll {
     padding-left: 112px;

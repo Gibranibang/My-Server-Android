@@ -13324,12 +13324,18 @@
       z-index: 2600;
       background: var(--scrim);
       opacity: 0;
+      visibility: hidden;
       pointer-events: none;
       touch-action: none;
       overscroll-behavior: none;
-      transition: opacity 220ms var(--ease-standard);
+      transition: opacity 260ms cubic-bezier(0.32, 0.72, 0, 1), visibility 0s linear 260ms;
     }
-    .notif-backdrop.active { opacity: 1; pointer-events: auto; }
+    .notif-backdrop.active {
+      opacity: 1;
+      visibility: visible;
+      pointer-events: auto;
+      transition: opacity 280ms cubic-bezier(0.32, 0.72, 0, 1), visibility 0s;
+    }
     .notif-panel {
       position: fixed;
       left: 0;
@@ -13344,14 +13350,25 @@
       display: flex;
       flex-direction: column;
       gap: 12px;
-      transform: translate3d(0, 102%, 0);
+      transform: translate3d(0, 100%, 0);
       opacity: 0;
+      visibility: hidden;
       pointer-events: none;
+      will-change: transform, opacity;
       overscroll-behavior: contain;
       touch-action: none;
-      transition: transform 280ms var(--ease-standard), opacity 220ms var(--ease-standard);
+      transition: transform 280ms cubic-bezier(0.32, 0.72, 0, 1), opacity 220ms ease, visibility 0s linear 280ms;
     }
-    .notif-panel.active { transform: translate3d(0, 0, 0); opacity: 1; pointer-events: auto; }
+    .notif-panel.active {
+      transform: translate3d(0, 0, 0);
+      opacity: 1;
+      visibility: visible;
+      pointer-events: auto;
+      transition: transform 360ms cubic-bezier(0.32, 0.72, 0, 1), opacity 240ms ease, visibility 0s;
+    }
+    .notif-panel.is-dragging {
+      transition: none !important;
+    }
     @media (min-width: 880px) {
       .notif-panel {
         top: 16px;
@@ -13386,7 +13403,64 @@
       position: relative;
       text-align: left;
     }
-    .notif-item-row { display: flex; align-items: center; gap: 10px; min-width: 0; }
+    .notif-item-row { display: flex; align-items: center; gap: 10px; min-width: 0; width: 100%; }
+    .notif-item-main {
+      flex: 1 1 auto;
+      min-width: 0;
+      max-width: 100%;
+      overflow: hidden;
+      background: transparent;
+      border: none;
+      padding: 0;
+      text-align: left;
+      color: inherit;
+      display: flex;
+      gap: 10px;
+      align-items: center;
+      cursor: pointer;
+      transition: transform 160ms var(--ease-standard);
+    }
+    .notif-item-text {
+      flex: 1 1 auto;
+      min-width: 0;
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+    .notif-item-title {
+      display: -webkit-box;
+      -webkit-box-orient: vertical;
+      -webkit-line-clamp: 2;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      overflow-wrap: anywhere;
+      word-break: break-word;
+      line-height: 1.32;
+      padding-right: 2px;
+    }
+    .notif-item-msg {
+      display: -webkit-box;
+      -webkit-box-orient: vertical;
+      -webkit-line-clamp: 2;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      overflow-wrap: anywhere;
+      word-break: break-word;
+      line-height: 1.35;
+    }
+    .notif-item-meta-row {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      margin-top: 2px;
+      min-width: 0;
+    }
+    .notif-item-time {
+      font-size: 11px;
+      opacity: 0.72;
+      white-space: nowrap;
+    }
     .notif-item-icon {
       width: 34px;
       height: 34px;
@@ -13414,8 +13488,8 @@
       font-size: 10px;
       font-weight: 800;
       font-variant-numeric: tabular-nums;
-      margin-left: 6px;
-      vertical-align: middle;
+      margin-left: 0;
+      flex-shrink: 0;
     }
     .notif-item-chevron { color: var(--ink-muted); opacity: 0.65; flex-shrink: 0; align-self: center; }
     .notif-badge-dot { width: 8px; height: 8px; }
@@ -13738,10 +13812,44 @@
       transition: none !important;
     }
     .notif-item-card.is-swipe-returning {
-      transition: transform 220ms var(--ease-standard), opacity 220ms var(--ease-standard);
+      transition: transform 280ms cubic-bezier(0.32, 0.72, 0, 1), opacity 220ms ease !important;
     }
     .notif-item-card.is-swipe-dismissing {
-      transition: transform 200ms var(--ease-standard), opacity 180ms ease;
+      transition: transform 240ms cubic-bezier(0.32, 0.72, 0, 1), opacity 200ms ease !important;
+      pointer-events: none;
+    }
+    .notif-item-card.is-collapsing {
+      transition: height 220ms cubic-bezier(0.32, 0.72, 0, 1), padding-top 220ms cubic-bezier(0.32, 0.72, 0, 1), padding-bottom 220ms cubic-bezier(0.32, 0.72, 0, 1), margin-bottom 220ms cubic-bezier(0.32, 0.72, 0, 1), opacity 160ms ease !important;
+      overflow: hidden !important;
+      pointer-events: none;
+    }
+    @keyframes notifCardIn {
+      from { opacity: 0; transform: translate3d(0, 14px, 0) scale(0.985); }
+      to { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
+    }
+    .notif-item-card.is-entering,
+    .notif-task-card.is-entering,
+    .notif-empty-state.is-entering {
+      animation: notifCardIn 300ms cubic-bezier(0.32, 0.72, 0, 1) both;
+      animation-delay: calc(var(--ni, 0) * 45ms);
+    }
+    @keyframes notifCountPop {
+      0% { transform: scale(0.84); }
+      55% { transform: scale(1.08); }
+      100% { transform: scale(1); }
+    }
+    #notifCenterCountPill.is-pop {
+      animation: notifCountPop 280ms var(--ease-spring);
+    }
+    #notifFilterStrip .chip-btn,
+    .notif-dismiss-btn,
+    #notifCenterPanel .sheet-close-btn {
+      transition: background 180ms var(--ease-standard), color 180ms var(--ease-standard), transform 160ms var(--ease-standard);
+    }
+    #notifFilterStrip .chip-btn:active,
+    .notif-dismiss-btn:active,
+    #notifCenterPanel .sheet-close-btn:active {
+      transform: scale(0.95);
     }
     .notif-progress-track { width: 100%; min-width: 0; height: 22px; display: flex; align-items: center; overflow: hidden; flex-shrink: 0; }
     .notif-progress-track .dot-bar-svg { width: 100%; height: 22px; display: block; flex: 1 1 auto; min-width: 0; }
@@ -14105,7 +14213,7 @@
     .switch-server-link { border: none; background: transparent; color: var(--ink-muted); font-size: 13px; font-weight: 600; cursor: pointer; padding: 6px 10px; }
     .switch-server-link.is-accent { color: var(--brand-green); }
     @media (prefers-reduced-motion: reduce) {
-      .notif-backdrop, .notif-panel, .brand-head.is-intro-glide, .brand-head.is-intro-hold, .brand-head, #loginForm .apple-in, .auth-submit-btn, #authOverlay > .login-shell, #authOverlay > .login-shell #loginForm, #authOverlay > .login-shell #authBrandHead, html.is-login-home-entering #dashboardView, html.is-login-home-entering #v3Topbar, html.is-login-home-entering #dash-wrap > .hero-header, html.is-login-home-entering #dash-grid, html.is-login-home-entering .dock-cluster, html.is-home-splash-enter .v3-topbar, html.is-home-splash-enter .dock-cluster, #setupWizardOverlay.wizard-overlay.active, #setupWizardOverlay.wizard-overlay.is-closing, #setupWizardOverlay .wiz-panel-anim {
+      .notif-backdrop, .notif-panel, .notif-item-card.is-entering, .notif-task-card.is-entering, .notif-empty-state.is-entering, .notif-item-card.is-swipe-returning, .notif-item-card.is-swipe-dismissing, .notif-item-card.is-collapsing, #notifCenterCountPill.is-pop, .brand-head.is-intro-glide, .brand-head.is-intro-hold, .brand-head, #loginForm .apple-in, .auth-submit-btn, #authOverlay > .login-shell, #authOverlay > .login-shell #loginForm, #authOverlay > .login-shell #authBrandHead, html.is-login-home-entering #dashboardView, html.is-login-home-entering #v3Topbar, html.is-login-home-entering #dash-wrap > .hero-header, html.is-login-home-entering #dash-grid, html.is-login-home-entering .dock-cluster, html.is-home-splash-enter .v3-topbar, html.is-home-splash-enter .dock-cluster, #setupWizardOverlay.wizard-overlay.active, #setupWizardOverlay.wizard-overlay.is-closing, #setupWizardOverlay .wiz-panel-anim {
         transition: none !important;
         animation: none !important;
       }
@@ -18408,6 +18516,11 @@
     var NOTIF_HISTORY_KEY = 'myserver_notif_history_v1';
     var _v3NotifFilter = 'all';
     var _v3NotifRefreshTimer = null;
+    var _v3NotifInteracting = false;
+    var _v3NotifLastHistorySig = '';
+    var _v3NotifLastCount = -1;
+    var _v3NotifOpenRafId = 0;
+    var _v3NotifSheetDragBound = false;
     var _v3NotifClearArmedTimer = null;
     var _v3LastLocalBackupState = '';
     var _v3LastNotifBadgeSig = '';
@@ -27245,6 +27358,19 @@
       syncOverlayScrollLock();
     }
 
+    function getSortedExplorerFolderItems(rawItems) {
+      const list = Array.isArray(rawItems) ? rawItems.slice() : [];
+      list.sort((a, b) => {
+        if (Boolean(a && a.is_dir) !== Boolean(b && b.is_dir)) return (a && a.is_dir) ? -1 : 1;
+        let cmp = 0;
+        if (sortField === 'size') cmp = ((a && a.size) || 0) - ((b && b.size) || 0);
+        else if (sortField === 'mtime') cmp = ((a && a.mtime) || 0) - ((b && b.mtime) || 0);
+        else cmp = ((a && a.name) || '').localeCompare((b && b.name) || '', undefined, { sensitivity: 'base' });
+        return sortAsc ? cmp : -cmp;
+      });
+      return list;
+    }
+
     // 1-Tap Open / Preview
     function handleItemOpen(item) {
       if (item && item.is_local) {
@@ -27256,6 +27382,11 @@
         if (ext === '.apk' || String(item.name || '').toLowerCase().endsWith('.apk')) {
           const res = window.MyServerAndroidBridge?.localFiles?.openFile(item.path);
           if (res && res.ok === false && res.error) showToast(res.error, 'error');
+          return;
+        }
+        if (isAudioExtension(ext) && window.MusicPlayerUI && typeof window.MusicPlayerUI.openFromFolder === 'function') {
+          const folderList = getSortedExplorerFolderItems(Array.isArray(phoneItems) && phoneItems.length ? phoneItems : [item]);
+          window.MusicPlayerUI.openFromFolder(item, folderList, 'phone');
           return;
         }
         if (isImageExtension(ext) || isVideoExtension(ext) || isPdfExtension(ext)) {
@@ -27288,7 +27419,12 @@
       } else if (isImageExtension(item.extension) || isVideoExtension(item.extension)) {
         openLightbox(item);
       } else if (isAudioExtension(item.extension)) {
-        openMediaPlayer(item);
+        if (window.MusicPlayerUI && typeof window.MusicPlayerUI.openFromFolder === 'function') {
+          const folderList = getSortedExplorerFolderItems(Array.isArray(currentItems) && currentItems.length ? currentItems : [item]);
+          window.MusicPlayerUI.openFromFolder(item, folderList, 'server');
+        } else {
+          openMediaPlayer(item);
+        }
       } else if (isPdfExtension(item.extension)) {
         openPdfViewer(item);
       } else if (isTextExtension(item.extension)) {
@@ -44475,7 +44611,8 @@
       document.querySelectorAll('#notifFilterStrip .chip-btn').forEach((btn) => {
         btn.classList.toggle('active', btn.dataset.nfilter === _v3NotifFilter);
       });
-      v3RenderNotifCenter();
+      _v3NotifLastHistorySig = '';
+      v3RenderNotifCenter({ animate: true, force: true });
     }
 
     function v3MarkAllNotifsRead() {
@@ -44483,7 +44620,7 @@
       const list = _v3ReadNotifHistory().map((n) => ({ ...n, read: true }));
       _v3SaveNotifHistory(list);
       v3SyncNotifBadge();
-      v3RenderNotifCenter();
+      v3RenderNotifCenter({ force: true });
       if (typeof authToken !== 'undefined' && authToken && typeof backendOrigin !== 'undefined' && backendOrigin) {
         authFetch(`${backendOrigin}/api/v1/notifications/read-all`, { method: 'POST' }).catch(() => {});
       }
@@ -44497,28 +44634,65 @@
       if (hasUnreadAlerts && btn && !btn.classList.contains('is-armed')) {
         btn.classList.add('is-armed');
         btn.textContent = t('notifConfirmClear') || 'Confirm Clear';
+        btn.classList.remove('shake-error');
+        void btn.offsetWidth;
+        btn.classList.add('shake-error');
+        setTimeout(() => btn.classList.remove('shake-error'), 420);
         if (_v3NotifClearArmedTimer) clearTimeout(_v3NotifClearArmedTimer);
         _v3NotifClearArmedTimer = setTimeout(_v3DisarmClearNotifBtn, 3200);
         return;
       }
       _v3DisarmClearNotifBtn();
       _v3SaveNotifHistory([]);
+      _v3NotifLastHistorySig = '';
       v3SyncNotifBadge();
-      v3RenderNotifCenter();
+      v3RenderNotifCenter({ animate: true, force: true });
       if (typeof authToken !== 'undefined' && authToken && typeof backendOrigin !== 'undefined' && backendOrigin) {
         authFetch(`${backendOrigin}/api/v1/notifications`, { method: 'DELETE' }).catch(() => {});
       }
     }
 
-    function v3DismissNotif(id) {
+    function v3DismissNotif(id, opts) {
       const prev = _v3ReadNotifHistory().find((n) => n && n.id === id);
       const list = _v3ReadNotifHistory().filter((n) => n && n.id !== id);
       _v3SaveNotifHistory(list);
+      _v3NotifLastHistorySig = '';
       v3SyncNotifBadge();
-      v3RenderNotifCenter();
+      v3RenderNotifCenter({ animate: Boolean(opts && opts.animateEmpty && list.length === 0), force: true });
       if (prev && prev.source === 'server' && typeof authToken !== 'undefined' && authToken && typeof backendOrigin !== 'undefined' && backendOrigin) {
         authFetch(`${backendOrigin}/api/v1/notifications/${encodeURIComponent(id)}`, { method: 'DELETE' }).catch(() => {});
       }
+    }
+
+    function v3AnimateDismissNotifCard(card, notifId, dir = 1) {
+      const reduced = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      if (reduced || !card) {
+        v3DismissNotif(notifId, { animateEmpty: true });
+        return;
+      }
+      if (card.dataset.dismissing === '1') return;
+      card.dataset.dismissing = '1';
+      _v3NotifInteracting = true;
+      const curH = card.offsetHeight;
+      card.style.height = `${curH}px`;
+      card.classList.remove('is-swiping', 'is-swipe-returning', 'is-entering');
+      card.classList.add('is-swipe-dismissing');
+      const off = (card.offsetWidth || 320) + 56;
+      const d = dir < 0 ? -1 : 1;
+      card.style.transform = `translate3d(${d * off}px, 0, 0)`;
+      card.style.opacity = '0';
+      setTimeout(() => {
+        card.classList.add('is-collapsing');
+        card.style.height = '0px';
+        card.style.paddingTop = '0px';
+        card.style.paddingBottom = '0px';
+        card.style.marginBottom = '-8px';
+      }, 130);
+      setTimeout(() => {
+        _v3NotifInteracting = false;
+        _v3NotifLastHistorySig = '';
+        v3DismissNotif(notifId, { animateEmpty: true });
+      }, 240);
     }
 
     function v3MarkNotifRead(id) {
@@ -44526,17 +44700,21 @@
       const list = _v3ReadNotifHistory().map((n) => (n && n.id === id ? { ...n, read: true } : n));
       _v3SaveNotifHistory(list);
       v3SyncNotifBadge();
-      v3RenderNotifCenter();
+      v3RenderNotifCenter({ force: true });
       if (prev && prev.source === 'server' && !prev.read && typeof authToken !== 'undefined' && authToken && typeof backendOrigin !== 'undefined' && backendOrigin) {
         authFetch(`${backendOrigin}/api/v1/notifications/${encodeURIComponent(id)}/read`, { method: 'POST' }).catch(() => {});
       }
     }
 
-    function v3RenderNotifCenter() {
+    function v3RenderNotifCenter(opts) {
       const tasksEl = document.getElementById('notifActiveTasksSection');
       const histEl = document.getElementById('notifHistoryList');
       const pill = document.getElementById('notifCenterCountPill');
       if (!tasksEl || !histEl) return;
+
+      const force = Boolean(opts && opts.force);
+      const animate = Boolean(opts && opts.animate);
+      if (_v3NotifInteracting && !force) return;
 
       const tasks = v3CollectLiveNotifTasks();
       const allHistory = _v3ReadNotifHistory();
@@ -44544,6 +44722,13 @@
         const totalCnt = allHistory.length + tasks.length;
         pill.textContent = String(totalCnt);
         pill.classList.toggle('is-accent', totalCnt > 0);
+        if (_v3NotifLastCount !== -1 && totalCnt !== _v3NotifLastCount) {
+          pill.classList.remove('is-pop');
+          void pill.offsetWidth;
+          pill.classList.add('is-pop');
+          setTimeout(() => pill.classList.remove('is-pop'), 300);
+        }
+        _v3NotifLastCount = totalCnt;
       }
 
       const showTasks = (_v3NotifFilter === 'all' || _v3NotifFilter === 'active') && tasks.length > 0;
@@ -44554,9 +44739,10 @@
         lbl.className = 'notif-section-label';
         lbl.textContent = t('notifActiveTasks') || 'Active Tasks';
         tasksEl.appendChild(lbl);
-        tasks.forEach((tk) => {
+        tasks.forEach((tk, idx) => {
           const card = document.createElement('div');
-          card.className = 'notif-task-card';
+          card.className = 'notif-task-card' + (animate ? ' is-entering' : '');
+          if (animate) card.style.setProperty('--ni', String(Math.min(idx, 7)));
           const safePct = Math.max(0, Math.min(100, Math.round(Number(tk.pct) || 0)));
           const barColor = tk.state === 'err' ? 'var(--danger)' : (tk.state === 'warn' ? '#F59E0B' : 'var(--brand-green)');
           card.innerHTML = `
@@ -44578,7 +44764,7 @@
             pauseBtn.type = 'button';
             pauseBtn.className = 'btn-sm';
             pauseBtn.textContent = tk.paused ? (t('resume') || 'Resume') : (t('pause') || 'Pause');
-            pauseBtn.onclick = () => { if (typeof togglePauseTransfer === 'function') togglePauseTransfer(tk.rawId); v3RenderNotifCenter(); };
+            pauseBtn.onclick = () => { if (typeof togglePauseTransfer === 'function') togglePauseTransfer(tk.rawId); v3RenderNotifCenter({ force: true }); };
             const cancelBtn = document.createElement('button');
             cancelBtn.type = 'button';
             cancelBtn.className = 'btn-sm danger';
@@ -44598,10 +44784,14 @@
         }
       }
 
-      histEl.innerHTML = '';
       if (_v3NotifFilter === 'active') {
-        if (!tasks.length) {
-          histEl.innerHTML = `<div class="notif-empty-state"><div class="t-body-strong">${escapeHtml(t('notifEmptyActive') || 'No active tasks')}</div><div class="t-meta">${escapeHtml(t('notifEmptyActiveSub') || 'Uploads, backups, and file transfers appear here live.')}</div></div>`;
+        const activeSig = 'active|' + (tasks.length ? 'has' : 'empty');
+        if (activeSig !== _v3NotifLastHistorySig || force || animate) {
+          _v3NotifLastHistorySig = activeSig;
+          histEl.innerHTML = '';
+          if (!tasks.length) {
+            histEl.innerHTML = `<div class="notif-empty-state${animate ? ' is-entering' : ''}"><div class="t-body-strong">${escapeHtml(t('notifEmptyActive') || 'No active tasks')}</div><div class="t-meta">${escapeHtml(t('notifEmptyActiveSub') || 'Uploads, backups, and file transfers appear here live.')}</div></div>`;
+          }
         }
         return;
       }
@@ -44610,11 +44800,24 @@
         ? allHistory.filter((n) => n && (n.variant === 'err' || n.variant === 'warn'))
         : allHistory;
 
+      const histSig = _v3NotifFilter + '|' + showTasks + '|' + filtered.map((n) => `${n.id}:${n.read ? 1 : 0}:${n.count || 1}:${n.title}:${n.message || ''}`).join(';');
+      if (histSig === _v3NotifLastHistorySig && !force && !animate) {
+        if (typeof formatRelativeTime === 'function') {
+          histEl.querySelectorAll('[data-notif-ts]').forEach((el) => {
+            const ts = Number(el.getAttribute('data-notif-ts'));
+            if (ts) el.textContent = formatRelativeTime(ts);
+          });
+        }
+        return;
+      }
+      _v3NotifLastHistorySig = histSig;
+      histEl.innerHTML = '';
+
       if (!filtered.length) {
         if (!showTasks) {
           const et = _v3NotifFilter === 'alerts' ? (t('notifEmptyAlerts') || 'No alerts') : (t('notifEmptyAll') || 'All caught up');
           const es = _v3NotifFilter === 'alerts' ? (t('notifEmptyAlertsSub') || 'Errors and warnings will appear here.') : (t('notifEmptyAllSub') || 'Important alerts, finished tasks, and incoming shares appear here.');
-          histEl.innerHTML = `<div class="notif-empty-state"><div class="t-body-strong">${escapeHtml(et)}</div><div class="t-meta">${escapeHtml(es)}</div></div>`;
+          histEl.innerHTML = `<div class="notif-empty-state${animate ? ' is-entering' : ''}"><div class="t-body-strong">${escapeHtml(et)}</div><div class="t-meta">${escapeHtml(es)}</div></div>`;
         }
         return;
       }
@@ -44624,10 +44827,11 @@
       hLbl.textContent = _v3NotifFilter === 'alerts' ? (t('notifAlertsSection') || 'Alerts') : (t('notifRecent') || 'Recent');
       histEl.appendChild(hLbl);
 
-      filtered.forEach((n) => {
+      filtered.forEach((n, idx) => {
         const hasAction = Boolean(n.action && typeof n.action === 'object');
         const card = document.createElement('div');
-        card.className = 'notif-item-card' + (!n.read ? ' is-unread' : '') + (n.variant === 'err' ? ' is-err' : '') + (hasAction ? ' is-actionable' : '');
+        card.className = 'notif-item-card' + (!n.read ? ' is-unread' : '') + (n.variant === 'err' ? ' is-err' : '') + (hasAction ? ' is-actionable' : '') + (animate ? ' is-entering' : '');
+        if (animate) card.style.setProperty('--ni', String(Math.min(idx + (showTasks ? tasks.length : 0), 7)));
         const icoCls = n.variant === 'err' ? 'is-err' : (n.variant === 'warn' ? 'is-warn' : (n.variant === 'info' ? 'is-info' : ''));
         const icoSvg = n.variant === 'err'
           ? '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 8v4m0 4h.01"/></svg>'
@@ -44644,7 +44848,6 @@
         const mainBtn = document.createElement('button');
         mainBtn.type = 'button';
         mainBtn.className = 'notif-item-main';
-        mainBtn.style.cssText = 'flex:1;min-width:0;background:transparent;border:none;padding:0;text-align:left;color:inherit;display:flex;gap:10px;align-items:center;cursor:pointer;';
         mainBtn.onclick = () => {
           if (card.dataset.didSwipe === '1') { card.dataset.didSwipe = '0'; return; }
           v3MarkNotifRead(n.id);
@@ -44652,10 +44855,10 @@
         };
         mainBtn.innerHTML = `
           <span class="notif-item-icon ${icoCls}" aria-hidden="true">${icoSvg}</span>
-          <div style="min-width:0;flex:1;">
-            <div class="t-body-strong" style="padding-right:6px;">${escapeHtml(n.title)}${cntChip}</div>
-            ${n.message ? `<div class="t-meta" style="margin-top:2px;">${escapeHtml(n.message)}</div>` : ''}
-            ${rel ? `<div class="t-meta" style="margin-top:4px;font-size:11px;opacity:0.72;">${escapeHtml(rel)}</div>` : ''}
+          <div class="notif-item-text">
+            <div class="t-body-strong notif-item-title">${escapeHtml(n.title)}</div>
+            ${n.message ? `<div class="t-meta notif-item-msg">${escapeHtml(n.message)}</div>` : ''}
+            ${(rel || cntChip) ? `<div class="notif-item-meta-row">${rel ? `<span class="t-meta notif-item-time" data-notif-ts="${Number(n.ts) || 0}">${escapeHtml(rel)}</span>` : ''}${cntChip}</div>` : ''}
           </div>
           ${hasAction ? '<svg class="notif-item-chevron" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg>' : ''}
         `;
@@ -44664,7 +44867,7 @@
         delBtn.className = 'notif-dismiss-btn';
         delBtn.setAttribute('aria-label', t('notifDismissAria') || 'Dismiss notification');
         delBtn.innerHTML = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" style="display:block;"><path d="M18 6 6 18M6 6l12 12"/></svg>';
-        delBtn.onclick = (ev) => { ev.stopPropagation(); v3DismissNotif(n.id); };
+        delBtn.onclick = (ev) => { ev.stopPropagation(); v3AnimateDismissNotifCard(card, n.id, 1); };
 
         row.appendChild(mainBtn);
         row.appendChild(delBtn);
@@ -44678,44 +44881,62 @@
       if (!card) return;
       let startX = 0;
       let startY = 0;
-      let startTs = 0;
+      let prevX = 0;
+      let prevTs = 0;
+      let lastX = 0;
+      let lastTs = 0;
       let curDx = 0;
       let tracking = false;
       let swiping = false;
       let dismissed = false;
-      const reduced = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
       card.addEventListener('touchstart', (ev) => {
-        if (dismissed || !ev.touches || ev.touches.length !== 1) return;
+        if (dismissed || card.dataset.dismissing === '1' || !ev.touches || ev.touches.length !== 1) return;
+        const now = Date.now();
         startX = ev.touches[0].clientX;
         startY = ev.touches[0].clientY;
-        startTs = Date.now();
+        prevX = startX;
+        lastX = startX;
+        prevTs = now;
+        lastTs = now;
         curDx = 0;
         tracking = true;
         swiping = false;
         card.dataset.didSwipe = '0';
       }, { passive: true });
       card.addEventListener('touchmove', (ev) => {
-        if (!tracking || dismissed || !ev.touches || ev.touches.length !== 1) return;
-        const dx = ev.touches[0].clientX - startX;
-        const dy = ev.touches[0].clientY - startY;
+        if (!tracking || dismissed || card.dataset.dismissing === '1' || !ev.touches || ev.touches.length !== 1) return;
+        const x = ev.touches[0].clientX;
+        const y = ev.touches[0].clientY;
+        const dx = x - startX;
+        const dy = y - startY;
         if (!swiping) {
           if (Math.abs(dy) > 10 && Math.abs(dy) > Math.abs(dx)) {
             tracking = false;
             return;
           }
-          if (Math.abs(dx) > 10 && Math.abs(dx) > Math.abs(dy) * 1.25) {
+          if (Math.abs(dx) > 8 && Math.abs(dx) > Math.abs(dy) * 1.2) {
             swiping = true;
+            _v3NotifInteracting = true;
             card.dataset.didSwipe = '1';
-            card.classList.remove('is-swipe-returning', 'is-swipe-dismissing');
+            card.classList.remove('is-swipe-returning', 'is-swipe-dismissing', 'is-entering');
             card.classList.add('is-swiping');
           } else {
             return;
           }
         }
+        const now = Date.now();
+        if (now - lastTs >= 16) {
+          prevX = lastX;
+          prevTs = lastTs;
+          lastX = x;
+          lastTs = now;
+        }
         curDx = dx;
         if (ev.cancelable) ev.preventDefault();
-        card.style.transform = `translate3d(${dx.toFixed(1)}px, 0, 0)`;
-        card.style.opacity = String(Math.max(0.22, 1 - Math.abs(dx) / 260));
+        const cardW = card.offsetWidth || 320;
+        const sc = 1 - Math.min(0.025, Math.abs(dx) / 1400);
+        card.style.transform = `translate3d(${dx.toFixed(1)}px, 0, 0) scale(${sc.toFixed(4)})`;
+        card.style.opacity = String(Math.max(0.28, 1 - Math.abs(dx) / Math.max(240, cardW * 1.15)));
       }, { passive: false });
       const endSwipe = () => {
         if (!tracking || dismissed) return;
@@ -44723,21 +44944,13 @@
         if (!swiping) return;
         swiping = false;
         card.classList.remove('is-swiping');
-        const dt = Math.max(1, Date.now() - startTs);
-        const velocity = Math.abs(curDx) / dt;
-        const shouldDismiss = Math.abs(curDx) >= 88 || (Math.abs(curDx) >= 48 && velocity >= 0.45);
+        const instVel = Math.abs(lastX - prevX) / Math.max(1, lastTs - prevTs);
+        const cardW = card.offsetWidth || 320;
+        const threshold = Math.min(96, cardW * 0.30);
+        const shouldDismiss = Math.abs(curDx) >= threshold || (Math.abs(curDx) >= 44 && instVel >= 0.42);
         if (shouldDismiss) {
           dismissed = true;
-          const dir = curDx < 0 ? -1 : 1;
-          if (reduced) {
-            v3DismissNotif(notifId);
-            return;
-          }
-          card.classList.add('is-swipe-dismissing');
-          const off = (card.offsetWidth || 320) + 48;
-          card.style.transform = `translate3d(${dir * off}px, 0, 0)`;
-          card.style.opacity = '0';
-          setTimeout(() => v3DismissNotif(notifId), 190);
+          v3AnimateDismissNotifCard(card, notifId, curDx < 0 ? -1 : 1);
         } else {
           card.classList.add('is-swipe-returning');
           card.style.transform = 'translate3d(0, 0, 0)';
@@ -44745,11 +44958,70 @@
           setTimeout(() => {
             card.classList.remove('is-swipe-returning');
             card.dataset.didSwipe = '0';
-          }, 240);
+            _v3NotifInteracting = false;
+          }, 290);
         }
       };
       card.addEventListener('touchend', endSwipe, { passive: true });
       card.addEventListener('touchcancel', endSwipe, { passive: true });
+    }
+
+    function v3BindNotifSheetDrag(panel, backdrop) {
+      if (_v3NotifSheetDragBound || !panel || !backdrop) return;
+      _v3NotifSheetDragBound = true;
+      let startY = 0;
+      let prevY = 0;
+      let prevTs = 0;
+      let lastY = 0;
+      let lastTs = 0;
+      let curDy = 0;
+      let dragging = false;
+      const isHandleZone = (target) => Boolean(target && target.closest && target.closest('.sheet-handle, .notif-panel-head') && !target.closest('button'));
+      panel.addEventListener('touchstart', (ev) => {
+        if (window.innerWidth >= 880 || !panel.classList.contains('active') || !ev.touches || ev.touches.length !== 1) return;
+        if (!isHandleZone(ev.target)) return;
+        const now = Date.now();
+        startY = ev.touches[0].clientY;
+        prevY = startY;
+        lastY = startY;
+        prevTs = now;
+        lastTs = now;
+        curDy = 0;
+        dragging = true;
+        panel.classList.add('is-dragging');
+      }, { passive: true });
+      panel.addEventListener('touchmove', (ev) => {
+        if (!dragging || !ev.touches || ev.touches.length !== 1) return;
+        const y = ev.touches[0].clientY;
+        const dy = Math.max(0, y - startY);
+        const now = Date.now();
+        if (now - lastTs >= 16) {
+          prevY = lastY;
+          prevTs = lastTs;
+          lastY = y;
+          lastTs = now;
+        }
+        curDy = dy;
+        if (ev.cancelable) ev.preventDefault();
+        panel.style.transform = `translate3d(0, ${dy.toFixed(1)}px, 0)`;
+        backdrop.style.opacity = String(Math.max(0, 1 - dy / Math.max(240, panel.offsetHeight || 420)));
+      }, { passive: false });
+      const endDrag = () => {
+        if (!dragging) return;
+        dragging = false;
+        panel.classList.remove('is-dragging');
+        const instVel = (lastY - prevY) / Math.max(1, lastTs - prevTs);
+        if (curDy >= 90 || (curDy >= 44 && instVel >= 0.55)) {
+          panel.style.transform = '';
+          backdrop.style.opacity = '';
+          v3CloseNotifCenter();
+        } else {
+          panel.style.transform = '';
+          backdrop.style.opacity = '';
+        }
+      };
+      panel.addEventListener('touchend', endDrag, { passive: true });
+      panel.addEventListener('touchcancel', endDrag, { passive: true });
     }
 
     function v3OpenNotifCenter() {
@@ -44758,19 +45030,39 @@
       const backdrop = document.getElementById('notifCenterBackdrop');
       const panel = document.getElementById('notifCenterPanel');
       if (!backdrop || !panel) return;
-      backdrop.classList.add('active');
-      backdrop.setAttribute('aria-hidden', 'false');
-      panel.classList.add('active');
-      panel.setAttribute('aria-hidden', 'false');
-      v3RenderNotifCenter();
-      if (typeof renderSingleDotBar === 'function') {
-        requestAnimationFrame(() => {
-          document.querySelectorAll('#notifActiveTasksSection .dot-bar-svg').forEach(renderSingleDotBar);
-        });
+      if (_v3NotifOpenRafId) {
+        cancelAnimationFrame(_v3NotifOpenRafId);
+        _v3NotifOpenRafId = 0;
       }
+      _v3NotifInteracting = false;
+      _v3NotifLastHistorySig = '';
+      panel.classList.remove('is-dragging');
+      panel.style.transform = '';
+      backdrop.style.opacity = '';
+      v3BindNotifSheetDrag(panel, backdrop);
+      v3RenderNotifCenter({ animate: true, force: true });
+      const titleEl = document.getElementById('notifCenterTitle');
+      if (titleEl) {
+        titleEl.classList.remove('text-reveal');
+        void titleEl.offsetWidth;
+        titleEl.classList.add('text-reveal');
+      }
+      if (typeof syncOverlayScrollLock === 'function') syncOverlayScrollLock();
+      _v3NotifOpenRafId = requestAnimationFrame(() => {
+        _v3NotifOpenRafId = requestAnimationFrame(() => {
+          _v3NotifOpenRafId = 0;
+          backdrop.classList.add('active');
+          backdrop.setAttribute('aria-hidden', 'false');
+          panel.classList.add('active');
+          panel.setAttribute('aria-hidden', 'false');
+          if (typeof syncOverlayScrollLock === 'function') syncOverlayScrollLock();
+          if (typeof renderSingleDotBar === 'function') {
+            document.querySelectorAll('#notifActiveTasksSection .dot-bar-svg').forEach(renderSingleDotBar);
+          }
+        });
+      });
       if (typeof v3SyncNotificationsFromServer === 'function') v3SyncNotificationsFromServer();
       if (typeof pushSpaOverlayState === 'function') pushSpaOverlayState('notif');
-      if (typeof syncOverlayScrollLock === 'function') syncOverlayScrollLock();
       if (_v3NotifRefreshTimer) clearInterval(_v3NotifRefreshTimer);
       _v3NotifRefreshTimer = setInterval(() => {
         if (!panel.classList.contains('active')) {
@@ -44784,14 +45076,28 @@
 
     function v3CloseNotifCenter() {
       _v3DisarmClearNotifBtn();
+      if (_v3NotifOpenRafId) {
+        cancelAnimationFrame(_v3NotifOpenRafId);
+        _v3NotifOpenRafId = 0;
+      }
+      _v3NotifInteracting = false;
       if (_v3NotifRefreshTimer) {
         clearInterval(_v3NotifRefreshTimer);
         _v3NotifRefreshTimer = null;
       }
       const backdrop = document.getElementById('notifCenterBackdrop');
       const panel = document.getElementById('notifCenterPanel');
-      if (backdrop) { backdrop.classList.remove('active'); backdrop.setAttribute('aria-hidden', 'true'); }
-      if (panel) { panel.classList.remove('active'); panel.setAttribute('aria-hidden', 'true'); }
+      if (backdrop) {
+        backdrop.style.opacity = '';
+        backdrop.classList.remove('active');
+        backdrop.setAttribute('aria-hidden', 'true');
+      }
+      if (panel) {
+        panel.classList.remove('is-dragging');
+        panel.style.transform = '';
+        panel.classList.remove('active');
+        panel.setAttribute('aria-hidden', 'true');
+      }
       if (typeof syncOverlayScrollLock === 'function') syncOverlayScrollLock();
     }
 
@@ -45312,22 +45618,21 @@
         </div>
 
         <div class="p1-top-scrim" id="p1TopScrim" aria-hidden="true"></div>
-        <div class="p1-scroll">
-          <header class="p1-header">
-            <button type="button" class="circle-btn dark-glass" id="btnP1BackHub" aria-label="Back to My-Server Hub" title="Back to My-Server">
-              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 18l-6-6 6-6"/></svg>
+        <header class="p1-header">
+          <button type="button" class="circle-btn dark-glass" id="btnP1BackHub" aria-label="Back to My-Server Hub" title="Back to My-Server">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 18l-6-6 6-6"/></svg>
+          </button>
+          <div class="p1-header-actions">
+            <button type="button" class="circle-btn dark-glass" id="btnP1Heart" aria-label="Liked songs">
+              <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20.8 4.6a5.5 5.5 0 0 0-7.8 0L12 5.7l-1-1.1a5.5 5.5 0 0 0-7.8 7.8l1 1.1L12 21.3l7.8-7.8 1-1.1a5.5 5.5 0 0 0 0-7.8z"/></svg>
             </button>
-            <div class="p1-header-actions">
-              <button type="button" class="circle-btn dark-glass" id="btnP1Heart" aria-label="Liked songs">
-                <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20.8 4.6a5.5 5.5 0 0 0-7.8 0L12 5.7l-1-1.1a5.5 5.5 0 0 0-7.8 7.8l1 1.1L12 21.3l7.8-7.8 1-1.1a5.5 5.5 0 0 0 0-7.8z"/></svg>
-              </button>
-              <button type="button" class="p1-avatar" id="btnP1TopAvatar" aria-label="Profile and settings">
-                <span class="mp-avatar-fallback" aria-hidden="true">U</span>
-              </button>
-            </div>
-          </header>
-
-          <h1 class="p1-greeting" id="p1Greeting">Hi</h1>
+            <button type="button" class="p1-avatar" id="btnP1TopAvatar" aria-label="Profile and settings">
+              <span class="mp-avatar-fallback" aria-hidden="true">U</span>
+            </button>
+          </div>
+        </header>
+        <div class="p1-scroll">
+          <h1 class="p1-greeting" id="p1Greeting">Music</h1>
 
           <div class="ms-segmented-bar" id="p1SourceSegBar" role="tablist" aria-label="Storage source">
             <div class="ms-segmented-pill-bg" aria-hidden="true"></div>
@@ -45374,43 +45679,21 @@
           <nav class="p1-dock" id="p1Dock" aria-label="Music Player navigation">
             <div class="dock-sliding-pill" id="p1DockSlidingPill" aria-hidden="true"></div>
             <button type="button" class="dock-item is-active" data-dock="p1" data-dock-idx="0" aria-label="Home" aria-current="page" title="Home">
-              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <path d="M3 10.5L12 3l9 7.5"></path>
-                <path d="M5 9.8V19a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V9.8"></path>
-                <circle cx="12" cy="15.5" r="1.1" fill="currentColor" stroke="none"></circle>
-              </svg>
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 10.5 12 3l9 7.5V20a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z"/></svg>
             </button>
             <button type="button" class="dock-item" data-dock="p3" data-dock-filter="All Music" data-dock-idx="1" aria-label="Library" title="Library">
-              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <path d="M9 18V5l12-2v13"></path>
-                <circle cx="6" cy="18" r="2.6"></circle>
-                <circle cx="18" cy="16" r="2.6"></circle>
-                <circle cx="15" cy="9" r="1.1" fill="currentColor" stroke="none"></circle>
-              </svg>
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>
             </button>
             <button type="button" class="dock-item" data-dock-sheet="msCastSheet" data-dock-idx="2" aria-label="Cast &amp; Devices" title="Cast &amp; Devices">
-              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <path d="M2 16.1A5 5 0 0 1 5.9 20M2 12.05A9 9 0 0 1 9.95 20M2 8V6a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-6"></path>
-                <circle cx="2.5" cy="19.5" r="1.1" fill="currentColor" stroke="none"></circle>
-              </svg>
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 8V6a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-6"/><path d="M2 12a9 9 0 0 1 8 8"/><path d="M2 16a5 5 0 0 1 4 4"/><line x1="2" y1="20" x2="2.01" y2="20"/></svg>
             </button>
             <button type="button" class="dock-item" data-dock-sheet="msMoreSheet" data-dock-idx="3" aria-label="Audio &amp; Options" title="Audio &amp; Options">
-              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <line x1="6" y1="20" x2="6" y2="14"></line><line x1="6" y1="10" x2="6" y2="4"></line>
-                <line x1="12" y1="20" x2="12" y2="11"></line><line x1="12" y1="7" x2="12" y2="4"></line>
-                <line x1="18" y1="20" x2="18" y2="16"></line><line x1="18" y1="12" x2="18" y2="4"></line>
-                <circle cx="6" cy="12" r="2"></circle><circle cx="12" cy="9" r="2"></circle><circle cx="18" cy="14" r="2"></circle>
-                <circle cx="12" cy="9" r="1.1" fill="currentColor" stroke="none"></circle>
-              </svg>
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="2" y1="14" x2="6" y2="14"/><line x1="10" y1="8" x2="14" y2="8"/><line x1="18" y1="16" x2="22" y2="16"/></svg>
             </button>
           </nav>
 
           <button type="button" class="p1-dock-search-orb" id="btnP1DockSearch" aria-label="Search My-Server">
-            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <circle cx="11" cy="11" r="7"></circle>
-              <path d="M20 20l-3.5-3.5"></path>
-              <circle cx="11" cy="11" r="1.1" fill="currentColor" stroke="none"></circle>
-            </svg>
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.35-4.35"/></svg>
           </button>
 
           <button type="button" class="p1-dock-profile-orb" id="btnP1DockProfile" aria-label="Profile">
