@@ -87,6 +87,7 @@ required_perms = [
     ("android.permission.WAKE_LOCK", None),
     ("android.permission.VIBRATE", None),
     ("android.permission.HIGH_SAMPLING_RATE_SENSORS", None),
+    ("android.permission.RECORD_AUDIO", None),
     ("android.permission.READ_MEDIA_IMAGES", None),
     ("android.permission.READ_MEDIA_VIDEO", None),
     ("android.permission.READ_MEDIA_AUDIO", None),

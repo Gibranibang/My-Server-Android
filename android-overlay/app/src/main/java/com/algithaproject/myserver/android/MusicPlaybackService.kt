@@ -13,8 +13,11 @@ import android.graphics.BitmapFactory
 import android.media.MediaMetadata
 import android.media.session.MediaSession
 import android.media.session.PlaybackState
+import android.net.wifi.WifiManager
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.os.PowerManager
 import android.util.LruCache
 import org.json.JSONObject
@@ -41,15 +44,22 @@ class MusicPlaybackService : Service() {
         private const val NOTIFICATION_ID = 4115
         private const val WAKELOCK_TAG = "myserver:music_playback"
         private const val WAKELOCK_TIMEOUT_MS = 4L * 60L * 60L * 1000L
+        private const val WIFILOCK_TAG = "myserver:music_wifi"
+        private const val FOREGROUND_DETACH_GRACE_MS = 25_000L
 
         @Volatile
         var isRunning: Boolean = false
+
+        @Volatile
+        var isKeepAliveActive: Boolean = false
 
         private val artCache = LruCache<String, Bitmap>(8)
     }
 
     private var mediaSession: MediaSession? = null
     private var wakeLock: PowerManager.WakeLock? = null
+    private var wifiLock: WifiManager.WifiLock? = null
+    private val mainHandler = Handler(Looper.getMainLooper())
     private val artExecutor = Executors.newSingleThreadExecutor()
 
     private var curKey: String = ""
@@ -64,9 +74,11 @@ class MusicPlaybackService : Service() {
     private var curPositionMs: Long = 0L
     private var curSpeed: Float = 1.0f
     private var curPlaying: Boolean = false
+    private var curKeepForeground: Boolean = false
     private var curBitmap: Bitmap? = null
     private var curArtCacheKey: String = ""
     private var inForeground: Boolean = false
+    private val detachForegroundRunnable = Runnable { detachForegroundNow() }
     @Volatile
     private var artFetchSeq: Int = 0
 
@@ -122,7 +134,11 @@ class MusicPlaybackService : Service() {
 
     override fun onDestroy() {
         isRunning = false
+        isKeepAliveActive = false
+        curKeepForeground = false
+        mainHandler.removeCallbacks(detachForegroundRunnable)
         releaseWakeLock()
+        releaseWifiLock()
         try {
             artExecutor.shutdownNow()
         } catch (_: Throwable) {}
@@ -137,8 +153,12 @@ class MusicPlaybackService : Service() {
 
     private fun stopAndDismiss() {
         curPlaying = false
+        curKeepForeground = false
+        isKeepAliveActive = false
         curKey = ""
+        mainHandler.removeCallbacks(detachForegroundRunnable)
         releaseWakeLock()
+        releaseWifiLock()
         try {
             updatePlaybackState()
         } catch (_: Throwable) {}
@@ -244,6 +264,7 @@ class MusicPlaybackService : Service() {
         val nextPosMs = (obj.optDouble("position", 0.0) * 1000.0).toLong().coerceAtLeast(0L)
         val nextSpeed = obj.optDouble("speed", 1.0).toFloat().coerceIn(0.25f, 3.0f)
         val nextPlaying = obj.optBoolean("playing", false)
+        val nextKeepForeground = obj.optBoolean("keepForeground", false)
 
         val trackChanged = nextKey != curKey || nextPath != curPath
         curKey = nextKey
@@ -258,6 +279,7 @@ class MusicPlaybackService : Service() {
         curPositionMs = nextPosMs
         curSpeed = nextSpeed
         curPlaying = nextPlaying
+        curKeepForeground = nextKeepForeground
 
         val artKey = if (curSource == "phone") "phone:$curPath" else "srv:$curCoverUrl"
         if (trackChanged) {
@@ -266,7 +288,13 @@ class MusicPlaybackService : Service() {
             curArtCacheKey = if (curBitmap != null) artKey else ""
         }
 
-        if (curPlaying) acquireWakeLock() else releaseWakeLock()
+        val needKeepAlive = curPlaying || curKeepForeground
+        if (needKeepAlive) {
+            isKeepAliveActive = true
+            mainHandler.removeCallbacks(detachForegroundRunnable)
+            acquireWakeLock()
+            acquireWifiLock()
+        }
         updateMediaMetadata()
         updatePlaybackState()
         postOrUpdateNotification()
@@ -488,7 +516,7 @@ class MusicPlaybackService : Service() {
             .setVisibility(Notification.VISIBILITY_PUBLIC)
             .setOnlyAlertOnce(true)
             .setShowWhen(false)
-            .setOngoing(curPlaying)
+            .setOngoing(curPlaying || curKeepForeground)
             .setStyle(style)
             .addAction(prevAction)
             .addAction(playPauseAction)
@@ -515,7 +543,9 @@ class MusicPlaybackService : Service() {
             return
         }
         val nm = getSystemService(NotificationManager::class.java)
-        if (curPlaying) {
+        val shouldBeForeground = curPlaying || curKeepForeground
+        if (shouldBeForeground) {
+            mainHandler.removeCallbacks(detachForegroundRunnable)
             if (!inForeground) {
                 try {
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -535,19 +565,61 @@ class MusicPlaybackService : Service() {
                 try { nm?.notify(NOTIFICATION_ID, notif) } catch (_: Throwable) {}
             }
         } else {
-            if (inForeground) {
-                try {
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-                        stopForeground(STOP_FOREGROUND_DETACH)
-                    } else {
-                        @Suppress("DEPRECATION")
-                        stopForeground(false)
-                    }
-                } catch (_: Throwable) {}
-                inForeground = false
-            }
             try { nm?.notify(NOTIFICATION_ID, notif) } catch (_: Throwable) {}
+            if (inForeground) {
+                mainHandler.removeCallbacks(detachForegroundRunnable)
+                mainHandler.postDelayed(detachForegroundRunnable, FOREGROUND_DETACH_GRACE_MS)
+            }
         }
+    }
+
+    private fun detachForegroundNow() {
+        if (curPlaying || curKeepForeground) return
+        isKeepAliveActive = false
+        releaseWakeLock()
+        releaseWifiLock()
+        if (inForeground) {
+            try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                    stopForeground(STOP_FOREGROUND_DETACH)
+                } else {
+                    @Suppress("DEPRECATION")
+                    stopForeground(false)
+                }
+            } catch (_: Throwable) {}
+            inForeground = false
+        }
+    }
+
+    private fun acquireWifiLock() {
+        try {
+            var lock = wifiLock
+            if (lock == null) {
+                val wm = applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager ?: return
+                val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+                } else {
+                    @Suppress("DEPRECATION")
+                    WifiManager.WIFI_MODE_FULL_HIGH_PERF
+                }
+                lock = wm.createWifiLock(mode, WIFILOCK_TAG).apply {
+                    setReferenceCounted(false)
+                }
+                wifiLock = lock
+            }
+            if (!lock.isHeld) {
+                lock.acquire()
+            }
+        } catch (_: Throwable) {}
+    }
+
+    private fun releaseWifiLock() {
+        try {
+            val lock = wifiLock
+            if (lock != null && lock.isHeld) {
+                lock.release()
+            }
+        } catch (_: Throwable) {}
     }
 
     private fun acquireWakeLock() {

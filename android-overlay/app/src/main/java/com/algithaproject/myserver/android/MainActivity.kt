@@ -18,6 +18,9 @@ import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Color
+import android.media.AudioDeviceCallback
+import android.media.AudioDeviceInfo
+import android.media.AudioManager
 import android.media.MediaMetadataRetriever
 import android.media.ThumbnailUtils
 import android.hardware.Sensor
@@ -33,6 +36,8 @@ import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
+import android.os.Handler
+import android.os.Looper
 import android.os.Message
 import android.os.Process
 import android.os.StatFs
@@ -116,6 +121,7 @@ class MainActivity : TauriActivity() {
     companion object {
         private const val REQ_MEDIA_PERMS = 4108
         private const val REQ_BACKUP_TREE_PICKER = 4115
+        private const val REQ_AUDIO_RECORD_PERM = 4119
         private const val REQ_MOBILE_SHARE_TREE_PICKER = 9304
         private const val DOWNLOAD_CHANNEL_ID = "myserver_downloads"
         private val downloadNotifSeq = AtomicInteger(5200)
@@ -311,6 +317,11 @@ class MainActivity : TauriActivity() {
     private var lastFallbackBackMs: Long = 0L
 
     private var activeWebView: WebView? = null
+    private var pendingWebPermissionRequest: PermissionRequest? = null
+    private var audioDeviceCallbackRegistered: Boolean = false
+    private var audioDeviceCb: AudioDeviceCallback? = null
+    private val audioOutputHandler = Handler(Looper.getMainLooper())
+    private val audioOutputNotifyDebouncer = Runnable { notifyWebViewAudioOutputChanged() }
     private var backCallbackRegistered: Boolean = false
     private var customFullscreenView: View? = null
     private var customFullscreenContainer: FrameLayout? = null
@@ -600,6 +611,7 @@ class MainActivity : TauriActivity() {
             ensureRecoveryWebViewClient(it)
         }
         registerNetworkRouteTracker()
+        registerAudioOutputTracker()
         activeWebView?.postDelayed({ notifyWebViewNetworkChanged() }, 350L)
         if (remoteKeepAwakeActive || udpActive.get()) {
             acquireRemotePowerLocks()
@@ -835,6 +847,156 @@ class MainActivity : TauriActivity() {
         }
     }
 
+    private fun buildAudioOutputInfoJson(): String {
+        var kind = "speaker"
+        var label = "Phone Speaker"
+        var id = "speaker"
+        var estimateMs = 0
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                val am = getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+                val devs = am?.getDevices(AudioManager.GET_DEVICES_OUTPUTS) ?: emptyArray()
+                var btName: String? = null
+                var usbName: String? = null
+                var hasWired = false
+                for (d in devs) {
+                    val type = d.type
+                    val isBt = type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP ||
+                        (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && (
+                            type == AudioDeviceInfo.TYPE_BLE_HEADSET ||
+                                type == AudioDeviceInfo.TYPE_BLE_SPEAKER
+                            ))
+                    if (isBt && btName == null) {
+                        val pn = try { d.productName?.toString()?.trim().orEmpty() } catch (_: Throwable) { "" }
+                        btName = pn.ifBlank { "Bluetooth Audio" }
+                    } else if (
+                        (type == AudioDeviceInfo.TYPE_USB_DEVICE ||
+                            (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && type == AudioDeviceInfo.TYPE_USB_HEADSET)) &&
+                        usbName == null
+                    ) {
+                        val pn = try { d.productName?.toString()?.trim().orEmpty() } catch (_: Throwable) { "" }
+                        usbName = pn.ifBlank { "USB Audio" }
+                    } else if (
+                        type == AudioDeviceInfo.TYPE_WIRED_HEADSET ||
+                        type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES ||
+                        type == AudioDeviceInfo.TYPE_LINE_ANALOG
+                    ) {
+                        hasWired = true
+                    }
+                }
+                val sanitizeId = { raw: String ->
+                    raw.lowercase(Locale.ROOT).replace(Regex("[^a-z0-9]+"), "_").trim('_').take(48).ifBlank { "device" }
+                }
+                if (btName != null) {
+                    kind = "bluetooth"
+                    label = btName
+                    id = "bt:${sanitizeId(btName)}"
+                    estimateMs = 140
+                } else if (usbName != null) {
+                    kind = "usb"
+                    label = usbName
+                    id = "usb:${sanitizeId(usbName)}"
+                    estimateMs = 25
+                } else if (hasWired) {
+                    kind = "wired"
+                    label = "Wired Audio"
+                    id = "wired"
+                    estimateMs = 10
+                }
+            }
+        } catch (_: Throwable) {}
+        return try {
+            JSONObject()
+                .put("kind", kind)
+                .put("id", id)
+                .put("label", label)
+                .put("defaultEstimateMs", estimateMs)
+                .toString()
+        } catch (_: Throwable) {
+            "{\"kind\":\"speaker\",\"id\":\"speaker\",\"label\":\"Phone Speaker\",\"defaultEstimateMs\":0}"
+        }
+    }
+
+    private fun notifyWebViewAudioOutputChanged() {
+        if (isFinishing || isDestroyed) return
+        val wv = activeWebView ?: return
+        val payload = JSONObject.quote(buildAudioOutputInfoJson())
+        try {
+            wv.post {
+                wv.evaluateJavascript(
+                    "window.MusicPlayerUI && window.MusicPlayerUI.onAudioOutputChanged && window.MusicPlayerUI.onAudioOutputChanged($payload);",
+                    null
+                )
+            }
+        } catch (_: Throwable) {}
+    }
+
+    private fun registerAudioOutputTracker() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M || audioDeviceCallbackRegistered) return
+        try {
+            val am = getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
+            val cb = object : AudioDeviceCallback() {
+                override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>?) {
+                    audioOutputHandler.removeCallbacks(audioOutputNotifyDebouncer)
+                    audioOutputHandler.postDelayed(audioOutputNotifyDebouncer, 250L)
+                }
+
+                override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>?) {
+                    audioOutputHandler.removeCallbacks(audioOutputNotifyDebouncer)
+                    audioOutputHandler.postDelayed(audioOutputNotifyDebouncer, 250L)
+                }
+            }
+            am.registerAudioDeviceCallback(cb, audioOutputHandler)
+            audioDeviceCb = cb
+            audioDeviceCallbackRegistered = true
+        } catch (_: Throwable) {}
+    }
+
+    private fun unregisterAudioOutputTracker() {
+        val cb = audioDeviceCb ?: return
+        audioDeviceCb = null
+        audioDeviceCallbackRegistered = false
+        try {
+            audioOutputHandler.removeCallbacks(audioOutputNotifyDebouncer)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                val am = getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+                am?.unregisterAudioDeviceCallback(cb)
+            }
+        } catch (_: Throwable) {}
+    }
+
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == REQ_AUDIO_RECORD_PERM) {
+            val granted = grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED
+            val req = pendingWebPermissionRequest
+            pendingWebPermissionRequest = null
+            if (req != null) {
+                runOnUiThread {
+                    try {
+                        if (granted) {
+                            req.grant(arrayOf(PermissionRequest.RESOURCE_AUDIO_CAPTURE))
+                        } else {
+                            req.deny()
+                        }
+                    } catch (_: Throwable) {}
+                }
+            }
+            activeWebView?.post {
+                try {
+                    activeWebView?.evaluateJavascript(
+                        "window.MusicPlayerUI && window.MusicPlayerUI.onMicPermissionResult && window.MusicPlayerUI.onMicPermissionResult($granted);",
+                        null
+                    )
+                } catch (_: Throwable) {}
+            }
+        }
+    }
+
     private fun attachImeInsetsTracker() {
         if (imeTrackerAttached) return
         val decor = window?.decorView ?: return
@@ -952,6 +1114,7 @@ class MainActivity : TauriActivity() {
         }
         webView.settings.textZoom = 100
         webView.settings.mixedContentMode = android.webkit.WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
+        webView.settings.mediaPlaybackRequiresUserGesture = false
         webView.overScrollMode = View.OVER_SCROLL_NEVER
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             try {
@@ -1240,6 +1403,34 @@ class MainActivity : TauriActivity() {
         }
 
         override fun onPermissionRequest(request: PermissionRequest?) {
+            if (request != null && request.resources.contains(PermissionRequest.RESOURCE_AUDIO_CAPTURE)) {
+                val hasPerm = ContextCompat.checkSelfPermission(
+                    this@MainActivity,
+                    Manifest.permission.RECORD_AUDIO
+                ) == PackageManager.PERMISSION_GRANTED
+                if (hasPerm) {
+                    runOnUiThread {
+                        try {
+                            request.grant(arrayOf(PermissionRequest.RESOURCE_AUDIO_CAPTURE))
+                        } catch (_: Throwable) {}
+                    }
+                } else {
+                    pendingWebPermissionRequest = request
+                    runOnUiThread {
+                        try {
+                            ActivityCompat.requestPermissions(
+                                this@MainActivity,
+                                arrayOf(Manifest.permission.RECORD_AUDIO),
+                                REQ_AUDIO_RECORD_PERM
+                            )
+                        } catch (_: Throwable) {
+                            pendingWebPermissionRequest = null
+                            try { request.deny() } catch (_: Throwable) {}
+                        }
+                    }
+                }
+                return
+            }
             if (origChrome != null) {
                 origChrome.onPermissionRequest(request)
             } else {
@@ -1316,6 +1507,20 @@ class MainActivity : TauriActivity() {
         stopAirMouseSensor()
         releaseRemotePowerLocks()
         super.onPause()
+        if (MusicPlaybackService.isKeepAliveActive) {
+            try {
+                activeWebView?.resumeTimers()
+            } catch (_: Throwable) {}
+        }
+    }
+
+    override fun onStop() {
+        super.onStop()
+        if (MusicPlaybackService.isKeepAliveActive) {
+            try {
+                activeWebView?.resumeTimers()
+            } catch (_: Throwable) {}
+        }
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
@@ -1357,6 +1562,8 @@ class MainActivity : TauriActivity() {
 
     override fun onDestroy() {
         unregisterNetworkRouteTracker()
+        unregisterAudioOutputTracker()
+        pendingWebPermissionRequest = null
         remoteKeepAwakeActive = false
         releaseRemotePowerLocks()
         stopDirectRemoteUdp()
@@ -3370,16 +3577,14 @@ class MainActivity : TauriActivity() {
         @JavascriptInterface
         fun updateMusicNotification(payloadJson: String) {
             if (payloadJson.isBlank()) return
-            val playing = try {
-                JSONObject(payloadJson).optBoolean("playing", false)
+            val obj = try {
+                JSONObject(payloadJson)
             } catch (_: Throwable) {
-                false
+                return
             }
-            val hasTrack = try {
-                JSONObject(payloadJson).optBoolean("hasTrack", false)
-            } catch (_: Throwable) {
-                false
-            }
+            val playing = obj.optBoolean("playing", false)
+            val hasTrack = obj.optBoolean("hasTrack", false)
+            val keepForeground = obj.optBoolean("keepForeground", false)
             val ctx = activity.applicationContext
             if (!hasTrack) {
                 clearMusicNotification()
@@ -3390,7 +3595,9 @@ class MainActivity : TauriActivity() {
                 putExtra(MusicPlaybackService.EXTRA_PAYLOAD_JSON, payloadJson)
             }
             try {
-                if (playing && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                if (MusicPlaybackService.isRunning) {
+                    ctx.startService(svcIntent)
+                } else if ((playing || keepForeground) && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                     ctx.startForegroundService(svcIntent)
                 } else {
                     ctx.startService(svcIntent)
@@ -3416,6 +3623,54 @@ class MainActivity : TauriActivity() {
         @JavascriptInterface
         fun setSystemBarTheme(isLight: Boolean) {
             activity.applySystemBarAppearance(isLight)
+        }
+
+        @JavascriptInterface
+        fun getAudioOutputInfo(): String {
+            return activity.buildAudioOutputInfoJson()
+        }
+
+        @JavascriptInterface
+        fun hasRecordAudioPermission(): Boolean {
+            return ContextCompat.checkSelfPermission(
+                activity,
+                Manifest.permission.RECORD_AUDIO
+            ) == PackageManager.PERMISSION_GRANTED
+        }
+
+        @JavascriptInterface
+        fun requestRecordAudioPermission() {
+            val hasPerm = ContextCompat.checkSelfPermission(
+                activity,
+                Manifest.permission.RECORD_AUDIO
+            ) == PackageManager.PERMISSION_GRANTED
+            if (hasPerm) {
+                activity.runOnUiThread {
+                    try {
+                        activity.activeWebView?.evaluateJavascript(
+                            "window.MusicPlayerUI && window.MusicPlayerUI.onMicPermissionResult && window.MusicPlayerUI.onMicPermissionResult(true);",
+                            null
+                        )
+                    } catch (_: Throwable) {}
+                }
+                return
+            }
+            activity.runOnUiThread {
+                try {
+                    ActivityCompat.requestPermissions(
+                        activity,
+                        arrayOf(Manifest.permission.RECORD_AUDIO),
+                        REQ_AUDIO_RECORD_PERM
+                    )
+                } catch (_: Throwable) {
+                    try {
+                        activity.activeWebView?.evaluateJavascript(
+                            "window.MusicPlayerUI && window.MusicPlayerUI.onMicPermissionResult && window.MusicPlayerUI.onMicPermissionResult(false);",
+                            null
+                        )
+                    } catch (_: Throwable) {}
+                }
+            }
         }
 
         @JavascriptInterface
