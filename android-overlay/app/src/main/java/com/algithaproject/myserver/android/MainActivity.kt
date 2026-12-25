@@ -124,6 +124,188 @@ class MainActivity : TauriActivity() {
         private val sharedLocalThumbExecutor = Executors.newSingleThreadExecutor()
         @Volatile private var clipboardTransferCancelRequested: Boolean = false
         @Volatile private var activeClipboardHttpConn: HttpURLConnection? = null
+        @Volatile private var activeMainRef: java.lang.ref.WeakReference<MainActivity>? = null
+        private val AUDIO_COVER_SIDECARS = arrayOf(
+            "cover.jpg", "cover.jpeg", "cover.png", "cover.webp",
+            "folder.jpg", "folder.jpeg", "folder.png", "folder.webp",
+            "album.jpg", "album.jpeg", "album.png", "front.jpg", "artwork.jpg"
+        )
+        private val AUDIO_ART_LOCK = Any()
+
+        fun dispatchNativeMediaAction(action: String, seekSec: Double = -1.0) {
+            val act = activeMainRef?.get() ?: return
+            act.runOnUiThread {
+                try {
+                    val js = if (seekSec >= 0.0) {
+                        "window.MusicPlayerUI && window.MusicPlayerUI.onNativeMediaAction && window.MusicPlayerUI.onNativeMediaAction(${JSONObject.quote(action)}, $seekSec);"
+                    } else {
+                        "window.MusicPlayerUI && window.MusicPlayerUI.onNativeMediaAction && window.MusicPlayerUI.onNativeMediaAction(${JSONObject.quote(action)});"
+                    }
+                    act.activeWebView?.evaluateJavascript(js, null)
+                } catch (_: Throwable) {}
+            }
+        }
+
+        private fun hasMusicStoragePerm(context: Context): Boolean {
+            return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                Environment.isExternalStorageManager()
+            } else {
+                ContextCompat.checkSelfPermission(context, Manifest.permission.READ_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
+            }
+        }
+
+        private fun collectAllowedLocalRoots(context: Context): List<File> {
+            val roots = mutableListOf<File>()
+            try {
+                val primary = Environment.getExternalStorageDirectory()
+                if (primary != null && primary.exists()) roots.add(primary.canonicalFile)
+            } catch (_: Throwable) {}
+            try {
+                context.getExternalFilesDirs(null).forEach { dir ->
+                    if (dir == null) return@forEach
+                    val p = dir.absolutePath
+                    val idx = p.indexOf("/Android/")
+                    if (idx > 0) {
+                        val rootDir = File(p.substring(0, idx))
+                        if (rootDir.exists() && rootDir.isDirectory) {
+                            val c = rootDir.canonicalFile
+                            if (roots.none { it.absolutePath == c.absolutePath }) roots.add(c)
+                        }
+                    }
+                }
+            } catch (_: Throwable) {}
+            return roots
+        }
+
+        private fun audioArtCacheKey(file: File): String {
+            val md = MessageDigest.getInstance("MD5")
+            val sig = "art_v1|${file.absolutePath}|${file.length()}|${file.lastModified()}"
+            val digest = md.digest(sig.toByteArray(Charsets.UTF_8))
+            return digest.joinToString("") { "%02x".format(it) }
+        }
+
+        private fun decodeDownsampledBitmap(bytes: ByteArray, maxSize: Int): Bitmap? {
+            if (bytes.isEmpty()) return null
+            return try {
+                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+                if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+                var sample = 1
+                while (bounds.outWidth / sample > maxSize * 2 && bounds.outHeight / sample > maxSize * 2) {
+                    sample *= 2
+                }
+                val opts = BitmapFactory.Options().apply {
+                    inSampleSize = sample
+                    inPreferredConfig = Bitmap.Config.ARGB_8888
+                }
+                val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts) ?: return null
+                val biggest = maxOf(bmp.width, bmp.height)
+                if (biggest > maxSize) {
+                    val scale = maxSize.toFloat() / biggest.toFloat()
+                    val scaled = Bitmap.createScaledBitmap(
+                        bmp,
+                        maxOf(1, (bmp.width * scale).toInt()),
+                        maxOf(1, (bmp.height * scale).toInt()),
+                        true
+                    )
+                    if (scaled !== bmp) bmp.recycle()
+                    scaled
+                } else {
+                    bmp
+                }
+            } catch (_: Throwable) {
+                null
+            }
+        }
+
+        private fun extractEmbeddedOrSidecarAudioArtBytes(file: File): ByteArray? {
+            val embedded: ByteArray? = try {
+                val mmr = MediaMetadataRetriever()
+                try {
+                    mmr.setDataSource(file.absolutePath)
+                    mmr.embeddedPicture
+                } finally {
+                    try { mmr.release() } catch (_: Throwable) {}
+                }
+            } catch (_: Throwable) {
+                null
+            }
+            if (embedded != null && embedded.isNotEmpty() && embedded.size <= 12 * 1024 * 1024) {
+                return embedded
+            }
+            val parent = file.parentFile
+            if (parent != null && parent.isDirectory) {
+                for (name in AUDIO_COVER_SIDECARS) {
+                    val sc = File(parent, name)
+                    if (sc.isFile && sc.length() in 1L..(12L * 1024L * 1024L)) {
+                        try {
+                            return sc.readBytes()
+                        } catch (_: Throwable) {}
+                    }
+                }
+            }
+            return null
+        }
+
+        fun resolveOrBuildLocalAudioArtFile(context: Context, rawPath: String): File? {
+            if (rawPath.isBlank() || !hasMusicStoragePerm(context)) return null
+            val target = try { File(rawPath).canonicalFile } catch (_: Throwable) { return null }
+            val roots = collectAllowedLocalRoots(context)
+            val allowed = roots.any { r ->
+                target.absolutePath == r.absolutePath ||
+                    target.absolutePath.startsWith(r.absolutePath.trimEnd('/') + "/")
+            }
+            if (!allowed || !target.exists() || !target.isFile) return null
+            val cacheDir = File(context.cacheDir, "music_art")
+            if (!cacheDir.exists()) {
+                try { cacheDir.mkdirs() } catch (_: Throwable) {}
+            }
+            val key = try { audioArtCacheKey(target) } catch (_: Throwable) { return null }
+            val jpgFile = File(cacheDir, "$key.jpg")
+            val noArtFile = File(cacheDir, "$key.noart")
+            if (jpgFile.isFile && jpgFile.length() > 0L) return jpgFile
+            if (noArtFile.isFile) return null
+            synchronized(AUDIO_ART_LOCK) {
+                if (jpgFile.isFile && jpgFile.length() > 0L) return jpgFile
+                if (noArtFile.isFile) return null
+                val rawBytes = extractEmbeddedOrSidecarAudioArtBytes(target)
+                if (rawBytes == null || rawBytes.isEmpty()) {
+                    try { noArtFile.createNewFile() } catch (_: Throwable) {}
+                    return null
+                }
+                val bmp = decodeDownsampledBitmap(rawBytes, 512)
+                if (bmp == null) {
+                    try { noArtFile.createNewFile() } catch (_: Throwable) {}
+                    return null
+                }
+                val tmp = File(cacheDir, "$key.tmp")
+                return try {
+                    FileOutputStream(tmp).use { fos ->
+                        bmp.compress(Bitmap.CompressFormat.JPEG, 84, fos)
+                        fos.flush()
+                    }
+                    bmp.recycle()
+                    if (tmp.renameTo(jpgFile)) jpgFile else {
+                        try { tmp.delete() } catch (_: Throwable) {}
+                        null
+                    }
+                } catch (_: Throwable) {
+                    try { bmp.recycle() } catch (_: Throwable) {}
+                    try { tmp.delete() } catch (_: Throwable) {}
+                    null
+                }
+            }
+        }
+
+        fun loadLocalAudioArtBitmap(context: Context, rawPath: String, maxSize: Int = 256): Bitmap? {
+            val cachedFile = resolveOrBuildLocalAudioArtFile(context, rawPath) ?: return null
+            return try {
+                val bytes = cachedFile.readBytes()
+                decodeDownsampledBitmap(bytes, maxSize)
+            } catch (_: Throwable) {
+                null
+            }
+        }
     }
 
     private var lastFallbackBackMs: Long = 0L
@@ -383,6 +565,7 @@ class MainActivity : TauriActivity() {
         }
 
         super.onCreate(savedInstanceState)
+        activeMainRef = java.lang.ref.WeakReference(this)
         WindowCompat.setDecorFitsSystemWindows(window, false)
         window.statusBarColor = Color.TRANSPARENT
         window.navigationBarColor = Color.TRANSPARENT
@@ -396,11 +579,22 @@ class MainActivity : TauriActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        if (intent.getBooleanExtra("open_music_player", false)) {
+            activeWebView?.postDelayed({
+                try {
+                    activeWebView?.evaluateJavascript(
+                        "window.MusicPlayerUI && window.MusicPlayerUI.openNowPlaying && window.MusicPlayerUI.openNowPlaying();",
+                        null
+                    )
+                } catch (_: Throwable) {}
+            }, 120L)
+        }
         handleIncomingShareIntent(intent)
     }
 
     override fun onResume() {
         super.onResume()
+        activeMainRef = java.lang.ref.WeakReference(this)
         activeWebView?.let {
             ensureFullscreenChromeClient(it)
             ensureRecoveryWebViewClient(it)
@@ -876,14 +1070,21 @@ class MainActivity : TauriActivity() {
 
         override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): WebResourceResponse? {
             val url = request?.url
-            if (url != null && url.path == "/_local_media") {
+            if (url != null) {
                 val host = (url.host ?: "").lowercase(Locale.ROOT)
-                if (host == "tauri.localhost" || host == "localhost" || host == "127.0.0.1" || host == "appassets.androidplatform.net") {
+                val isLocalHost = host == "tauri.localhost" || host == "localhost" || host == "127.0.0.1" || host == "appassets.androidplatform.net"
+                if (isLocalHost && url.path == "/_local_media") {
                     val localResp = this@MainActivity.serveLocalMediaRequest(
                         url.getQueryParameter("path") ?: "",
                         request.requestHeaders
                     )
                     if (localResp != null) return localResp
+                } else if (isLocalHost && url.path == "/_local_audio_art") {
+                    val artResp = this@MainActivity.serveLocalAudioArtRequest(
+                        url.getQueryParameter("path") ?: "",
+                        request.requestHeaders
+                    )
+                    if (artResp != null) return artResp
                 }
             }
             return origClient?.shouldInterceptRequest(view, request)
@@ -1161,6 +1362,14 @@ class MainActivity : TauriActivity() {
         stopGyroSteerSensor()
         stopAirMouseSensor()
         exitCustomFullscreen()
+        if (isFinishing) {
+            try {
+                stopService(Intent(this, MusicPlaybackService::class.java))
+            } catch (_: Throwable) {}
+        }
+        if (activeMainRef?.get() === this) {
+            activeMainRef = null
+        }
         activeWebView = null
         super.onDestroy()
     }
@@ -3046,6 +3255,61 @@ class MainActivity : TauriActivity() {
         }
     }
 
+    fun serveLocalAudioArtRequest(rawPath: String, requestHeaders: Map<String, String>? = null): WebResourceResponse? {
+        if (rawPath.isBlank()) return null
+        val errResp = { code: Int, reason: String, maxAge: Int ->
+            WebResourceResponse(
+                "text/plain",
+                "utf-8",
+                code,
+                reason,
+                mapOf(
+                    "Cache-Control" to "private, max-age=$maxAge",
+                    "Access-Control-Allow-Origin" to "*"
+                ),
+                java.io.ByteArrayInputStream(ByteArray(0))
+            )
+        }
+        return try {
+            val artFile = resolveOrBuildLocalAudioArtFile(this, rawPath) ?: return errResp(404, "No artwork", 86400)
+            val fileLen = artFile.length()
+            val etag = "\"art-${fileLen.toString(16)}-${artFile.lastModified().toString(16)}\""
+            val inm = requestHeaders?.entries?.firstOrNull {
+                it.key.equals("If-None-Match", ignoreCase = true)
+            }?.value?.trim()
+            if (!inm.isNullOrEmpty() && inm.contains(etag)) {
+                return WebResourceResponse(
+                    "image/jpeg",
+                    null,
+                    304,
+                    "Not Modified",
+                    mapOf(
+                        "ETag" to etag,
+                        "Cache-Control" to "private, max-age=604800, immutable",
+                        "Access-Control-Allow-Origin" to "*"
+                    ),
+                    java.io.ByteArrayInputStream(ByteArray(0))
+                )
+            }
+            val headers = mapOf(
+                "Content-Length" to fileLen.toString(),
+                "ETag" to etag,
+                "Cache-Control" to "private, max-age=604800, immutable",
+                "Access-Control-Allow-Origin" to "*"
+            )
+            WebResourceResponse(
+                "image/jpeg",
+                null,
+                200,
+                "OK",
+                headers,
+                java.io.BufferedInputStream(java.io.FileInputStream(artFile), 16384)
+            )
+        } catch (_: Throwable) {
+            errResp(404, "No artwork", 3600)
+        }
+    }
+
     fun applySystemBarAppearance(isLight: Boolean) {
         runOnUiThread {
             val controller = WindowInsetsControllerCompat(window, window.decorView)
@@ -3102,6 +3366,52 @@ class MainActivity : TauriActivity() {
     }
 
     inner class NativeAndroidBridge(private val activity: MainActivity) {
+        @JavascriptInterface
+        fun updateMusicNotification(payloadJson: String) {
+            if (payloadJson.isBlank()) return
+            val playing = try {
+                JSONObject(payloadJson).optBoolean("playing", false)
+            } catch (_: Throwable) {
+                false
+            }
+            val hasTrack = try {
+                JSONObject(payloadJson).optBoolean("hasTrack", false)
+            } catch (_: Throwable) {
+                false
+            }
+            val ctx = activity.applicationContext
+            if (!hasTrack) {
+                clearMusicNotification()
+                return
+            }
+            val svcIntent = Intent(ctx, MusicPlaybackService::class.java).apply {
+                action = MusicPlaybackService.ACTION_UPDATE
+                putExtra(MusicPlaybackService.EXTRA_PAYLOAD_JSON, payloadJson)
+            }
+            try {
+                if (playing && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    ctx.startForegroundService(svcIntent)
+                } else {
+                    ctx.startService(svcIntent)
+                }
+            } catch (_: Throwable) {}
+        }
+
+        @JavascriptInterface
+        fun clearMusicNotification() {
+            val ctx = activity.applicationContext
+            try {
+                val stopIntent = Intent(ctx, MusicPlaybackService::class.java).apply {
+                    action = MusicPlaybackService.ACTION_STOP
+                }
+                if (MusicPlaybackService.isRunning) {
+                    ctx.startService(stopIntent)
+                } else {
+                    ctx.stopService(Intent(ctx, MusicPlaybackService::class.java))
+                }
+            } catch (_: Throwable) {}
+        }
+
         @JavascriptInterface
         fun setSystemBarTheme(isLight: Boolean) {
             activity.applySystemBarAppearance(isLight)
@@ -5438,6 +5748,8 @@ class MainActivity : TauriActivity() {
                     } finally {
                         try { mmr.release() } catch (_: Throwable) {}
                     }
+                } else if (mime.startsWith("audio/")) {
+                    loadLocalAudioArtBitmap(activity.applicationContext, file.absolutePath, cap)
                 } else null
             } catch (_: Throwable) {
                 null

@@ -79,6 +79,7 @@ required_perms = [
     ("android.permission.RECEIVE_BOOT_COMPLETED", None),
     ("android.permission.FOREGROUND_SERVICE", None),
     ("android.permission.FOREGROUND_SERVICE_DATA_SYNC", None),
+    ("android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK", None),
     ("android.permission.FOREGROUND_SERVICE_SPECIAL_USE", None),
     ("android.permission.POST_NOTIFICATIONS", None),
     ("android.permission.SYSTEM_ALERT_WINDOW", None),
@@ -172,6 +173,18 @@ if app_el is not None:
         svc.set(attr("permission"), "android.permission.BIND_JOB_SERVICE")
         svc.set(attr("enabled"), "true")
         svc.set(attr("exported"), "false")
+
+    music_svc = None
+    for s_el in app_el.findall("service"):
+        if s_el.get(attr("name")) == ".MusicPlaybackService":
+            music_svc = s_el
+            break
+    if music_svc is None:
+        music_svc = ET.SubElement(app_el, "service")
+        music_svc.set(attr("name"), ".MusicPlaybackService")
+    music_svc.set(attr("enabled"), "true")
+    music_svc.set(attr("exported"), "false")
+    music_svc.set(attr("foregroundServiceType"), "mediaPlayback")
 
     clip_svc = None
     for s_el in app_el.findall("service"):
