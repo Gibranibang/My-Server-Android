@@ -1123,6 +1123,10 @@
     const isRunning = Boolean(st.running);
     const isPaused = Boolean(st.paused || state === 'paused');
 
+    if (typeof window.__v3SyncLocalBackupStatus === 'function') {
+      try { window.__v3SyncLocalBackupStatus(st); } catch (_) {}
+    }
+
     const badge = document.getElementById('backupStatusBadge');
     const stTxt = document.getElementById('backupStatusText');
     if (badge) {

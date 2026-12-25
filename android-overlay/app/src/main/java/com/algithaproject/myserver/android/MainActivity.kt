@@ -390,6 +390,7 @@ class MainActivity : TauriActivity() {
         handleIncomingShareIntent(intent)
         requestMissingSyncPermissions()
         Thread { pruneOpenCacheDir() }.start()
+        Thread { CrashDiagnosticsStore.captureHistoricalProcessExits(applicationContext) }.start()
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -789,6 +790,7 @@ class MainActivity : TauriActivity() {
 
     private var lastRendererRecoverMs: Long = 0L
     private var crashHandlerInstalled: Boolean = false
+    private var lastLowMemBreadcrumbMs: Long = 0L
 
     private fun recordCrashDiagnostic(kind: String, details: String) {
         try {
@@ -800,6 +802,31 @@ class MainActivity : TauriActivity() {
                 f.appendText(line)
             }
         } catch (_: Exception) {
+        }
+        try {
+            val normKind: String
+            val severity: String
+            val summary: String
+            when {
+                kind == "render_process_gone" -> {
+                    val crashed = details.contains("didCrash=true", ignoreCase = true)
+                    normKind = if (crashed) "WEBVIEW_CRASH" else "WEBVIEW_OOM"
+                    severity = "fatal"
+                    summary = if (crashed) "WebView Renderer Crashed" else "WebView Killed by System (OOM/LMK)"
+                }
+                kind.startsWith("uncaught:") -> {
+                    normKind = "UNCAUGHT_EXCEPTION"
+                    severity = "fatal"
+                    summary = "Uncaught Exception (${kind.removePrefix("uncaught:")})"
+                }
+                else -> {
+                    normKind = kind.uppercase(Locale.ROOT)
+                    severity = "warn"
+                    summary = kind
+                }
+            }
+            CrashDiagnosticsStore.record(this, normKind, severity, summary, details)
+        } catch (_: Throwable) {
         }
     }
 
@@ -852,7 +879,10 @@ class MainActivity : TauriActivity() {
             if (url != null && url.path == "/_local_media") {
                 val host = (url.host ?: "").lowercase(Locale.ROOT)
                 if (host == "tauri.localhost" || host == "localhost" || host == "127.0.0.1" || host == "appassets.androidplatform.net") {
-                    val localResp = this@MainActivity.serveLocalMediaRequest(url.getQueryParameter("path") ?: "")
+                    val localResp = this@MainActivity.serveLocalMediaRequest(
+                        url.getQueryParameter("path") ?: "",
+                        request.requestHeaders
+                    )
                     if (localResp != null) return localResp
                 }
             }
@@ -1104,6 +1134,21 @@ class MainActivity : TauriActivity() {
             try {
                 activeWebView?.clearCache(false)
             } catch (_: Exception) {
+            }
+        }
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL) {
+            val nowMs = System.currentTimeMillis()
+            if (nowMs - lastLowMemBreadcrumbMs >= 300_000L) {
+                lastLowMemBreadcrumbMs = nowMs
+                Thread {
+                    CrashDiagnosticsStore.record(
+                        this,
+                        "LOW_MEMORY",
+                        "warn",
+                        "Critical Memory Pressure (level=$level)",
+                        "onTrimMemory signaled critical RAM pressure before potential OS LMK kill."
+                    )
+                }.start()
             }
         }
     }
@@ -2815,7 +2860,7 @@ class MainActivity : TauriActivity() {
         }
     }
 
-    fun serveLocalMediaRequest(rawPath: String): WebResourceResponse? {
+    fun serveLocalMediaRequest(rawPath: String, requestHeaders: Map<String, String>? = null): WebResourceResponse? {
         if (rawPath.isBlank()) return null
         val errResp = { code: Int, reason: String ->
             WebResourceResponse(
@@ -2860,13 +2905,120 @@ class MainActivity : TauriActivity() {
             }
             if (!allowed || !target.exists() || !target.isFile) return errResp(404, "File not found")
             val ext = target.extension.lowercase(Locale.ROOT)
-            val mime = if (ext.isNotEmpty()) {
+            val explicitMime = when (ext) {
+                "mp3" -> "audio/mpeg"
+                "flac" -> "audio/flac"
+                "m4a", "m4b", "m4p" -> "audio/mp4"
+                "aac" -> "audio/aac"
+                "ogg", "oga" -> "audio/ogg"
+                "opus" -> "audio/opus"
+                "wav" -> "audio/wav"
+                "wma" -> "audio/x-ms-wma"
+                "aif", "aiff" -> "audio/aiff"
+                "mp4" -> "video/mp4"
+                "webm" -> "video/webm"
+                "mkv" -> "video/x-matroska"
+                else -> null
+            }
+            val mime = explicitMime ?: if (ext.isNotEmpty()) {
                 MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) ?: "application/octet-stream"
             } else {
                 "application/octet-stream"
             }
+            val fileLen = target.length()
+            val rangeHeader = requestHeaders?.entries?.firstOrNull {
+                it.key.equals("Range", ignoreCase = true)
+            }?.value?.trim()
+            if (!rangeHeader.isNullOrEmpty() && rangeHeader.lowercase(Locale.ROOT).startsWith("bytes=") && fileLen > 0L) {
+                val rangeSpec = rangeHeader.substring(6).substringBefore(',').trim()
+                val dashIdx = rangeSpec.indexOf('-')
+                var validRange = dashIdx >= 0
+                var start = 0L
+                var end = fileLen - 1L
+                if (validRange) {
+                    val startStr = rangeSpec.substring(0, dashIdx).trim()
+                    val endStr = rangeSpec.substring(dashIdx + 1).trim()
+                    if (startStr.isEmpty() && endStr.isNotEmpty()) {
+                        val suffixLen = endStr.toLongOrNull()
+                        if (suffixLen == null || suffixLen <= 0L) {
+                            validRange = false
+                        } else {
+                            start = if (suffixLen >= fileLen) 0L else (fileLen - suffixLen)
+                            end = fileLen - 1L
+                        }
+                    } else if (startStr.isNotEmpty()) {
+                        val parsedStart = startStr.toLongOrNull()
+                        val parsedEnd = if (endStr.isEmpty()) (fileLen - 1L) else endStr.toLongOrNull()
+                        if (parsedStart == null || parsedEnd == null || parsedStart < 0L || parsedEnd < parsedStart || parsedStart >= fileLen) {
+                            validRange = false
+                        } else {
+                            start = parsedStart
+                            end = if (parsedEnd >= fileLen) (fileLen - 1L) else parsedEnd
+                        }
+                    } else {
+                        validRange = false
+                    }
+                }
+                if (!validRange || start >= fileLen || end < start) {
+                    val headers416 = mapOf(
+                        "Accept-Ranges" to "bytes",
+                        "Content-Range" to "bytes */$fileLen",
+                        "Cache-Control" to "no-store",
+                        "Access-Control-Allow-Origin" to "*"
+                    )
+                    return WebResourceResponse(
+                        "text/plain",
+                        "utf-8",
+                        416,
+                        "Range Not Satisfiable",
+                        headers416,
+                        java.io.ByteArrayInputStream(ByteArray(0))
+                    )
+                }
+                val contentLen = end - start + 1L
+                val raf = java.io.RandomAccessFile(target, "r")
+                try {
+                    raf.seek(start)
+                } catch (e: Throwable) {
+                    try { raf.close() } catch (_: Throwable) {}
+                    throw e
+                }
+                val boundedStream = object : java.io.InputStream() {
+                    private var remaining = contentLen
+                    private var closed = false
+                    override fun read(): Int {
+                        if (closed || remaining <= 0L) return -1
+                        val b = raf.read()
+                        if (b >= 0) remaining -= 1L
+                        return b
+                    }
+                    override fun read(b: ByteArray, off: Int, len: Int): Int {
+                        if (closed || remaining <= 0L) return -1
+                        if (len <= 0) return 0
+                        val toRead = if (len.toLong() > remaining) remaining.toInt() else len
+                        val n = raf.read(b, off, toRead)
+                        if (n > 0) remaining -= n.toLong()
+                        return n
+                    }
+                    override fun close() {
+                        if (!closed) {
+                            closed = true
+                            try { raf.close() } catch (_: Throwable) {}
+                        }
+                    }
+                }
+                val headers206 = mapOf(
+                    "Accept-Ranges" to "bytes",
+                    "Content-Range" to "bytes $start-$end/$fileLen",
+                    "Content-Length" to contentLen.toString(),
+                    "Cache-Control" to "no-store",
+                    "Access-Control-Allow-Origin" to "*"
+                )
+                return WebResourceResponse(mime, null, 206, "Partial Content", headers206, boundedStream)
+            }
             val headers = mapOf(
-                "Content-Length" to target.length().toString(),
+                "Accept-Ranges" to "bytes",
+                "Content-Length" to fileLen.toString(),
                 "Cache-Control" to "no-store",
                 "Access-Control-Allow-Origin" to "*"
             )
@@ -3695,6 +3847,52 @@ class MainActivity : TauriActivity() {
                 }.toString()
             } catch (_: Exception) {
                 "{}"
+            }
+        }
+
+        @JavascriptInterface
+        fun getCrashDiagnosticsJson(): String {
+            return CrashDiagnosticsStore.getDiagnosticsPayloadJson(activity)
+        }
+
+        @JavascriptInterface
+        fun clearCrashDiagnostics(): Boolean {
+            return CrashDiagnosticsStore.clear(activity)
+        }
+
+        @JavascriptInterface
+        fun recordJsCrashDiagnostic(summary: String, details: String) {
+            val cleanSummary = summary.take(240)
+            val cleanDetails = details.take(4096)
+            Thread {
+                CrashDiagnosticsStore.record(activity, "JS_ERROR", "error", cleanSummary, cleanDetails)
+            }.start()
+        }
+
+        @JavascriptInterface
+        fun shareCrashDiagnostics(): Boolean {
+            return try {
+                val report = CrashDiagnosticsStore.buildPlainTextReport(activity)
+                val outFile = File(activity.cacheDir, "myserver_crash_report.txt")
+                outFile.writeText(report, Charsets.UTF_8)
+                val uri = FileProvider.getUriForFile(
+                    activity,
+                    "${activity.packageName}.myserverfileprovider",
+                    outFile
+                )
+                val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                    type = "text/plain"
+                    putExtra(Intent.EXTRA_STREAM, uri)
+                    putExtra(Intent.EXTRA_SUBJECT, "My-Server Android Crash Report")
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+                val chooser = Intent.createChooser(sendIntent, "Share Crash Log").apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                activity.startActivity(chooser)
+                true
+            } catch (_: Throwable) {
+                false
             }
         }
 

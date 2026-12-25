@@ -17402,6 +17402,13 @@
               <div class="switch-info"><strong>Clipboard debug log</strong><span>Inspect recent sync events &amp; errors</span></div>
               <button type="button" class="btn-sm" id="btnSettingsClipDebug" onclick="toggleClipboardDebugLog()">Debug log</button>
             </div>
+            <div class="switch-row">
+              <div class="switch-info"><strong>Crash &amp; Exit Logs</strong><span>Silent force closes, OOM/LMK kills &amp; stack traces</span></div>
+              <div style="display:flex;align-items:center;gap:8px;flex-shrink:0;">
+                <span class="status-pill neutral tabular-nums sheet-count-pill" id="settingsCrashLogCountPill">0</span>
+                <button type="button" class="btn-sm" id="btnSettingsCrashLogs" onclick="openCrashLogsModal()">Open</button>
+              </div>
+            </div>
             <div id="clipDebugLogWrap" style="display:none;flex-direction:column;gap:8px;margin-top:6px;min-width:0;">
               <pre id="clipDebugLogOutput" class="settings-debug-pre mono">No clipboard events recorded yet.</pre>
               <div class="settings-btn-row-3">
@@ -23023,8 +23030,11 @@
       const st = localBackupMonitorStatus;
       if (!st || typeof st !== 'object') return null;
       const state = String(st.state || 'idle').toLowerCase();
-      const activeStates = new Set(['scanning', 'hashing', 'uploading', 'paused', 'waiting_wifi', 'waiting_charging', 'error']);
-      if (!st.running && !activeStates.has(state)) return null;
+      if (state === 'completed' || state === 'idle' || state === 'up_to_date') return null;
+      const waitingStates = new Set(['paused', 'waiting_wifi', 'waiting_charging']);
+      const runningStates = new Set(['scanning', 'hashing', 'uploading', 'error']);
+      const isActive = Boolean(st.running) ? (runningStates.has(state) || waitingStates.has(state) || state === 'active') : waitingStates.has(state);
+      if (!isActive) return null;
       const devId = (localBackupMonitorDeviceId || '').trim();
       const taskId = devId ? ('android_backup_' + devId.replace(/[^A-Za-z0-9_-]/g, '').slice(0, 16)) : '';
       return {
@@ -23045,14 +23055,42 @@
 
     function getFilteredRemoteTransfers(localEntry) {
       const list = Array.isArray(remoteActiveTransfers) ? remoteActiveTransfers : [];
-      if (!localEntry) return list;
+      const selfDevId = (localEntry && localEntry.device_id && localEntry.device_id !== 'this_device')
+        ? localEntry.device_id
+        : (localBackupMonitorDeviceId || '').trim();
+      const selfTaskId = (localEntry && localEntry.task_id)
+        ? localEntry.task_id
+        : (selfDevId ? ('android_backup_' + selfDevId.replace(/[^A-Za-z0-9_-]/g, '').slice(0, 16)) : '');
+      const nowSec = Date.now() / 1000;
       return list.filter((r) => {
         if (!r || typeof r !== 'object') return false;
-        if (localEntry.task_id && r.task_id && r.task_id === localEntry.task_id) return false;
-        if (localEntry.device_id && localEntry.device_id !== 'this_device' && r.device_id === localEntry.device_id) return false;
+        const st = String(r.state || '').toLowerCase();
+        if (st === 'completed' || st === 'idle') return false;
+        if (selfTaskId && r.task_id && r.task_id === selfTaskId) return false;
+        if (selfDevId && r.device_id && r.device_id === selfDevId) return false;
+        const updRaw = Number(r.updated_at || r.ts || 0);
+        if (updRaw > 0) {
+          const updSec = updRaw > 1e12 ? updRaw / 1000 : updRaw;
+          if (nowSec - updSec > 120) return false;
+        }
         return true;
       });
     }
+
+    window.__v3SyncLocalBackupStatus = function (st) {
+      if (!st || typeof st !== 'object') return;
+      localBackupMonitorStatus = st;
+      const nextSt = String(st.state || '').toLowerCase();
+      if (typeof _v3LastLocalBackupState !== 'undefined') {
+        _v3LastLocalBackupState = nextSt;
+      }
+      if (typeof v3SyncNotifBadge === 'function') v3SyncNotifBadge();
+      if (typeof renderWebTransferWidget === 'function') renderWebTransferWidget();
+      const panel = document.getElementById('notifCenterPanel');
+      if (panel && panel.classList.contains('active') && !_v3NotifInteracting && typeof v3RenderNotifCenter === 'function') {
+        v3RenderNotifCenter();
+      }
+    };
 
     function backupStateShortLabel(stStr) {
       const s = String(stStr || '').toLowerCase();
@@ -37383,6 +37421,31 @@
     </div>
   </div>
 
+  <!-- Crash & Silent Force-Close Diagnostics Modal -->
+  <div class="modal-backdrop" id="crashLogsModal" role="dialog" aria-modal="true" aria-labelledby="lblCrashLogsTitle" onclick="closeCrashLogsModal()">
+    <div class="modal-dialog" onclick="stopSheetProp(event)" style="max-height:84dvh;display:flex;flex-direction:column;">
+      <div class="sheet-handle" aria-hidden="true"></div>
+      <div class="modal-header">
+        <div style="display:flex;align-items:center;gap:8px;min-width:0;">
+          <span class="t-heading" id="lblCrashLogsTitle">Crash &amp; Exit Logs</span>
+          <span class="status-pill neutral tabular-nums sheet-count-pill" id="crashLogsCountPill">0</span>
+        </div>
+        <button type="button" class="icon-sm-btn sheet-close-btn" aria-label="Close" onclick="closeCrashLogsModal()">
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>
+        </button>
+      </div>
+      <div class="modal-body" style="overflow-y:auto;overscroll-behavior:contain;display:flex;flex-direction:column;gap:10px;">
+        <div class="clip-status-strip" id="crashLogsMetaStrip"></div>
+        <div class="settings-btn-row-3">
+          <button type="button" class="btn-sm" onclick="copyCrashLogsAll()">Copy All</button>
+          <button type="button" class="btn-sm primary" onclick="shareCrashLogsReport()">Share</button>
+          <button type="button" class="btn-sm danger" onclick="clearCrashLogsNow()">Clear</button>
+        </div>
+        <div id="crashLogsList" style="display:flex;flex-direction:column;gap:8px;"></div>
+      </div>
+    </div>
+  </div>
+
   <!-- Native Backup Destination Folder Browser Modal -->
   <div class="modal-backdrop" id="backupDestModal" role="dialog" aria-modal="true" aria-labelledby="lblBackupDestModalTitle" onclick="window.MyServerAndroidUI.closeBackupDestModal()">
     <div class="modal-dialog" onclick="stopSheetProp(event)">
@@ -45062,13 +45125,19 @@
         });
       });
       if (typeof v3SyncNotificationsFromServer === 'function') v3SyncNotificationsFromServer();
+      if (typeof pollRemoteActiveTransfers === 'function') pollRemoteActiveTransfers();
       if (typeof pushSpaOverlayState === 'function') pushSpaOverlayState('notif');
       if (_v3NotifRefreshTimer) clearInterval(_v3NotifRefreshTimer);
+      let notifPollTick = 0;
       _v3NotifRefreshTimer = setInterval(() => {
         if (!panel.classList.contains('active')) {
           clearInterval(_v3NotifRefreshTimer);
           _v3NotifRefreshTimer = null;
           return;
+        }
+        notifPollTick++;
+        if (notifPollTick % 2 === 0 && typeof pollRemoteActiveTransfers === 'function') {
+          pollRemoteActiveTransfers();
         }
         v3RenderNotifCenter();
       }, 1200);
@@ -45102,6 +45171,138 @@
     }
 
     setTimeout(() => { try { v3SyncNotifBadge(); } catch (_) {} }, 120);
+
+    var _crashReportLastPayload = null;
+    var _lastJsCrashReportMs = 0;
+
+    function _forwardJsCrashDiagnostic(summary, details) {
+      const now = Date.now();
+      if (now - _lastJsCrashReportMs < 3000) return;
+      _lastJsCrashReportMs = now;
+      try {
+        if (window.MyServerNativeAndroid && typeof window.MyServerNativeAndroid.recordJsCrashDiagnostic === 'function') {
+          window.MyServerNativeAndroid.recordJsCrashDiagnostic(String(summary || 'JS Error').slice(0, 220), String(details || '').slice(0, 3800));
+        }
+      } catch (_) {}
+    }
+
+    window.addEventListener('error', (ev) => {
+      if (!ev || !ev.message) return;
+      const loc = `${ev.filename || ''}:${ev.lineno || 0}:${ev.colno || 0}`;
+      const stack = (ev.error && ev.error.stack) ? String(ev.error.stack) : loc;
+      _forwardJsCrashDiagnostic(ev.message, `${loc}\n${stack}`);
+    });
+    window.addEventListener('unhandledrejection', (ev) => {
+      const reason = ev ? ev.reason : null;
+      const msg = reason ? (reason.message || String(reason)) : 'Unhandled Promise Rejection';
+      const stack = (reason && reason.stack) ? String(reason.stack) : '';
+      _forwardJsCrashDiagnostic(`Promise: ${msg}`, stack);
+    });
+
+    function refreshCrashLogsUi() {
+      const bridge = window.MyServerNativeAndroid;
+      let payload = { entries: [] };
+      try {
+        if (bridge && typeof bridge.getCrashDiagnosticsJson === 'function') {
+          payload = JSON.parse(bridge.getCrashDiagnosticsJson() || '{"entries":[]}');
+        }
+      } catch (_) {}
+      _crashReportLastPayload = payload;
+      const entries = Array.isArray(payload.entries) ? payload.entries : [];
+      const countTxt = String(entries.length);
+      ['settingsCrashLogCountPill', 'crashLogsCountPill'].forEach((id) => {
+        const el = document.getElementById(id);
+        if (el) el.textContent = countTxt;
+      });
+      const metaStrip = document.getElementById('crashLogsMetaStrip');
+      if (metaStrip) {
+        if (payload.device_model) {
+          const ramInfo = payload.total_ram_mb > 0 ? `${payload.avail_ram_mb}/${payload.total_ram_mb} MB RAM free` : '';
+          metaStrip.innerHTML = [
+            `<span class="clip-status-chip">${escapeHtml(payload.device_model)}</span>`,
+            payload.android_sdk ? `<span class="clip-status-chip">API ${Number(payload.android_sdk)}</span>` : '',
+            payload.app_version ? `<span class="clip-status-chip">v${escapeHtml(payload.app_version)}</span>` : '',
+            ramInfo ? `<span class="clip-status-chip ${payload.low_memory ? 'is-warn' : 'is-ok'}">${escapeHtml(ramInfo)}</span>` : '',
+          ].filter(Boolean).join('');
+        } else {
+          metaStrip.innerHTML = '<span class="clip-status-chip">Android device diagnostics only</span>';
+        }
+      }
+      const listEl = document.getElementById('crashLogsList');
+      if (!listEl) return;
+      if (!entries.length) {
+        listEl.innerHTML = '<div class="notif-empty-state"><div class="t-body-strong">No crashes recorded</div><div class="t-meta">Silent OS kills (LMK/OOM), WebView crashes, ANRs, and JS errors appear here automatically.</div></div>';
+        return;
+      }
+      listEl.innerHTML = entries.map((e) => {
+        const sev = String(e.severity || 'warn').toLowerCase();
+        const badgeCls = sev === 'fatal' || sev === 'error' ? 'danger' : '';
+        const tsStr = e.ts ? new Date(Number(e.ts)).toLocaleString() : 'Unknown time';
+        const ramStr = e.total_ram_mb > 0 ? ` · ${e.avail_ram_mb}/${e.total_ram_mb} MB` : '';
+        return `<div class="notif-item-card" style="gap:6px;">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;min-width:0;">
+            <span class="status-pill ${badgeCls} mono" style="flex-shrink:0;">${escapeHtml(String(e.kind || 'CRASH'))}</span>
+            <span class="t-meta" style="font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${escapeHtml(tsStr)}</span>
+          </div>
+          <div class="t-body-strong" style="overflow-wrap:anywhere;">${escapeHtml(e.summary || '')}</div>
+          <div class="t-meta" style="font-size:11px;">v${escapeHtml(e.app_version || '?')} · API ${Number(e.android_sdk) || '?'}${escapeHtml(ramStr)}</div>
+          ${e.details ? `<details style="margin-top:2px;"><summary class="t-meta" style="cursor:pointer;font-weight:700;">View stack / exit details</summary><pre class="settings-debug-pre mono" style="margin-top:6px;max-height:180px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;">${escapeHtml(e.details)}</pre></details>` : ''}
+        </div>`;
+      }).join('');
+    }
+
+    function openCrashLogsModal() {
+      const m = document.getElementById('crashLogsModal');
+      if (!m) return;
+      refreshCrashLogsUi();
+      m.classList.add('active');
+      if (typeof syncOverlayScrollLock === 'function') syncOverlayScrollLock();
+    }
+
+    function closeCrashLogsModal() {
+      const m = document.getElementById('crashLogsModal');
+      if (m) m.classList.remove('active');
+      if (typeof syncOverlayScrollLock === 'function') syncOverlayScrollLock();
+    }
+
+    function copyCrashLogsAll() {
+      const payload = _crashReportLastPayload || { entries: [] };
+      const lines = [
+        '=== My-Server Android Crash & Exit Report ===',
+        `Version: ${payload.app_version || '?'} | Device: ${payload.device_model || '?'} (API ${payload.android_sdk || '?'})`,
+        `RAM: ${payload.avail_ram_mb || 0}/${payload.total_ram_mb || 0} MB free`,
+        `Entries: ${(payload.entries || []).length}`,
+        '',
+        ...(payload.entries || []).map((e) => `[${String(e.kind || 'CRASH')}] ${e.ts ? new Date(Number(e.ts)).toISOString() : ''}\n${e.summary || ''}\n${e.details || ''}\n---`)
+      ];
+      const txt = lines.join('\n');
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(txt).then(() => showToast('Crash log copied', '', 'ok')).catch(() => showToast('Copy failed', '', 'error'));
+      } else {
+        showToast('Clipboard unavailable', '', 'warn');
+      }
+    }
+
+    function shareCrashLogsReport() {
+      const bridge = window.MyServerNativeAndroid;
+      if (bridge && typeof bridge.shareCrashDiagnostics === 'function') {
+        const ok = bridge.shareCrashDiagnostics();
+        if (!ok) showToast('Unable to share crash log', '', 'error');
+      } else {
+        copyCrashLogsAll();
+      }
+    }
+
+    function clearCrashLogsNow() {
+      const bridge = window.MyServerNativeAndroid;
+      if (bridge && typeof bridge.clearCrashDiagnostics === 'function') {
+        bridge.clearCrashDiagnostics();
+      }
+      refreshCrashLogsUi();
+      showToast('Crash logs cleared', '', 'ok');
+    }
+
+    setTimeout(() => { try { refreshCrashLogsUi(); } catch (_) {} }, 1200);
 
     function openToolsView(isBack = false) {
       if (typeof closeMobileDrawer === 'function') closeMobileDrawer();
@@ -45647,58 +45848,20 @@
             <button type="button" role="tab" aria-selected="false" class="chip" data-p1-chip="Most Played">Most Played</button>
           </div>
 
-          <h2 class="sec-heading">Curated &amp; trending</h2>
+          <h2 class="sec-heading">Quick Mixes</h2>
           <div class="curated-rail" id="p1CuratedRail"></div>
 
           <div class="sec-row">
-            <h2 class="sec-heading">Top daily playlists</h2>
-            <button type="button" class="see-all-btn" data-jump="p3">See all</button>
+            <h2 class="sec-heading" id="p1TracksHeading">Tracks</h2>
+            <div class="sec-row-actions">
+              <button type="button" class="p1-rescan-btn" id="btnP1Rescan" data-mp-rescan="1" aria-label="Rescan library">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg>
+                <span>Rescan</span>
+              </button>
+              <button type="button" class="see-all-btn" id="btnP1SeeAll" data-jump="p3">See all</button>
+            </div>
           </div>
           <div class="track-list" id="p1TrackList"></div>
-        </div>
-
-        <div class="p1-mini-bar" id="p1MiniBar" role="region" aria-label="Now playing mini bar" hidden>
-          <button type="button" class="p1-mini-hit" data-jump="p2" aria-label="Open Now Playing">
-            <span class="p1-mini-art-box" id="p1MiniArtBox">
-              <img id="p1MiniImg" alt="Now playing" hidden />
-              <svg class="mp-mini-fallback-ico" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="2.6"/><circle cx="18" cy="16" r="2.6"/><circle cx="15" cy="9" r="1.1" fill="currentColor" stroke="none"/></svg>
-            </span>
-            <span class="p1-mini-meta">
-              <span class="p1-mini-title" id="p1MiniTitle">No track selected</span>
-              <span class="p1-mini-artist" id="p1MiniArtist">Tap a song to play</span>
-            </span>
-          </button>
-          <button type="button" class="p1-mini-play" id="btnP1MiniPlay" aria-label="Play or pause">
-            <svg id="p1MiniPlaySvg" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><polygon points="8,5 19,12 8,19"/></svg>
-          </button>
-        </div>
-
-        <div class="p1-dock-scrim" aria-hidden="true"></div>
-
-        <div class="p1-dock-cluster" aria-label="Primary navigation">
-          <nav class="p1-dock" id="p1Dock" aria-label="Music Player navigation">
-            <div class="dock-sliding-pill" id="p1DockSlidingPill" aria-hidden="true"></div>
-            <button type="button" class="dock-item is-active" data-dock="p1" data-dock-idx="0" aria-label="Home" aria-current="page" title="Home">
-              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 10.5 12 3l9 7.5V20a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z"/></svg>
-            </button>
-            <button type="button" class="dock-item" data-dock="p3" data-dock-filter="All Music" data-dock-idx="1" aria-label="Library" title="Library">
-              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>
-            </button>
-            <button type="button" class="dock-item" data-dock-sheet="msCastSheet" data-dock-idx="2" aria-label="Cast &amp; Devices" title="Cast &amp; Devices">
-              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 8V6a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-6"/><path d="M2 12a9 9 0 0 1 8 8"/><path d="M2 16a5 5 0 0 1 4 4"/><line x1="2" y1="20" x2="2.01" y2="20"/></svg>
-            </button>
-            <button type="button" class="dock-item" data-dock-sheet="msMoreSheet" data-dock-idx="3" aria-label="Audio &amp; Options" title="Audio &amp; Options">
-              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="2" y1="14" x2="6" y2="14"/><line x1="10" y1="8" x2="14" y2="8"/><line x1="18" y1="16" x2="22" y2="16"/></svg>
-            </button>
-          </nav>
-
-          <button type="button" class="p1-dock-search-orb" id="btnP1DockSearch" aria-label="Search My-Server">
-            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.35-4.35"/></svg>
-          </button>
-
-          <button type="button" class="p1-dock-profile-orb" id="btnP1DockProfile" aria-label="Profile">
-            <span class="mp-avatar-fallback" aria-hidden="true">U</span>
-          </button>
         </div>
         <div class="home-indicator" aria-hidden="true"></div>
       </article>
@@ -45724,11 +45887,15 @@
         </div>
 
         <div class="p2-body">
+          <div class="p2-drag-handle" aria-hidden="true"><span></span></div>
           <header class="p2-header">
-            <button type="button" class="circle-btn light-glass" data-jump="p1" aria-label="Back">
-              <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 12H5M11 18l-6-6 6-6"/></svg>
+            <button type="button" class="circle-btn light-glass" data-jump="p1" aria-label="Minimize Now Playing">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
             </button>
-            <h2 class="p2-hdr-title">Now Playing</h2>
+            <div class="p2-hdr-center">
+              <h2 class="p2-hdr-title" id="p2HdrTitle">Now Playing</h2>
+              <div class="p2-hdr-sub" id="p2HdrSub"></div>
+            </div>
             <div class="p2-hdr-actions">
               <button type="button" class="circle-btn light-glass" id="btnP2Heart" aria-label="Favorite">
                 <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true"><path d="M20.8 4.6a5.5 5.5 0 0 0-7.8 0L12 5.7l-1-1.1a5.5 5.5 0 0 0-7.8 7.8l1 1.1L12 21.3l7.8-7.8 1-1.1a5.5 5.5 0 0 0 0-7.8z"/></svg>
@@ -45745,16 +45912,17 @@
             <div class="p2-meta">
               <div class="p2-title" id="p2Title">No track selected</div>
               <div class="p2-artist" id="p2Artist">Select audio from Server or Phone</div>
+              <div class="p2-meta-sub" id="p2MetaSub"></div>
             </div>
 
-            <div class="p2-lyrics" id="p2Lyrics">
-              <button type="button" class="lyric-trio muted" data-seek-sec="0">&nbsp;</button>
-              <button type="button" class="lyric-trio active" data-seek-sec="0">No synced lyrics available</button>
-              <button type="button" class="lyric-trio faint" data-seek-sec="0">&nbsp;</button>
+            <div class="p2-lyrics is-empty" id="p2Lyrics">
+              <span class="lyric-trio muted">&nbsp;</span>
+              <span class="lyric-trio active">No synced lyrics</span>
+              <span class="lyric-trio faint">&nbsp;</span>
             </div>
 
             <div class="p2-utility-row">
-              <button type="button" class="ctrl-plain" id="btnP2ToggleLyrics" aria-label="Toggle lyrics" title="Toggle Lyrics" style="color:var(--brand-lime)">
+              <button type="button" class="ctrl-plain" id="btnP2ToggleLyrics" aria-label="Toggle lyrics" title="Toggle Lyrics">
                 <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 7h10M5 12h14M5 17h8"/><circle cx="18" cy="17" r="1.1" fill="currentColor" stroke="none"/></svg>
               </button>
               <button type="button" class="ctrl-plain" id="btnP2Queue" aria-label="Open play queue" title="Queue">
@@ -45763,10 +45931,10 @@
             </div>
 
             <div class="p2-seek">
-              <input type="range" id="p2SeekRange" class="lime-range" min="0" max="163" value="28" aria-label="Playback position" />
+              <input type="range" id="p2SeekRange" class="lime-range" min="0" max="100" value="0" aria-label="Playback position" />
               <div class="p2-times">
-                <span id="p2Elapsed">0:28</span>
-                <span id="p2Remain">-2:15</span>
+                <span id="p2Elapsed">0:00</span>
+                <span id="p2Remain">-0:00</span>
               </div>
             </div>
 
@@ -45778,13 +45946,13 @@
                 <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><polygon points="19,4 8,12 19,20"/><rect x="4.5" y="4" width="2.8" height="16" rx="1"/></svg>
               </button>
               <button type="button" class="ctrl-lime" id="btnP2Play" aria-label="Play or pause">
-                <svg id="p2PlaySvg" width="24" height="24" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="6.5" y="5" width="4" height="14" rx="1.4"/><rect x="13.5" y="5" width="4" height="14" rx="1.4"/></svg>
+                <svg id="p2PlaySvg" width="24" height="24" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><polygon points="8,5 19,12 8,19"/></svg>
               </button>
               <button type="button" class="ctrl-circle" id="btnP2Next" aria-label="Next track">
                 <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><polygon points="5,4 16,12 5,20"/><rect x="16.7" y="4" width="2.8" height="16" rx="1"/></svg>
               </button>
               <button type="button" class="ctrl-plain" id="btnP2Repeat" aria-label="Repeat mode: off" title="Repeat: Off">
-                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="17 1 21 5 17 9"/><path d="M3 11V9a4 4 0 0 1 4-4h14"/><polyline points="7 23 3 19 7 15"/><path d="M21 13v2a4 4 0 0 1-4 4H3"/></svg>
+                <svg id="p2RepeatSvg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="17 1 21 5 17 9"/><path d="M3 11V9a4 4 0 0 1 4-4h14"/><polyline points="7 23 3 19 7 15"/><path d="M21 13v2a4 4 0 0 1-4 4H3"/></svg>
               </button>
             </div>
           </div>
@@ -45805,16 +45973,17 @@
           </div>
         </div>
 
+        <div class="p1-top-scrim" id="p3TopScrim" aria-hidden="true"></div>
+        <header class="p3-header">
+          <button type="button" class="circle-btn dark-glass" data-jump="p1" aria-label="Back">
+            <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 12H5M11 18l-6-6 6-6"/></svg>
+          </button>
+          <button type="button" class="circle-btn dark-glass" id="btnP3More" aria-label="More options">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5.5" cy="12" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="18.5" cy="12" r="1.8"/></svg>
+          </button>
+        </header>
         <div class="p3-scroll">
-          <header class="p3-header">
-            <button type="button" class="circle-btn dark-glass" data-jump="p1" aria-label="Back">
-              <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 12H5M11 18l-6-6 6-6"/></svg>
-            </button>
-            <h2 class="p3-hdr-title">My Music</h2>
-            <button type="button" class="circle-btn dark-glass" id="btnP3More" aria-label="More options">
-              <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5.5" cy="12" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="18.5" cy="12" r="1.8"/></svg>
-            </button>
-          </header>
+          <h1 class="p1-greeting" id="p3Heading">My Music</h1>
 
           <div class="chip-row p3-chips" role="tablist" aria-label="Library filters">
             <button type="button" role="tab" aria-selected="true" class="chip is-lime" data-p3-chip="All Music">All Music</button>
@@ -45829,23 +45998,20 @@
 
           <div class="p3-sort-row">
             <span class="p3-sort-count" id="p3CountLabel">0 tracks</span>
-            <button type="button" class="p3-sort-btn" id="btnP3Sort" aria-label="Sort tracks">
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M3 6h14M3 12h10M3 18h6M18 8l3-3 3 3M21 5v14"/></svg>
-              <span id="p3SortLabel">Title</span>
-            </button>
+            <div class="p3-sort-actions">
+              <button type="button" class="p3-sort-btn is-accent" id="btnP3NewPlaylist" data-open-ms="msPlaylistsSheet" aria-label="Create playlist" hidden>+ New</button>
+              <button type="button" class="p3-sort-btn" id="btnP3ShuffleAll" aria-label="Shuffle all tracks">
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="16 3 21 3 21 8"/><line x1="4" y1="20" x2="21" y2="3"/><polyline points="21 16 21 21 16 21"/><line x1="15" y1="15" x2="21" y2="21"/><line x1="4" y1="4" x2="9" y2="9"/></svg>
+                <span>Shuffle</span>
+              </button>
+              <button type="button" class="p3-sort-btn" id="btnP3Sort" aria-label="Sort tracks">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M3 6h14M3 12h10M3 18h6M18 8l3-3 3 3M21 5v14"/></svg>
+                <span id="p3SortLabel">Title</span>
+              </button>
+            </div>
           </div>
 
           <div class="track-list" id="p3TrackList"></div>
-        </div>
-
-        <div class="p3-floating-pill">
-          <button type="button" class="fp-btn" id="btnP3Play" aria-label="Play or pause">
-            <svg id="p3PlaySvg" width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><polygon points="6,4 18,12 6,20"/><rect x="18" y="4" width="2.4" height="16" rx="1"/></svg>
-          </button>
-          <span class="fp-divider" aria-hidden="true"></span>
-          <button type="button" class="fp-btn" id="btnP3Shuffle" aria-label="Shuffle">
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="16 3 21 3 21 8"/><line x1="4" y1="20" x2="21" y2="3"/><polyline points="21 16 21 21 16 21"/><line x1="15" y1="15" x2="21" y2="21"/><line x1="4" y1="4" x2="9" y2="9"/></svg>
-          </button>
         </div>
         <div class="home-indicator" aria-hidden="true"></div>
       </article>
@@ -45941,6 +46107,54 @@
         </div>
         <div class="home-indicator" aria-hidden="true"></div>
       </article>
+
+      <!-- ==================== SHARED FLOATING DOCK & MINI PLAYER ==================== -->
+      <div class="mp-shared-shell" id="mpSharedShell">
+        <div class="p1-mini-bar" id="p1MiniBar" role="region" aria-label="Now playing mini bar" hidden>
+          <button type="button" class="p1-mini-hit" data-jump="p2" aria-label="Open Now Playing">
+            <span class="p1-mini-art-box" id="p1MiniArtBox">
+              <img id="p1MiniImg" alt="Now playing" hidden />
+              <svg class="mp-mini-fallback-ico" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="2.6"/><circle cx="18" cy="16" r="2.6"/><circle cx="15" cy="9" r="1.1" fill="currentColor" stroke="none"/></svg>
+            </span>
+            <span class="p1-mini-meta">
+              <span class="p1-mini-title" id="p1MiniTitle">No track selected</span>
+              <span class="p1-mini-artist" id="p1MiniArtist">Tap a song to play</span>
+            </span>
+          </button>
+          <button type="button" class="p1-mini-play" id="btnP1MiniPlay" aria-label="Play or pause">
+            <svg id="p1MiniPlaySvg" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><polygon points="8,5 19,12 8,19"/></svg>
+          </button>
+          <div class="p1-mini-progress" aria-hidden="true"><div class="p1-mini-progress-fill" id="p1MiniProgressFill"></div></div>
+        </div>
+
+        <div class="p1-dock-scrim" aria-hidden="true"></div>
+
+        <div class="p1-dock-cluster" aria-label="Primary navigation">
+          <nav class="p1-dock" id="p1Dock" aria-label="Music Player navigation">
+            <div class="dock-sliding-pill" id="p1DockSlidingPill" aria-hidden="true"></div>
+            <button type="button" class="dock-item is-active" data-dock="p1" data-dock-idx="0" aria-label="Home" aria-current="page" title="Home">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 10.5 12 3l9 7.5V20a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z"/></svg>
+            </button>
+            <button type="button" class="dock-item" data-dock="p3" data-dock-filter="All Music" data-dock-idx="1" aria-label="Library" title="Library">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>
+            </button>
+            <button type="button" class="dock-item" data-dock-sheet="msCastSheet" data-dock-idx="2" aria-label="Cast &amp; Devices" title="Cast &amp; Devices">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 8V6a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-6"/><path d="M2 12a9 9 0 0 1 8 8"/><path d="M2 16a5 5 0 0 1 4 4"/><line x1="2" y1="20" x2="2.01" y2="20"/></svg>
+            </button>
+            <button type="button" class="dock-item" data-dock-sheet="msMoreSheet" data-dock-idx="3" aria-label="Audio &amp; Options" title="Audio &amp; Options">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="2" y1="14" x2="6" y2="14"/><line x1="10" y1="8" x2="14" y2="8"/><line x1="18" y1="16" x2="22" y2="16"/></svg>
+            </button>
+          </nav>
+
+          <button type="button" class="p1-dock-search-orb" id="btnP1DockSearch" aria-label="Search My-Server">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.35-4.35"/></svg>
+          </button>
+
+          <button type="button" class="p1-dock-profile-orb" id="btnP1DockProfile" aria-label="Profile">
+            <span class="mp-avatar-fallback" aria-hidden="true">U</span>
+          </button>
+        </div>
+      </div>
     </div>
 
     <!-- ==================== OVERLAY BACKDROP ==================== -->
