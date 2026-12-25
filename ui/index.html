@@ -46090,6 +46090,24 @@
 
           <h2 class="settings-section-label">Storage &amp; Library Sync</h2>
           <div class="settings-group">
+            <button type="button" class="ms-menu-row" id="btnProfileServerFolders">
+              <span class="ms-menu-left">
+                <span class="ms-menu-icon" aria-hidden="true">
+                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>
+                </span>
+                <span>Server Music Folders</span>
+              </span>
+              <span class="ms-menu-badge" id="profileServerFoldersBadge">Auto</span>
+            </button>
+            <button type="button" class="ms-menu-row" id="btnProfilePhoneFolders">
+              <span class="ms-menu-left">
+                <span class="ms-menu-icon" aria-hidden="true">
+                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>
+                </span>
+                <span>Phone Music Folders</span>
+              </span>
+              <span class="ms-menu-badge" id="profilePhoneFoldersBadge">Default</span>
+            </button>
             <button type="button" class="ms-menu-row" id="btnProfileClearCache">
               <span class="ms-menu-left">
                 <span class="ms-menu-icon" aria-hidden="true">
@@ -46464,6 +46482,31 @@
         <button type="button" class="ms-action-btn is-accent-btn" id="btnMsCreatePl">Create</button>
       </div>
       <div class="ms-menu-list" id="msPlaylistsList"></div>
+    </section>
+
+    <!-- MUSIC FOLDERS PICKER SHEET -->
+    <section class="ms-sheet ms-sheet-tall" id="msFoldersSheet" role="dialog" aria-modal="true" aria-label="Music folders" hidden>
+      <div class="ms-sheet-handle" aria-hidden="true"><span></span></div>
+      <div class="ms-sheet-head">
+        <div>
+          <h3 class="ms-sheet-title" id="msFoldersTitle">Server Music Folders</h3>
+          <p class="ms-sheet-sub" id="msFoldersSub">Choose folders to scan completely</p>
+        </div>
+        <button type="button" class="ms-sheet-close" data-close-ms="msFoldersSheet" aria-label="Close">&times;</button>
+      </div>
+      <div class="ms-folder-chips" id="msSelectedFoldersList"></div>
+      <div class="ms-folder-nav">
+        <button type="button" class="ms-folder-up" id="btnMsFolderUp" aria-label="Parent folder">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5M5 12l7-7 7 7"/></svg>
+        </button>
+        <div class="ms-folder-path" id="msFolderCurPath">/</div>
+        <button type="button" class="ms-folder-add-cur" id="btnMsFolderAddCurrent">+ Add Here</button>
+      </div>
+      <div class="ms-folder-browser" id="msFolderBrowserList"></div>
+      <div class="ms-btn-row" style="margin-bottom:0">
+        <button type="button" class="ms-action-btn" id="btnMsFoldersReset">Reset</button>
+        <button type="button" class="ms-action-btn is-accent-btn" id="btnMsFoldersSave">Save &amp; Rescan</button>
+      </div>
     </section>
 
     <!-- ALBUM DETAIL SHEET -->
