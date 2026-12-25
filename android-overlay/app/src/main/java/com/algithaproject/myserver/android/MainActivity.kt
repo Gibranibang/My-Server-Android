@@ -179,7 +179,7 @@ class MainActivity : TauriActivity() {
 
         private fun audioArtCacheKey(file: File): String {
             val md = MessageDigest.getInstance("MD5")
-            val sig = "art_v1|${file.absolutePath}|${file.length()}|${file.lastModified()}"
+            val sig = "art_v2|${file.absolutePath}|${file.length()}|${file.lastModified()}"
             val digest = md.digest(sig.toByteArray(Charsets.UTF_8))
             return digest.joinToString("") { "%02x".format(it) }
         }
@@ -273,7 +273,7 @@ class MainActivity : TauriActivity() {
                     try { noArtFile.createNewFile() } catch (_: Throwable) {}
                     return null
                 }
-                val bmp = decodeDownsampledBitmap(rawBytes, 512)
+                val bmp = decodeDownsampledBitmap(rawBytes, 1280)
                 if (bmp == null) {
                     try { noArtFile.createNewFile() } catch (_: Throwable) {}
                     return null
@@ -281,7 +281,7 @@ class MainActivity : TauriActivity() {
                 val tmp = File(cacheDir, "$key.tmp")
                 return try {
                     FileOutputStream(tmp).use { fos ->
-                        bmp.compress(Bitmap.CompressFormat.JPEG, 84, fos)
+                        bmp.compress(Bitmap.CompressFormat.JPEG, 92, fos)
                         fos.flush()
                     }
                     bmp.recycle()
