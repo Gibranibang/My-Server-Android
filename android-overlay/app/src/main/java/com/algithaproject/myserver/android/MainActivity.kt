@@ -112,7 +112,9 @@ import java.nio.ByteOrder
 import java.security.MessageDigest
 import java.util.ArrayDeque
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
+import java.util.concurrent.Semaphore
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
@@ -139,7 +141,8 @@ class MainActivity : TauriActivity() {
             "folder.jpg", "folder.jpeg", "folder.png", "folder.webp",
             "album.jpg", "album.jpeg", "album.png", "front.jpg", "artwork.jpg"
         )
-        private val AUDIO_ART_LOCK = Any()
+        private val AUDIO_ART_LOCKS = ConcurrentHashMap<String, Any>()
+        private val AUDIO_ART_SEM = Semaphore(2)
 
         fun dispatchNativeMediaAction(action: String, seekSec: Double = -1.0) {
             val act = activeMainRef?.get() ?: return
@@ -155,7 +158,7 @@ class MainActivity : TauriActivity() {
             }
         }
 
-        private fun hasMusicStoragePerm(context: Context): Boolean {
+        internal fun hasMusicStoragePerm(context: Context): Boolean {
             return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 Environment.isExternalStorageManager()
             } else {
@@ -163,7 +166,7 @@ class MainActivity : TauriActivity() {
             }
         }
 
-        private fun collectAllowedLocalRoots(context: Context): List<File> {
+        internal fun collectAllowedLocalRoots(context: Context): List<File> {
             val roots = mutableListOf<File>()
             try {
                 val primary = Environment.getExternalStorageDirectory()
@@ -274,34 +277,45 @@ class MainActivity : TauriActivity() {
             val noArtFile = File(cacheDir, "$key.noart")
             if (jpgFile.isFile && jpgFile.length() > 0L) return jpgFile
             if (noArtFile.isFile) return null
-            synchronized(AUDIO_ART_LOCK) {
+            if (AUDIO_ART_LOCKS.size > 512) {
+                try { AUDIO_ART_LOCKS.clear() } catch (_: Throwable) {}
+            }
+            val keyLock = AUDIO_ART_LOCKS.computeIfAbsent(key) { Any() }
+            synchronized(keyLock) {
                 if (jpgFile.isFile && jpgFile.length() > 0L) return jpgFile
                 if (noArtFile.isFile) return null
-                val rawBytes = extractEmbeddedOrSidecarAudioArtBytes(target)
-                if (rawBytes == null || rawBytes.isEmpty()) {
-                    try { noArtFile.createNewFile() } catch (_: Throwable) {}
-                    return null
-                }
-                val bmp = decodeDownsampledBitmap(rawBytes, 1280)
-                if (bmp == null) {
-                    try { noArtFile.createNewFile() } catch (_: Throwable) {}
-                    return null
-                }
-                val tmp = File(cacheDir, "$key.tmp")
-                return try {
-                    FileOutputStream(tmp).use { fos ->
-                        bmp.compress(Bitmap.CompressFormat.JPEG, 92, fos)
-                        fos.flush()
+                AUDIO_ART_SEM.acquire()
+                try {
+                    if (jpgFile.isFile && jpgFile.length() > 0L) return jpgFile
+                    if (noArtFile.isFile) return null
+                    val rawBytes = extractEmbeddedOrSidecarAudioArtBytes(target)
+                    if (rawBytes == null || rawBytes.isEmpty()) {
+                        try { noArtFile.createNewFile() } catch (_: Throwable) {}
+                        return null
                     }
-                    bmp.recycle()
-                    if (tmp.renameTo(jpgFile)) jpgFile else {
+                    val bmp = decodeDownsampledBitmap(rawBytes, 1280)
+                    if (bmp == null) {
+                        try { noArtFile.createNewFile() } catch (_: Throwable) {}
+                        return null
+                    }
+                    val tmp = File(cacheDir, "$key.tmp")
+                    return try {
+                        FileOutputStream(tmp).use { fos ->
+                            bmp.compress(Bitmap.CompressFormat.JPEG, 92, fos)
+                            fos.flush()
+                        }
+                        bmp.recycle()
+                        if (tmp.renameTo(jpgFile)) jpgFile else {
+                            try { tmp.delete() } catch (_: Throwable) {}
+                            null
+                        }
+                    } catch (_: Throwable) {
+                        try { bmp.recycle() } catch (_: Throwable) {}
                         try { tmp.delete() } catch (_: Throwable) {}
                         null
                     }
-                } catch (_: Throwable) {
-                    try { bmp.recycle() } catch (_: Throwable) {}
-                    try { tmp.delete() } catch (_: Throwable) {}
-                    null
+                } finally {
+                    AUDIO_ART_SEM.release()
                 }
             }
         }
@@ -1248,7 +1262,8 @@ class MainActivity : TauriActivity() {
                 if (isLocalHost && url.path == "/_local_media") {
                     val localResp = this@MainActivity.serveLocalMediaRequest(
                         url.getQueryParameter("path") ?: "",
-                        request.requestHeaders
+                        request.requestHeaders,
+                        request.method ?: "GET"
                     )
                     if (localResp != null) return localResp
                 } else if (isLocalHost && url.path == "/_local_audio_art") {
@@ -1696,19 +1711,27 @@ class MainActivity : TauriActivity() {
 
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
-        if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_MODERATE || level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND) {
+        val isRunningPressure = level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_MODERATE ||
+            level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW ||
+            level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL
+        val isSevereMemPressure = level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW ||
+            level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL ||
+            level >= ComponentCallbacks2.TRIM_MEMORY_MODERATE
+        val isCriticalMemPressure = level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL ||
+            level >= ComponentCallbacks2.TRIM_MEMORY_COMPLETE
+        if (isRunningPressure || level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND) {
             try {
                 sharedLocalThumbCache.evictAll()
             } catch (_: Throwable) {
             }
         }
-        if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
+        if (isSevereMemPressure && (!MusicPlaybackService.isKeepAliveActive || isCriticalMemPressure)) {
             try {
                 activeWebView?.clearCache(false)
             } catch (_: Exception) {
             }
         }
-        if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL) {
+        if (isCriticalMemPressure) {
             val nowMs = System.currentTimeMillis()
             if (nowMs - lastLowMemBreadcrumbMs >= 300_000L) {
                 lastLowMemBreadcrumbMs = nowMs
@@ -3443,8 +3466,13 @@ class MainActivity : TauriActivity() {
         }
     }
 
-    fun serveLocalMediaRequest(rawPath: String, requestHeaders: Map<String, String>? = null): WebResourceResponse? {
+    fun serveLocalMediaRequest(
+        rawPath: String,
+        requestHeaders: Map<String, String>? = null,
+        method: String = "GET"
+    ): WebResourceResponse? {
         if (rawPath.isBlank()) return null
+        val isHead = method.equals("HEAD", ignoreCase = true)
         val errResp = { code: Int, reason: String ->
             WebResourceResponse(
                 "text/plain",
@@ -3456,31 +3484,9 @@ class MainActivity : TauriActivity() {
             )
         }
         return try {
-            val hasPerm = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                Environment.isExternalStorageManager()
-            } else {
-                ContextCompat.checkSelfPermission(this, Manifest.permission.READ_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
-            }
+            val hasPerm = hasMusicStoragePerm(this)
             if (!hasPerm) return errResp(403, "Storage permission required")
-            val roots = mutableListOf<File>()
-            try {
-                val primary = Environment.getExternalStorageDirectory()
-                if (primary != null && primary.exists()) roots.add(primary.canonicalFile)
-            } catch (_: Exception) {}
-            try {
-                getExternalFilesDirs(null).forEach { dir ->
-                    if (dir == null) return@forEach
-                    val p = dir.absolutePath
-                    val idx = p.indexOf("/Android/")
-                    if (idx > 0) {
-                        val rootDir = File(p.substring(0, idx))
-                        if (rootDir.exists() && rootDir.isDirectory) {
-                            val c = rootDir.canonicalFile
-                            if (roots.none { it.absolutePath == c.absolutePath }) roots.add(c)
-                        }
-                    }
-                }
-            } catch (_: Exception) {}
+            val roots = collectAllowedLocalRoots(this)
             val target = File(rawPath).canonicalFile
             val allowed = roots.any { r ->
                 target.absolutePath == r.absolutePath ||
@@ -3548,8 +3554,9 @@ class MainActivity : TauriActivity() {
                         "Accept-Ranges" to "bytes",
                         "Content-Range" to "bytes */$fileLen",
                         "ETag" to etag,
-                        "Cache-Control" to "private, max-age=3600",
-                        "Access-Control-Allow-Origin" to "*"
+                        "Cache-Control" to "no-store",
+                        "Access-Control-Allow-Origin" to "*",
+                        "Access-Control-Expose-Headers" to "Content-Range, Content-Length, Accept-Ranges, Content-Type"
                     )
                     return WebResourceResponse(
                         "text/plain",
@@ -3561,6 +3568,25 @@ class MainActivity : TauriActivity() {
                     )
                 }
                 val contentLen = end - start + 1L
+                val headers206 = mapOf(
+                    "Accept-Ranges" to "bytes",
+                    "Content-Range" to "bytes $start-$end/$fileLen",
+                    "Content-Length" to contentLen.toString(),
+                    "ETag" to etag,
+                    "Cache-Control" to "no-store",
+                    "Access-Control-Allow-Origin" to "*",
+                    "Access-Control-Expose-Headers" to "Content-Range, Content-Length, Accept-Ranges, Content-Type"
+                )
+                if (isHead) {
+                    return WebResourceResponse(
+                        mime,
+                        null,
+                        206,
+                        "Partial Content",
+                        headers206,
+                        java.io.ByteArrayInputStream(ByteArray(0))
+                    )
+                }
                 val raf = java.io.RandomAccessFile(target, "r")
                 try {
                     raf.seek(start)
@@ -3569,37 +3595,65 @@ class MainActivity : TauriActivity() {
                     throw e
                 }
                 val boundedStream = object : java.io.InputStream() {
+                    private val lock = Any()
                     private var remaining = contentLen
+                    @Volatile
                     private var closed = false
                     override fun read(): Int {
-                        if (closed || remaining <= 0L) return -1
-                        val b = raf.read()
-                        if (b >= 0) remaining -= 1L
-                        return b
+                        synchronized(lock) {
+                            if (closed || remaining <= 0L) return -1
+                            return try {
+                                val b = raf.read()
+                                if (b >= 0) remaining -= 1L
+                                b
+                            } catch (_: Throwable) {
+                                -1
+                            }
+                        }
                     }
                     override fun read(b: ByteArray, off: Int, len: Int): Int {
-                        if (closed || remaining <= 0L) return -1
-                        if (len <= 0) return 0
-                        val toRead = if (len.toLong() > remaining) remaining.toInt() else len
-                        val n = raf.read(b, off, toRead)
-                        if (n > 0) remaining -= n.toLong()
-                        return n
+                        synchronized(lock) {
+                            if (closed || remaining <= 0L) return -1
+                            if (len <= 0) return 0
+                            val toRead = if (len.toLong() > remaining) remaining.toInt() else len
+                            return try {
+                                val n = raf.read(b, off, toRead)
+                                if (n > 0) remaining -= n.toLong()
+                                n
+                            } catch (_: Throwable) {
+                                -1
+                            }
+                        }
+                    }
+                    override fun skip(n: Long): Long {
+                        synchronized(lock) {
+                            if (closed || n <= 0L || remaining <= 0L) return 0L
+                            val toSkip = if (n > remaining) remaining else n
+                            return try {
+                                val cur = raf.filePointer
+                                raf.seek(cur + toSkip)
+                                remaining -= toSkip
+                                toSkip
+                            } catch (_: Throwable) {
+                                0L
+                            }
+                        }
+                    }
+                    override fun available(): Int {
+                        synchronized(lock) {
+                            if (closed || remaining <= 0L) return 0
+                            return if (remaining > Int.MAX_VALUE.toLong()) Int.MAX_VALUE else remaining.toInt()
+                        }
                     }
                     override fun close() {
-                        if (!closed) {
-                            closed = true
-                            try { raf.close() } catch (_: Throwable) {}
+                        synchronized(lock) {
+                            if (!closed) {
+                                closed = true
+                                try { raf.close() } catch (_: Throwable) {}
+                            }
                         }
                     }
                 }
-                val headers206 = mapOf(
-                    "Accept-Ranges" to "bytes",
-                    "Content-Range" to "bytes $start-$end/$fileLen",
-                    "Content-Length" to contentLen.toString(),
-                    "ETag" to etag,
-                    "Cache-Control" to "private, max-age=3600",
-                    "Access-Control-Allow-Origin" to "*"
-                )
                 return WebResourceResponse(
                     mime,
                     null,
@@ -3613,16 +3667,65 @@ class MainActivity : TauriActivity() {
                 "Accept-Ranges" to "bytes",
                 "Content-Length" to fileLen.toString(),
                 "ETag" to etag,
-                "Cache-Control" to "private, max-age=3600",
-                "Access-Control-Allow-Origin" to "*"
+                "Cache-Control" to "no-store",
+                "Access-Control-Allow-Origin" to "*",
+                "Access-Control-Expose-Headers" to "Content-Range, Content-Length, Accept-Ranges, Content-Type"
             )
+            if (isHead || fileLen <= 0L) {
+                return WebResourceResponse(
+                    mime,
+                    null,
+                    200,
+                    "OK",
+                    headers,
+                    java.io.ByteArrayInputStream(ByteArray(0))
+                )
+            }
+            val fis = java.io.FileInputStream(target)
+            val safeStream = object : java.io.InputStream() {
+                private val lock = Any()
+                @Volatile
+                private var closed = false
+                override fun read(): Int {
+                    synchronized(lock) {
+                        if (closed) return -1
+                        return try { fis.read() } catch (_: Throwable) { -1 }
+                    }
+                }
+                override fun read(b: ByteArray, off: Int, len: Int): Int {
+                    synchronized(lock) {
+                        if (closed) return -1
+                        return try { fis.read(b, off, len) } catch (_: Throwable) { -1 }
+                    }
+                }
+                override fun skip(n: Long): Long {
+                    synchronized(lock) {
+                        if (closed || n <= 0L) return 0L
+                        return try { fis.skip(n) } catch (_: Throwable) { 0L }
+                    }
+                }
+                override fun available(): Int {
+                    synchronized(lock) {
+                        if (closed) return 0
+                        return try { fis.available() } catch (_: Throwable) { 0 }
+                    }
+                }
+                override fun close() {
+                    synchronized(lock) {
+                        if (!closed) {
+                            closed = true
+                            try { fis.close() } catch (_: Throwable) {}
+                        }
+                    }
+                }
+            }
             WebResourceResponse(
                 mime,
                 null,
                 200,
                 "OK",
                 headers,
-                java.io.BufferedInputStream(java.io.FileInputStream(target), 65536)
+                java.io.BufferedInputStream(safeStream, 65536)
             )
         } catch (_: Throwable) {
             errResp(500, "Unable to read local file")
@@ -3756,6 +3859,9 @@ class MainActivity : TauriActivity() {
                 clearMusicNotification()
                 return
             }
+            if (playing || keepForeground) {
+                MusicPlaybackService.isKeepAliveActive = true
+            }
             val svcIntent = Intent(ctx, MusicPlaybackService::class.java).apply {
                 action = MusicPlaybackService.ACTION_UPDATE
                 putExtra(MusicPlaybackService.EXTRA_PAYLOAD_JSON, payloadJson)
@@ -3790,6 +3896,19 @@ class MainActivity : TauriActivity() {
         @JavascriptInterface
         fun setSystemBarTheme(isLight: Boolean) {
             activity.applySystemBarAppearance(isLight)
+        }
+
+        @JavascriptInterface
+        fun getLocalMediaServerConfig(): String {
+            return try {
+                val pair = LocalMediaHttpServer.ensureStarted(activity.applicationContext) ?: return "{}"
+                JSONObject()
+                    .put("baseUrl", pair.first)
+                    .put("token", pair.second)
+                    .toString()
+            } catch (_: Throwable) {
+                "{}"
+            }
         }
 
         @JavascriptInterface

@@ -327,17 +327,27 @@ if app_el is not None:
         )
         act.set(attr("theme"), "@style/Theme.AppCompat.NoActionBar")
 
-    existing_providers = {el.get(attr("authorities")) for el in app_el.findall("provider")}
     fp_auth = "${applicationId}.myserverfileprovider"
-    if fp_auth not in existing_providers:
-        prov = ET.SubElement(app_el, "provider")
-        prov.set(attr("name"), "androidx.core.content.FileProvider")
-        prov.set(attr("authorities"), fp_auth)
-        prov.set(attr("exported"), "false")
-        prov.set(attr("grantUriPermissions"), "true")
-        md = ET.SubElement(prov, "meta-data")
-        md.set(attr("name"), "android.support.FILE_PROVIDER_PATHS")
-        md.set(attr("resource"), "@xml/myserver_file_paths")
+    myserver_prov = None
+    for el in app_el.findall("provider"):
+        if el.get(attr("authorities")) == fp_auth:
+            myserver_prov = el
+            break
+    if myserver_prov is None:
+        myserver_prov = ET.SubElement(app_el, "provider")
+        myserver_prov.set(attr("authorities"), fp_auth)
+    myserver_prov.set(attr("name"), ".MyServerFileProvider")
+    myserver_prov.set(attr("exported"), "false")
+    myserver_prov.set(attr("grantUriPermissions"), "true")
+    fp_md = None
+    for md_el in myserver_prov.findall("meta-data"):
+        if md_el.get(attr("name")) == "android.support.FILE_PROVIDER_PATHS":
+            fp_md = md_el
+            break
+    if fp_md is None:
+        fp_md = ET.SubElement(myserver_prov, "meta-data")
+        fp_md.set(attr("name"), "android.support.FILE_PROVIDER_PATHS")
+    fp_md.set(attr("resource"), "@xml/myserver_file_paths")
 
     queries_el = root.find("queries")
     if queries_el is None:
