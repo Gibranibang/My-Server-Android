@@ -54,6 +54,7 @@ class ClipboardSyncService : Service() {
         const val ACTION_REFRESH_NOTIFICATION = "com.algithaproject.myserver.android.CLIP_REFRESH_NOTIF"
         const val ACTION_DOWNLOAD_MOBILE_SHARE = "com.algithaproject.myserver.android.DOWNLOAD_MOBILE_SHARE"
         const val EXTRA_MOBILE_SHARE_JSON = "mobile_share_json"
+        const val EXTRA_STARTED_AS_FOREGROUND = "com.algithaproject.myserver.android.CLIP_STARTED_AS_FOREGROUND"
         private const val CHANNEL_ID = "myserver_clipboard_sync_channel"
         private const val ALERT_CHANNEL_ID = "myserver_clipboard_alerts"
         private const val NOTIFICATION_ID = 4109
@@ -79,6 +80,9 @@ class ClipboardSyncService : Service() {
     private val scanExecutor = Executors.newSingleThreadExecutor()
     private val running = AtomicBoolean(false)
     private val sseConnected = AtomicBoolean(false)
+    private val activeTransientDownloads = java.util.concurrent.atomic.AtomicInteger(0)
+    @Volatile
+    private var isInForeground: Boolean = false
     private var sseThread: Thread? = null
     private var pollThread: Thread? = null
     private var shizukuClipThread: Thread? = null
@@ -156,6 +160,11 @@ class ClipboardSyncService : Service() {
         }
     }
 
+    private fun stopForegroundAndFlag() {
+        try { stopForeground(STOP_FOREGROUND_REMOVE) } catch (_: Exception) {}
+        isInForeground = false
+    }
+
     private fun startForegroundSafe(): Boolean {
         return try {
             val notif = buildNotification()
@@ -164,18 +173,29 @@ class ClipboardSyncService : Service() {
             } else {
                 startForeground(NOTIFICATION_ID, notif)
             }
+            isInForeground = true
             true
         } catch (_: Exception) {
+            isInForeground = false
             false
         }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        val startedAsForeground = intent?.getBooleanExtra(EXTRA_STARTED_AS_FOREGROUND, false) == true
         val action = intent?.action
+        if (startedAsForeground && !isInForeground) {
+            if (!startForegroundSafe()) {
+                stopEverything()
+                stopForegroundAndFlag()
+                stopSelf(startId)
+                return START_NOT_STICKY
+            }
+        }
         if (action == ACTION_STOP) {
             stopEverything()
-            try { stopForeground(STOP_FOREGROUND_REMOVE) } catch (_: Exception) {}
-            stopSelf()
+            stopForegroundAndFlag()
+            stopSelf(startId)
             return START_NOT_STICKY
         }
 
@@ -185,8 +205,8 @@ class ClipboardSyncService : Service() {
                 ClipboardSyncClient.getAuthToken(this).isNotEmpty()
             if (!shouldRestart) {
                 stopEverything()
-                try { stopForeground(STOP_FOREGROUND_REMOVE) } catch (_: Exception) {}
-                stopSelf()
+                stopForegroundAndFlag()
+                stopSelf(startId)
                 return START_NOT_STICKY
             }
         }
@@ -194,6 +214,10 @@ class ClipboardSyncService : Service() {
         if (action == ACTION_PAUSE_ACCESS) {
             ClipboardAccessibilityService.requestDisableSelf(this)
             refreshForegroundNotification()
+            if (!isRunning && isInForeground && activeTransientDownloads.get() <= 0) {
+                stopForegroundAndFlag()
+                stopSelf(startId)
+            }
             return if (isRunning) START_STICKY else START_NOT_STICKY
         }
 
@@ -207,6 +231,10 @@ class ClipboardSyncService : Service() {
                 ClipboardAccessTileService.requestTileRefresh(this)
             }
             refreshForegroundNotification()
+            if (!isRunning && isInForeground && activeTransientDownloads.get() <= 0) {
+                stopForegroundAndFlag()
+                stopSelf(startId)
+            }
             return if (isRunning) START_STICKY else START_NOT_STICKY
         }
 
@@ -230,11 +258,19 @@ class ClipboardSyncService : Service() {
                 }
             }
             refreshForegroundNotification()
+            if (!isRunning && isInForeground && activeTransientDownloads.get() <= 0) {
+                stopForegroundAndFlag()
+                stopSelf(startId)
+            }
             return if (isRunning) START_STICKY else START_NOT_STICKY
         }
 
         if (action == ACTION_REFRESH_NOTIFICATION) {
             refreshForegroundNotification()
+            if (!isRunning && isInForeground && activeTransientDownloads.get() <= 0) {
+                stopForegroundAndFlag()
+                stopSelf(startId)
+            }
             return if (isRunning) START_STICKY else START_NOT_STICKY
         }
 
@@ -242,12 +278,32 @@ class ClipboardSyncService : Service() {
             val rawJson = intent?.getStringExtra(EXTRA_MOBILE_SHARE_JSON).orEmpty()
             val baseUrl = ClipboardSyncClient.getBackendUrl(this)
             val token = ClipboardSyncClient.getAuthToken(this)
+            var launchedTransient = false
             if (rawJson.isNotEmpty() && baseUrl.isNotEmpty() && token.isNotEmpty()) {
                 try {
                     val itemObj = JSONObject(rawJson)
-                    handleIncomingMobileFile(baseUrl, token, itemObj, forceDownload = true)
+                    if (!isRunning) {
+                        launchedTransient = true
+                        activeTransientDownloads.incrementAndGet()
+                        handleIncomingMobileFile(baseUrl, token, itemObj, forceDownload = true) {
+                            if (activeTransientDownloads.decrementAndGet() <= 0 && !isRunning) {
+                                stopForegroundAndFlag()
+                                try { stopSelf() } catch (_: Exception) {}
+                            }
+                        }
+                    } else {
+                        handleIncomingMobileFile(baseUrl, token, itemObj, forceDownload = true)
+                    }
                 } catch (_: Exception) {
+                    if (launchedTransient) {
+                        activeTransientDownloads.decrementAndGet()
+                        launchedTransient = false
+                    }
                 }
+            }
+            if (!isRunning && !launchedTransient && activeTransientDownloads.get() <= 0) {
+                stopForegroundAndFlag()
+                stopSelf(startId)
             }
             return if (isRunning) START_STICKY else START_NOT_STICKY
         }
@@ -262,12 +318,16 @@ class ClipboardSyncService : Service() {
             sseThread?.interrupt()
             pollThread?.interrupt()
             refreshForegroundNotification()
+            if (!isRunning && isInForeground && activeTransientDownloads.get() <= 0) {
+                stopForegroundAndFlag()
+                stopSelf(startId)
+            }
             return if (isRunning) START_STICKY else START_NOT_STICKY
         }
 
-        if (!startForegroundSafe()) {
+        if (!isInForeground && !startForegroundSafe()) {
             stopEverything()
-            stopSelf()
+            stopSelf(startId)
             return START_NOT_STICKY
         }
 
@@ -288,18 +348,19 @@ class ClipboardSyncService : Service() {
 
     override fun onTimeout(startId: Int) {
         stopEverything()
-        try { stopForeground(STOP_FOREGROUND_REMOVE) } catch (_: Exception) {}
-        stopSelf()
+        stopForegroundAndFlag()
+        stopSelf(startId)
     }
 
     override fun onTimeout(startId: Int, fgsType: Int) {
         stopEverything()
-        try { stopForeground(STOP_FOREGROUND_REMOVE) } catch (_: Exception) {}
-        stopSelf()
+        stopForegroundAndFlag()
+        stopSelf(startId)
     }
 
     override fun onDestroy() {
         stopEverything()
+        stopForegroundAndFlag()
         scanExecutor.shutdownNow()
         super.onDestroy()
     }
@@ -915,11 +976,26 @@ class ClipboardSyncService : Service() {
         return extracted
     }
 
-    private fun handleIncomingMobileFile(baseUrl: String, token: String, item: JSONObject, forceDownload: Boolean = false) {
-        if (!forceDownload && !ClipboardSyncClient.isMobileShareEnabled(this)) return
+    private fun handleIncomingMobileFile(
+        baseUrl: String,
+        token: String,
+        item: JSONObject,
+        forceDownload: Boolean = false,
+        onComplete: (() -> Unit)? = null
+    ) {
+        if (!forceDownload && !ClipboardSyncClient.isMobileShareEnabled(this)) {
+            try { onComplete?.invoke() } catch (_: Throwable) {}
+            return
+        }
         val transferId = item.optString("transfer_id", item.optString("id", "")).trim()
-        if (transferId.isEmpty()) return
-        if (!forceDownload && transferId == ClipboardSyncClient.getLastMobileFileId(this)) return
+        if (transferId.isEmpty()) {
+            try { onComplete?.invoke() } catch (_: Throwable) {}
+            return
+        }
+        if (!forceDownload && transferId == ClipboardSyncClient.getLastMobileFileId(this)) {
+            try { onComplete?.invoke() } catch (_: Throwable) {}
+            return
+        }
         val fileName = item.optString("filename", "shared_file").trim().ifEmpty { "shared_file" }
         val originalName = item.optString("original_name", fileName).trim().ifEmpty { fileName }
         val isFolderArchive = item.optBoolean("is_folder_archive", false)
@@ -1137,6 +1213,7 @@ class ClipboardSyncService : Service() {
             } finally {
                 try { tempZipFile?.delete() } catch (_: Exception) {}
                 conn?.disconnect()
+                try { onComplete?.invoke() } catch (_: Throwable) {}
             }
         }.apply {
             isDaemon = true

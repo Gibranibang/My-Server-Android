@@ -39,6 +39,7 @@ class MusicPlaybackService : Service() {
         const val ACTION_PREV = "com.algithaproject.myserver.android.MUSIC_PREV"
         const val ACTION_STOP = "com.algithaproject.myserver.android.MUSIC_STOP"
         const val EXTRA_PAYLOAD_JSON = "payload_json"
+        const val EXTRA_STARTED_AS_FOREGROUND = "com.algithaproject.myserver.android.MUSIC_STARTED_AS_FOREGROUND"
 
         private const val CHANNEL_ID = "myserver_music_playback"
         private const val NOTIFICATION_ID = 4115
@@ -91,18 +92,39 @@ class MusicPlaybackService : Service() {
         initMediaSession()
     }
 
+    private fun ensureImmediateForegroundForContract() {
+        if (inForeground) return
+        try {
+            ensureChannel()
+            val notif = buildNotification()
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                startForeground(NOTIFICATION_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK)
+            } else {
+                startForeground(NOTIFICATION_ID, notif)
+            }
+            inForeground = true
+        } catch (_: Throwable) {}
+    }
+
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        val startedAsForeground = intent?.getBooleanExtra(EXTRA_STARTED_AS_FOREGROUND, false) == true
+        if (startedAsForeground && !inForeground && intent?.action != ACTION_UPDATE) {
+            ensureImmediateForegroundForContract()
+        }
         when (intent?.action) {
             ACTION_PLAY_PAUSE -> {
                 MainActivity.dispatchNativeMediaAction("toggle")
+                if (startedAsForeground && !curPlaying && !curKeepForeground) detachForegroundNow()
                 return START_NOT_STICKY
             }
             ACTION_NEXT -> {
                 MainActivity.dispatchNativeMediaAction("next")
+                if (startedAsForeground && !curPlaying && !curKeepForeground) detachForegroundNow()
                 return START_NOT_STICKY
             }
             ACTION_PREV -> {
                 MainActivity.dispatchNativeMediaAction("prev")
+                if (startedAsForeground && !curPlaying && !curKeepForeground) detachForegroundNow()
                 return START_NOT_STICKY
             }
             ACTION_STOP -> {
@@ -112,8 +134,14 @@ class MusicPlaybackService : Service() {
             }
             ACTION_UPDATE -> {
                 val raw = intent.getStringExtra(EXTRA_PAYLOAD_JSON)
-                if (raw.isNullOrBlank()) return START_NOT_STICKY
-                handleUpdatePayload(raw)
+                if (raw.isNullOrBlank()) {
+                    if (startedAsForeground && !inForeground) {
+                        ensureImmediateForegroundForContract()
+                        stopAndDismiss()
+                    }
+                    return START_NOT_STICKY
+                }
+                handleUpdatePayload(raw, startedAsForeground)
                 return START_NOT_STICKY
             }
             else -> {
@@ -237,14 +265,21 @@ class MusicPlaybackService : Service() {
         mediaSession = ms
     }
 
-    private fun handleUpdatePayload(rawJson: String) {
+    private fun handleUpdatePayload(rawJson: String, startedAsForeground: Boolean = false) {
         val obj = try {
             JSONObject(rawJson)
         } catch (_: Throwable) {
+            if (startedAsForeground && !inForeground) {
+                ensureImmediateForegroundForContract()
+                if (!curPlaying && !curKeepForeground) detachForegroundNow()
+            }
             return
         }
         val hasTrack = obj.optBoolean("hasTrack", false)
         if (!hasTrack) {
+            if (startedAsForeground && !inForeground) {
+                ensureImmediateForegroundForContract()
+            }
             stopAndDismiss()
             return
         }
@@ -298,6 +333,10 @@ class MusicPlaybackService : Service() {
         updateMediaMetadata()
         updatePlaybackState()
         postOrUpdateNotification()
+        if (startedAsForeground && !inForeground) {
+            ensureImmediateForegroundForContract()
+            if (!curPlaying && !curKeepForeground) detachForegroundNow()
+        }
 
         if (artKey.length > 6 && artKey != curArtCacheKey) {
             fetchArtworkAsync(artKey, curSource, curPath, curCoverUrl, curAuthToken)

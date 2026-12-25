@@ -354,6 +354,18 @@ if app_el is not None:
             qa.set(attr("name"), q_action)
             qd = ET.SubElement(qi, "data")
             qd.set(attr("mimeType"), "*/*")
+    existing_query_pairs = {
+        (act_el.get(attr("name")), data_el.get(attr("mimeType")))
+        for it_el in queries_el.findall("intent")
+        for act_el in it_el.findall("action")
+        for data_el in it_el.findall("data")
+    }
+    if ("android.intent.action.SEND", "text/plain") not in existing_query_pairs:
+        qi = ET.SubElement(queries_el, "intent")
+        qa = ET.SubElement(qi, "action")
+        qa.set(attr("name"), "android.intent.action.SEND")
+        qd = ET.SubElement(qi, "data")
+        qd.set(attr("mimeType"), "text/plain")
 
 tree.write(manifest_path, encoding="utf-8", xml_declaration=True)
 print(f"Merged MyServer Android manifest attributes into {manifest_path}")

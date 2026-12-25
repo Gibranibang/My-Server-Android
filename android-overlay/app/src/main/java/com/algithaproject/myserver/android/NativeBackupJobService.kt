@@ -14,14 +14,14 @@ class NativeBackupJobService : JobService() {
 
     override fun onStartJob(params: JobParameters?): Boolean {
         try {
-            val cfg = NativeBackupService.getConfigJson(applicationContext)
-            if (!cfg.optBoolean("enabled", false)) {
+            if (!NativeBackupService.shouldStartScheduledRun(applicationContext)) {
                 return false
             }
             val svcIntent = Intent(applicationContext, NativeBackupService::class.java).apply {
                 action = NativeBackupService.ACTION_SCHEDULED_RUN
             }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                svcIntent.putExtra(NativeBackupService.EXTRA_STARTED_AS_FOREGROUND, true)
                 applicationContext.startForegroundService(svcIntent)
             } else {
                 applicationContext.startService(svcIntent)

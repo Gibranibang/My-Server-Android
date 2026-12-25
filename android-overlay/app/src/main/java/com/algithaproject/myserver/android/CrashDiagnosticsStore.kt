@@ -24,7 +24,8 @@ object CrashDiagnosticsStore {
     private const val STORE_FILE = "crash_diagnostics_v1.json"
     private const val LEGACY_LOG_FILE = "last_crash_log.txt"
     private const val MAX_ENTRIES = 40
-    private const val MAX_TRACE_CHARS = 4096
+    private const val MAX_TRACE_CHARS = 6144
+    private const val CRASH_MERGE_WINDOW_MS = 5_000L
 
     @Synchronized
     private fun readEntries(context: Context): JSONArray {
@@ -133,15 +134,128 @@ object CrashDiagnosticsStore {
         }
     }
 
+    @Synchronized
+    private fun recordProcessExitOrMerge(
+        context: Context,
+        kind: String,
+        severity: String,
+        summary: String,
+        details: String,
+        dedupeId: String,
+        exitTs: Long
+    ) {
+        if (kind == "JVM_CRASH") {
+            try {
+                val appCtx = context.applicationContext
+                val existing = readEntries(appCtx)
+                for (i in 0 until existing.length()) {
+                    val item = existing.optJSONObject(i) ?: continue
+                    if (item.optString("kind") != "UNCAUGHT_EXCEPTION") continue
+                    val itemTs = item.optLong("ts", 0L)
+                    if (Math.abs(itemTs - exitTs) > CRASH_MERGE_WINDOW_MS) continue
+                    val prevMerged = item.optString("merged_exit_id", "")
+                    val prevDetails = item.optString("details", "")
+                    if (prevMerged == dedupeId) return
+                    if (!prevDetails.contains("--- OS Exit Info ---")) {
+                        val merged = (prevDetails.trimEnd() + "\n--- OS Exit Info ---\n" + details.trim()).take(MAX_TRACE_CHARS)
+                        item.put("details", merged)
+                    }
+                    item.put("merged_exit_id", dedupeId)
+                    writeEntriesAtomic(appCtx, existing)
+                    return
+                }
+            } catch (_: Throwable) {
+            }
+        }
+        record(
+            context = context,
+            kind = kind,
+            severity = severity,
+            summary = summary,
+            details = details,
+            customId = dedupeId,
+            customTs = exitTs
+        )
+    }
+
+    @Synchronized
+    private fun cleanupLegacyDuplicatesAndNoise(context: Context) {
+        try {
+            val appCtx = context.applicationContext
+            val existing = readEntries(appCtx)
+            if (existing.length() == 0) return
+            val kept = mutableListOf<JSONObject>()
+            val dropIndices = HashSet<Int>()
+            var changed = false
+            val uncaughtList = mutableListOf<JSONObject>()
+            for (i in 0 until existing.length()) {
+                val item = existing.optJSONObject(i) ?: continue
+                val kind = item.optString("kind", "")
+                val details = item.optString("details", "")
+                if (kind == "OS_OTHER_KILL" &&
+                    (details.contains(":sandboxed_process") || details.contains(":privileged_process")) &&
+                    details.contains("ISOLATED NOT NEEDED", ignoreCase = true)
+                ) {
+                    dropIndices.add(i)
+                    changed = true
+                    continue
+                }
+                if (kind == "UNCAUGHT_EXCEPTION") {
+                    uncaughtList.add(item)
+                }
+            }
+            for (i in 0 until existing.length()) {
+                if (dropIndices.contains(i)) continue
+                val item = existing.optJSONObject(i) ?: continue
+                if (item.optString("kind", "") == "JVM_CRASH") {
+                    val exitTs = item.optLong("ts", 0L)
+                    val match = uncaughtList.firstOrNull { u ->
+                        Math.abs(u.optLong("ts", 0L) - exitTs) <= CRASH_MERGE_WINDOW_MS
+                    }
+                    if (match != null) {
+                        val exitDetails = item.optString("details", "").trim()
+                        val matchDetails = match.optString("details", "")
+                        if (exitDetails.isNotEmpty() && !matchDetails.contains("--- OS Exit Info ---")) {
+                            match.put(
+                                "details",
+                                (matchDetails.trimEnd() + "\n--- OS Exit Info ---\n" + exitDetails).take(MAX_TRACE_CHARS)
+                            )
+                        }
+                        val exitId = item.optString("id", "")
+                        if (exitId.isNotEmpty() && match.optString("merged_exit_id").isEmpty()) {
+                            match.put("merged_exit_id", exitId)
+                        }
+                        changed = true
+                        continue
+                    }
+                }
+                kept.add(item)
+            }
+            if (changed) {
+                val next = JSONArray()
+                for (item in kept) next.put(item)
+                writeEntriesAtomic(appCtx, next)
+            }
+        } catch (_: Throwable) {
+        }
+    }
+
     fun captureHistoricalProcessExits(context: Context) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return
         try {
             val appCtx = context.applicationContext
+            cleanupLegacyDuplicatesAndNoise(appCtx)
             val am = appCtx.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager ?: return
             val reasons = am.getHistoricalProcessExitReasons(appCtx.packageName, 0, 15)
             for (info in reasons.asReversed()) {
                 val r = info.reason
                 val imp = info.importance
+                val procName = info.processName.orEmpty()
+                val descRaw = info.description.orEmpty()
+                val isSandboxedWebView = procName.contains(":sandboxed_process") || procName.contains(":privileged_process")
+                if (isSandboxedWebView && (r == ApplicationExitInfo.REASON_OTHER || descRaw.contains("ISOLATED NOT NEEDED", ignoreCase = true))) {
+                    continue
+                }
                 val mapped: Pair<String, Pair<String, String>>? = when (r) {
                     ApplicationExitInfo.REASON_LOW_MEMORY ->
                         "LMK_OOM" to ("fatal" to "Silent OS Kill: Low Memory (LMK)")
@@ -193,16 +307,17 @@ object CrashDiagnosticsStore {
                     }
                 }
                 val dedupeId = "exit_${info.timestamp}_${info.pid}"
-                record(
+                recordProcessExitOrMerge(
                     context = appCtx,
                     kind = kind,
                     severity = severity,
                     summary = summary,
                     details = details,
-                    customId = dedupeId,
-                    customTs = info.timestamp
+                    dedupeId = dedupeId,
+                    exitTs = info.timestamp
                 )
             }
+            cleanupLegacyDuplicatesAndNoise(appCtx)
         } catch (_: Throwable) {
         }
     }
@@ -243,8 +358,9 @@ object CrashDiagnosticsStore {
                     val e = entries.optJSONObject(i) ?: continue
                     val ts = e.optLong("ts", 0L)
                     val dateStr = if (ts > 0L) df.format(Date(ts)) else "unknown"
+                    val ver = e.optString("app_version", "?").ifBlank { "?" }
                     append("[").append(e.optString("severity", "info").uppercase(Locale.US)).append("] ")
-                    append(e.optString("kind", "UNKNOWN")).append(" @ ").append(dateStr).append("\n")
+                    append(e.optString("kind", "UNKNOWN")).append(" (v").append(ver).append(") @ ").append(dateStr).append("\n")
                     append("Summary: ").append(e.optString("summary", "")).append("\n")
                     val det = e.optString("details", "").trim()
                     if (det.isNotEmpty()) append(det).append("\n")

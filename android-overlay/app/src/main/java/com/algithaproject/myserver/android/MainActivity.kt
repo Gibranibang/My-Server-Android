@@ -633,6 +633,7 @@ class MainActivity : TauriActivity() {
             }
             try {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    svcIntent.putExtra(ClipboardSyncService.EXTRA_STARTED_AS_FOREGROUND, true)
                     startForegroundService(svcIntent)
                 } else {
                     startService(svcIntent)
@@ -3763,6 +3764,7 @@ class MainActivity : TauriActivity() {
                 if (MusicPlaybackService.isRunning) {
                     ctx.startService(svcIntent)
                 } else if ((playing || keepForeground) && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    svcIntent.putExtra(MusicPlaybackService.EXTRA_STARTED_AS_FOREGROUND, true)
                     ctx.startForegroundService(svcIntent)
                 } else {
                     ctx.startService(svcIntent)
@@ -4162,6 +4164,7 @@ class MainActivity : TauriActivity() {
                     }
                     try {
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && targetAction == ClipboardSyncService.ACTION_START) {
+                            svcIntent.putExtra(ClipboardSyncService.EXTRA_STARTED_AS_FOREGROUND, true)
                             activity.startForegroundService(svcIntent)
                         } else {
                             activity.startService(svcIntent)
@@ -4661,26 +4664,139 @@ class MainActivity : TauriActivity() {
         fun shareCrashDiagnostics(): Boolean {
             return try {
                 val report = CrashDiagnosticsStore.buildPlainTextReport(activity)
-                val outFile = File(activity.cacheDir, "myserver_crash_report.txt")
+                val dir = File(activity.cacheDir, "crash_reports").apply { mkdirs() }
+                val existing = dir.listFiles()?.filter { it.isFile }?.sortedByDescending { it.lastModified() }.orEmpty()
+                if (existing.size > 4) {
+                    existing.drop(4).forEach { oldFile ->
+                        try { oldFile.delete() } catch (_: Throwable) {}
+                    }
+                }
+                val stamp = java.text.SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(java.util.Date())
+                val outFile = File(dir, "myserver_crash_report_$stamp.txt")
                 outFile.writeText(report, Charsets.UTF_8)
+                if (!outFile.exists() || outFile.length() <= 0L) {
+                    return false
+                }
                 val uri = FileProvider.getUriForFile(
                     activity,
                     "${activity.packageName}.myserverfileprovider",
                     outFile
                 )
-                val sendIntent = Intent(Intent.ACTION_SEND).apply {
-                    type = "text/plain"
-                    putExtra(Intent.EXTRA_STREAM, uri)
-                    putExtra(Intent.EXTRA_SUBJECT, "My-Server Android Crash Report")
-                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                activity.runOnUiThread {
+                    try {
+                        val clip = try {
+                            ClipData.newUri(activity.contentResolver, outFile.name, uri)
+                        } catch (_: Throwable) {
+                            ClipData.newRawUri(outFile.name, uri)
+                        }
+                        val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                            type = "text/plain"
+                            putExtra(Intent.EXTRA_STREAM, uri)
+                            putExtra(Intent.EXTRA_SUBJECT, "My-Server Android Crash Report")
+                            putExtra(Intent.EXTRA_TITLE, outFile.name)
+                            clipData = clip
+                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        }
+                        grantUriToResolvedActivities(sendIntent, uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        val chooser = Intent.createChooser(sendIntent, "Share Crash Log").apply {
+                            clipData = clip
+                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        }
+                        val chooserPkg = chooser.resolveActivity(activity.packageManager)?.packageName
+                        if (!chooserPkg.isNullOrBlank()) {
+                            try {
+                                activity.grantUriPermission(chooserPkg, uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                            } catch (_: Throwable) {}
+                        }
+                        grantUriToResolvedActivities(chooser, uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        activity.startActivity(chooser)
+                    } catch (_: Throwable) {
+                        Toast.makeText(activity, "Unable to share crash log", Toast.LENGTH_SHORT).show()
+                    }
                 }
-                val chooser = Intent.createChooser(sendIntent, "Share Crash Log").apply {
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                }
-                activity.startActivity(chooser)
                 true
             } catch (_: Throwable) {
                 false
+            }
+        }
+
+        @JavascriptInterface
+        fun saveCrashDiagnostics(): String {
+            var pendingUri: Uri? = null
+            return try {
+                val report = CrashDiagnosticsStore.buildPlainTextReport(activity)
+                val bytes = report.toByteArray(Charsets.UTF_8)
+                val stamp = java.text.SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(java.util.Date())
+                val fileName = "myserver_crash_report_$stamp.txt"
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    val values = ContentValues().apply {
+                        put(MediaStore.Downloads.DISPLAY_NAME, fileName)
+                        put(MediaStore.Downloads.MIME_TYPE, "text/plain")
+                        put(MediaStore.Downloads.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/MyServer/CrashLogs")
+                        put(MediaStore.Downloads.IS_PENDING, 1)
+                    }
+                    val uri = activity.contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                        ?: throw IllegalStateException("MediaStore insert failed")
+                    pendingUri = uri
+                    val outStream = activity.contentResolver.openOutputStream(uri)
+                        ?: throw IllegalStateException("Unable to open output stream")
+                    outStream.use { out ->
+                        out.write(bytes)
+                        out.flush()
+                    }
+                    val doneValues = ContentValues().apply {
+                        put(MediaStore.Downloads.IS_PENDING, 0)
+                    }
+                    activity.contentResolver.update(uri, doneValues, null, null)
+                    pendingUri = null
+                    JSONObject()
+                        .put("ok", true)
+                        .put("filename", fileName)
+                        .put("location", "Downloads/MyServer/CrashLogs/$fileName")
+                        .toString()
+                } else {
+                    try {
+                        @Suppress("DEPRECATION")
+                        val pubDir = File(
+                            Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
+                            "MyServer/CrashLogs"
+                        )
+                        if (!pubDir.exists()) pubDir.mkdirs()
+                        val outFile = File(pubDir, fileName)
+                        FileOutputStream(outFile).use { out ->
+                            out.write(bytes)
+                            out.flush()
+                        }
+                        JSONObject()
+                            .put("ok", true)
+                            .put("filename", fileName)
+                            .put("location", "Downloads/MyServer/CrashLogs/$fileName")
+                            .toString()
+                    } catch (_: Throwable) {
+                        val baseDir = activity.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: activity.filesDir
+                        val fallbackDir = File(baseDir, "CrashLogs")
+                        if (!fallbackDir.exists()) fallbackDir.mkdirs()
+                        val outFile = File(fallbackDir, fileName)
+                        FileOutputStream(outFile).use { out ->
+                            out.write(bytes)
+                            out.flush()
+                        }
+                        JSONObject()
+                            .put("ok", true)
+                            .put("filename", fileName)
+                            .put("location", outFile.absolutePath)
+                            .toString()
+                    }
+                }
+            } catch (ex: Throwable) {
+                val leftover = pendingUri
+                if (leftover != null) {
+                    try { activity.contentResolver.delete(leftover, null, null) } catch (_: Throwable) {}
+                }
+                JSONObject()
+                    .put("ok", false)
+                    .put("error", ex.message ?: "Unable to save crash log")
+                    .toString()
             }
         }
 
@@ -4983,6 +5099,7 @@ class MainActivity : TauriActivity() {
             }
             try {
                 if (shouldRun && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !ClipboardSyncService.isRunning) {
+                    svcIntent.putExtra(ClipboardSyncService.EXTRA_STARTED_AS_FOREGROUND, true)
                     activity.startForegroundService(svcIntent)
                 } else if (shouldRun || ClipboardSyncService.isRunning) {
                     activity.startService(svcIntent)
@@ -5000,6 +5117,7 @@ class MainActivity : TauriActivity() {
             }
             try {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !ClipboardSyncService.isRunning) {
+                    svcIntent.putExtra(ClipboardSyncService.EXTRA_STARTED_AS_FOREGROUND, true)
                     activity.startForegroundService(svcIntent)
                 } else {
                     activity.startService(svcIntent)
@@ -5085,6 +5203,7 @@ class MainActivity : TauriActivity() {
             }
             try {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    svcIntent.putExtra(NativeBackupService.EXTRA_STARTED_AS_FOREGROUND, true)
                     activity.startForegroundService(svcIntent)
                 } else {
                     activity.startService(svcIntent)
@@ -5108,6 +5227,7 @@ class MainActivity : TauriActivity() {
             }
             try {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    svcIntent.putExtra(NativeBackupService.EXTRA_STARTED_AS_FOREGROUND, true)
                     activity.startForegroundService(svcIntent)
                 } else {
                     activity.startService(svcIntent)
@@ -5136,6 +5256,7 @@ class MainActivity : TauriActivity() {
             }
             try {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    svcIntent.putExtra(NativeBackupService.EXTRA_STARTED_AS_FOREGROUND, true)
                     activity.startForegroundService(svcIntent)
                 } else {
                     activity.startService(svcIntent)

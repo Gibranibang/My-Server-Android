@@ -79,6 +79,7 @@ class NativeBackupService : Service() {
         const val ACTION_SYNC_SCHEDULE = "com.algithaproject.myserver.BACKUP_SYNC_SCHEDULE"
         const val ACTION_RETRY_FAILED = "com.algithaproject.myserver.BACKUP_RETRY_FAILED"
         const val ACTION_CLEAR_FAILED = "com.algithaproject.myserver.BACKUP_CLEAR_FAILED"
+        const val EXTRA_STARTED_AS_FOREGROUND = "com.algithaproject.myserver.BACKUP_STARTED_AS_FOREGROUND"
 
         private const val CHANNEL_ID = "myserver_native_backup"
         private const val NOTIF_ID = 4902
@@ -239,6 +240,25 @@ class NativeBackupService : Service() {
 
         fun clearActiveSession(ctx: Context) {
             syncAuthContext(ctx, "", "", "", "")
+        }
+
+        fun isRunActive(): Boolean = runActive.get()
+
+        fun shouldStartScheduledRun(ctx: Context): Boolean {
+            val appCtx = ctx.applicationContext
+            val activeKey = getActiveProfileKey(appCtx)
+            if (activeKey.isBlank()) return false
+            val cfg = getConfigJson(appCtx)
+            if (!cfg.optBoolean("enabled", false) || !cfg.optBoolean("hasAuthToken", false)) return false
+            if (runActive.get()) return false
+            val prefs = getProfilePrefs(appCtx, activeKey)
+            val intervalMin = cfg.optInt("intervalMinutes", 60).coerceIn(15, 1440).toLong()
+            val cooldownMs = (intervalMin * 60_000L * 8L) / 10L
+            val lastRun = maxOf(lastRunAt, prefs.getLong("lastRunAt", 0L))
+            if (lastRun > 0L && (System.currentTimeMillis() - lastRun) < cooldownMs) {
+                return false
+            }
+            return true
         }
 
         private fun getOrCreateTokenKey(): SecretKey? {
@@ -991,6 +1011,7 @@ class NativeBackupService : Service() {
     private val notifMgr by lazy { getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager }
     private val activeRouteRef = AtomicReference<String>("")
     @Volatile private var lastProgressSentAt: Long = 0L
+    @Volatile private var isInForeground: Boolean = false
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -999,7 +1020,27 @@ class NativeBackupService : Service() {
         ensureChannel()
     }
 
+    override fun onTimeout(startId: Int) {
+        handleForegroundTimeout(startId)
+    }
+
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        handleForegroundTimeout(startId)
+    }
+
+    private fun handleForegroundTimeout(startId: Int) {
+        stopRequested.set(true)
+        pauseRequested.set(false)
+        appendLog("Backup stopped by Android foreground service time limit")
+        synchronized(statusLock) {
+            if (runActive.get()) currentState = "paused"
+        }
+        stopForegroundSafe(detachOnly = false)
+        try { stopSelf(startId) } catch (_: Exception) {}
+    }
+
     override fun onDestroy() {
+        isInForeground = false
         stopRequested.set(true)
         pauseRequested.set(false)
         try {
@@ -1016,7 +1057,26 @@ class NativeBackupService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        val startedAsForeground = intent?.getBooleanExtra(EXTRA_STARTED_AS_FOREGROUND, false) == true
         val action = intent?.action ?: ACTION_SYNC_SCHEDULE
+        val needsImmediateForeground = startedAsForeground ||
+            action == ACTION_START_NOW ||
+            action == ACTION_SCHEDULED_RUN ||
+            action == ACTION_RETRY_FAILED
+        if (needsImmediateForeground && !isInForeground) {
+            val fgText = when (action) {
+                ACTION_SCHEDULED_RUN -> "Checking scheduled backup..."
+                ACTION_RETRY_FAILED -> "Retrying failed files..."
+                ACTION_RESUME -> "Resuming backup..."
+                else -> "Preparing native backup..."
+            }
+            val fgOk = startForegroundCompat(fgText, 0, 0)
+            if (!fgOk && startedAsForeground) {
+                stopForegroundSafe(detachOnly = false)
+                try { stopSelf(startId) } catch (_: Exception) {}
+                return START_NOT_STICKY
+            }
+        }
         when (action) {
             ACTION_PAUSE -> {
                 pauseRequested.set(true)
@@ -1026,11 +1086,19 @@ class NativeBackupService : Service() {
                 appendLog("Backup paused by user")
                 updateNotification("Backup paused", currentFile, true)
                 reportLiveProgressAsync(force = true)
-                return START_STICKY
+                if (startedAsForeground && !runActive.get()) {
+                    stopForegroundSafe(detachOnly = false)
+                    try { stopSelf(startId) } catch (_: Exception) {}
+                    return START_NOT_STICKY
+                }
+                return if (runActive.get()) START_STICKY else START_NOT_STICKY
             }
             ACTION_RESUME -> {
                 pauseRequested.set(false)
                 appendLog("Resuming backup...")
+                if (!isInForeground) {
+                    startForegroundCompat("Resuming backup...", 0, 0)
+                }
                 if (runActive.get()) {
                     synchronized(statusLock) { currentState = "uploading" }
                     updateNotification("Resuming backup...", currentFile, false)
@@ -1038,7 +1106,7 @@ class NativeBackupService : Service() {
                 } else {
                     triggerBackupRun(manual = true)
                 }
-                return START_STICKY
+                return START_NOT_STICKY
             }
             ACTION_STOP -> {
                 stopRequested.set(true)
@@ -1049,14 +1117,21 @@ class NativeBackupService : Service() {
                 }
                 reportLiveProgressAsync(force = true, overrideState = "idle")
                 cancelBackupNotification()
+                if (!runActive.get()) {
+                    try { stopSelf(startId) } catch (_: Exception) {}
+                }
                 return START_NOT_STICKY
             }
             ACTION_START_NOW -> {
                 stopRequested.set(false)
                 pauseRequested.set(false)
-                startForegroundCompat("Preparing native backup...", 0, 0)
+                if (!isInForeground) {
+                    startForegroundCompat("Preparing native backup...", 0, 0)
+                } else {
+                    updateNotification("My-Server Backup", "Preparing native backup...", false, 0, 0)
+                }
                 triggerBackupRun(manual = true, retryOnlyFailed = false)
-                return START_STICKY
+                return START_NOT_STICKY
             }
             ACTION_SCHEDULED_RUN -> {
                 val activeKey = getActiveProfileKey(this)
@@ -1064,7 +1139,7 @@ class NativeBackupService : Service() {
                     syncPeriodicJobScheduler(this, forceReschedule = true)
                     if (!runActive.get()) {
                         cancelBackupNotification()
-                        stopSelf()
+                        try { stopSelf(startId) } catch (_: Exception) {}
                     }
                     return START_NOT_STICKY
                 }
@@ -1073,51 +1148,75 @@ class NativeBackupService : Service() {
                     syncPeriodicJobScheduler(this)
                     if (!runActive.get()) {
                         cancelBackupNotification()
-                        stopSelf()
+                        try { stopSelf(startId) } catch (_: Exception) {}
                     }
                     return START_NOT_STICKY
                 }
                 if (runActive.get()) {
-                    return START_STICKY
+                    return START_NOT_STICKY
                 }
                 val prefs = getProfilePrefs(this, activeKey)
                 val intervalMin = cfg.optInt("intervalMinutes", 60).coerceIn(15, 1440).toLong()
                 val cooldownMs = (intervalMin * 60_000L * 8L) / 10L
                 val lastRun = maxOf(lastRunAt, prefs.getLong("lastRunAt", 0L))
                 if (lastRun > 0L && (System.currentTimeMillis() - lastRun) < cooldownMs) {
+                    cancelBackupNotification()
+                    try { stopSelf(startId) } catch (_: Exception) {}
                     return START_NOT_STICKY
                 }
                 stopRequested.set(false)
                 pauseRequested.set(false)
-                startForegroundCompat("Preparing scheduled backup...", 0, 0)
+                if (!isInForeground) {
+                    startForegroundCompat("Preparing scheduled backup...", 0, 0)
+                } else {
+                    updateNotification("My-Server Backup", "Preparing scheduled backup...", false, 0, 0)
+                }
                 triggerBackupRun(manual = false, retryOnlyFailed = false)
-                return START_STICKY
+                return START_NOT_STICKY
             }
             ACTION_RETRY_FAILED -> {
                 stopRequested.set(false)
                 pauseRequested.set(false)
-                startForegroundCompat("Retrying failed files...", 0, 0)
+                if (!isInForeground) {
+                    startForegroundCompat("Retrying failed files...", 0, 0)
+                } else {
+                    updateNotification("My-Server Backup", "Retrying failed files...", false, 0, 0)
+                }
                 triggerBackupRun(manual = true, retryOnlyFailed = true)
-                return START_STICKY
+                return START_NOT_STICKY
             }
             ACTION_CLEAR_FAILED -> {
                 clearFailedItems(this)
                 reportLiveProgressAsync(force = true, overrideState = "idle")
-                if (!getConfigJson(this).optBoolean("enabled", false) && !runActive.get()) {
-                    stopSelf()
+                if (startedAsForeground && !runActive.get()) {
+                    stopForegroundSafe(detachOnly = false)
+                    try { stopSelf(startId) } catch (_: Exception) {}
                     return START_NOT_STICKY
                 }
-                return START_STICKY
+                if (!getConfigJson(this).optBoolean("enabled", false) && !runActive.get()) {
+                    try { stopSelf(startId) } catch (_: Exception) {}
+                }
+                return START_NOT_STICKY
             }
             ACTION_SYNC_SCHEDULE -> {
                 reschedulePeriodicIfEnabled()
-                if (!getConfigJson(this).optBoolean("enabled", false) && !runActive.get()) {
-                    stopSelf()
+                if (startedAsForeground && !runActive.get()) {
+                    stopForegroundSafe(detachOnly = false)
+                    try { stopSelf(startId) } catch (_: Exception) {}
                     return START_NOT_STICKY
                 }
-                return START_STICKY
+                if (!getConfigJson(this).optBoolean("enabled", false) && !runActive.get()) {
+                    try { stopSelf(startId) } catch (_: Exception) {}
+                }
+                return START_NOT_STICKY
             }
-            else -> return START_NOT_STICKY
+            else -> {
+                if (startedAsForeground && !runActive.get()) {
+                    stopForegroundSafe(detachOnly = false)
+                    try { stopSelf(startId) } catch (_: Exception) {}
+                }
+                return START_NOT_STICKY
+            }
         }
     }
 
@@ -1135,12 +1234,20 @@ class NativeBackupService : Service() {
         }
     }
 
-    private fun startForegroundCompat(text: String, progress: Int, max: Int) {
-        val notif = buildNotification("My-Server Backup", text, progress, max, pauseRequested.get())
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            startForeground(NOTIF_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
-        } else {
-            startForeground(NOTIF_ID, notif)
+    private fun startForegroundCompat(text: String, progress: Int, max: Int): Boolean {
+        return try {
+            ensureChannel()
+            val notif = buildNotification("My-Server Backup", text, progress, max, pauseRequested.get())
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                startForeground(NOTIF_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+            } else {
+                startForeground(NOTIF_ID, notif)
+            }
+            isInForeground = true
+            true
+        } catch (_: Throwable) {
+            isInForeground = false
+            false
         }
     }
 
@@ -1153,6 +1260,8 @@ class NativeBackupService : Service() {
                 stopForeground(!detachOnly)
             }
         } catch (_: Exception) {
+        } finally {
+            isInForeground = false
         }
     }
 
@@ -1302,6 +1411,9 @@ class NativeBackupService : Service() {
                     stopForegroundSafe(detachOnly = true)
                 } else {
                     cancelBackupNotification()
+                }
+                if (!runActive.get()) {
+                    try { stopSelf() } catch (_: Exception) {}
                 }
             }
         }

@@ -20785,6 +20785,9 @@
       if (typeof disconnectRemoteControlSession === 'function') {
         try { disconnectRemoteControlSession(); } catch (e) {}
       }
+      if (window.MusicPlayerUI && typeof window.MusicPlayerUI.resetForAccountSwitch === 'function') {
+        try { window.MusicPlayerUI.resetForAccountSwitch(); } catch (e) {}
+      }
       browseSeq += 1;
       searchServerSeq += 1;
       galleryTimelineJumpSeq += 1;
@@ -21916,6 +21919,9 @@
 
     async function initAuthenticatedWorkspace() {
       await Promise.all([loadDisks(), loadSharedWithMeCount(), syncWorkspacePrefsFromServer(false)]);
+      if (window.MusicPlayerUI && typeof window.MusicPlayerUI.syncAccountLibrary === 'function') {
+        try { window.MusicPlayerUI.syncAccountLibrary(true); } catch (e) {}
+      }
       registerAndStartWebDeviceHeartbeat();
       startRealtimeEventsStream();
       if (initialPath) {
@@ -37546,13 +37552,16 @@
           <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>
         </button>
       </div>
-      <div class="modal-body" style="overflow-y:auto;overscroll-behavior:contain;display:flex;flex-direction:column;gap:10px;">
+      <div id="crashLogsToolbar" style="flex-shrink:0;padding:0 20px 12px;display:flex;flex-direction:column;gap:10px;border-bottom:1px solid var(--line);">
         <div class="clip-status-strip" id="crashLogsMetaStrip"></div>
-        <div class="settings-btn-row-3">
+        <div class="settings-btn-row-2">
           <button type="button" class="btn-sm" onclick="copyCrashLogsAll()">Copy All</button>
+          <button type="button" class="btn-sm" onclick="saveCrashLogsReport()">Save .txt</button>
           <button type="button" class="btn-sm primary" onclick="shareCrashLogsReport()">Share</button>
           <button type="button" class="btn-sm danger" onclick="clearCrashLogsNow()">Clear</button>
         </div>
+      </div>
+      <div class="modal-body" style="flex:1 1 auto;min-height:0;overflow-y:auto;overscroll-behavior:contain;touch-action:pan-y;-webkit-overflow-scrolling:touch;padding-top:12px;display:flex;flex-direction:column;gap:8px;">
         <div id="crashLogsList" style="display:flex;flex-direction:column;gap:8px;"></div>
       </div>
     </div>
@@ -45513,7 +45522,7 @@
       if (typeof syncOverlayScrollLock === 'function') syncOverlayScrollLock();
     }
 
-    function copyCrashLogsAll() {
+    function buildCrashLogsPlainText() {
       const payload = _crashReportLastPayload || { entries: [] };
       const lines = [
         '=== My-Server Android Crash & Exit Report ===',
@@ -45521,13 +45530,48 @@
         `RAM: ${payload.avail_ram_mb || 0}/${payload.total_ram_mb || 0} MB free`,
         `Entries: ${(payload.entries || []).length}`,
         '',
-        ...(payload.entries || []).map((e) => `[${String(e.kind || 'CRASH')}] ${e.ts ? new Date(Number(e.ts)).toISOString() : ''}\n${e.summary || ''}\n${e.details || ''}\n---`)
+        ...(payload.entries || []).map((e) => `[${String(e.kind || 'CRASH')}] (v${e.app_version || '?'}) ${e.ts ? new Date(Number(e.ts)).toISOString() : ''}\n${e.summary || ''}\n${e.details || ''}\n---`)
       ];
-      const txt = lines.join('\n');
+      return lines.join('\n');
+    }
+
+    function copyCrashLogsAll() {
+      const txt = buildCrashLogsPlainText();
       if (navigator.clipboard && navigator.clipboard.writeText) {
         navigator.clipboard.writeText(txt).then(() => showToast('Crash log copied', '', 'ok')).catch(() => showToast('Copy failed', '', 'error'));
       } else {
         showToast('Clipboard unavailable', '', 'warn');
+      }
+    }
+
+    function saveCrashLogsReport() {
+      const bridge = window.MyServerNativeAndroid;
+      if (bridge && typeof bridge.saveCrashDiagnostics === 'function') {
+        try {
+          const res = JSON.parse(bridge.saveCrashDiagnostics() || '{}');
+          if (res && res.ok) {
+            showToast('Crash log saved', res.location || res.filename || 'Downloads/MyServer/CrashLogs', 'ok');
+          } else {
+            showToast('Unable to save crash log', (res && res.error) || '', 'error');
+          }
+        } catch (err) {
+          showToast('Unable to save crash log', (err && err.message) || '', 'error');
+        }
+        return;
+      }
+      try {
+        const blob = new Blob([buildCrashLogsPlainText()], { type: 'text/plain;charset=utf-8' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = 'myserver_crash_report.txt';
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+        showToast('Crash log saved', 'myserver_crash_report.txt', 'ok');
+      } catch (_) {
+        showToast('Unable to save crash log', '', 'error');
       }
     }
 
