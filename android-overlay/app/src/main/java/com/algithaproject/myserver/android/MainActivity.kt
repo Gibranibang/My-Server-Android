@@ -3418,6 +3418,28 @@ class MainActivity : TauriActivity() {
         }
 
         @JavascriptInterface
+        fun getMaterialYouColors(): String {
+            return try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    val toHex = { resId: Int ->
+                        String.format("#%06X", 0xFFFFFF and activity.getColor(resId))
+                    }
+                    JSONObject().apply {
+                        put("supported", true)
+                        put("darkPri", toHex(android.R.color.system_accent1_200))
+                        put("lightPri", toHex(android.R.color.system_accent1_600))
+                        put("darkPc", toHex(android.R.color.system_accent2_700))
+                        put("lightPc", toHex(android.R.color.system_accent2_100))
+                    }.toString()
+                } else {
+                    "{\"supported\":false}"
+                }
+            } catch (_: Throwable) {
+                "{\"supported\":false}"
+            }
+        }
+
+        @JavascriptInterface
         fun vibrate(durationMs: Long) {
             activity.performHaptic(durationMs)
         }
