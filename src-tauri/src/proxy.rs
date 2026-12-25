@@ -13,7 +13,7 @@ use axum::routing::get;
 use axum::{Json, Router};
 use reqwest::Client;
 use serde_json::json;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::net::TcpListener;
@@ -31,8 +31,43 @@ pub struct CachedRoute {
 pub struct ProxyState {
     pub servers: Arc<RwLock<ServerStore>>,
     pub route_cache: Arc<RwLock<HashMap<String, CachedRoute>>>,
+    pub route_refresh_inflight: Arc<RwLock<HashSet<String>>>,
     pub client: Client,
     pub proxy_port: u16,
+}
+
+fn spawn_route_refresh(state: &ProxyState, profile: &ServerProfile) {
+    let profile_id = profile.id.clone();
+    let prof_clone = profile.clone();
+    let route_cache = state.route_cache.clone();
+    let servers = state.servers.clone();
+    let inflight = state.route_refresh_inflight.clone();
+    tokio::spawn(async move {
+        {
+            let mut set = inflight.write().await;
+            if !set.insert(profile_id.clone()) {
+                return;
+            }
+        }
+        let res = resolve_server_route(&prof_clone).await;
+        {
+            let mut cache = route_cache.write().await;
+            cache.insert(
+                profile_id.clone(),
+                CachedRoute {
+                    route_name: res.active_route.clone(),
+                    base_url: res.active_base_url.clone(),
+                    checked_at: Instant::now(),
+                },
+            );
+        }
+        {
+            let mut store = servers.write().await;
+            store.update_active_route(&profile_id, &res.active_route, &res.active_base_url);
+        }
+        let mut set = inflight.write().await;
+        set.remove(&profile_id);
+    });
 }
 
 async fn resolve_proxy_route(state: &ProxyState, profile: &ServerProfile) -> (String, String) {
@@ -48,12 +83,20 @@ async fn resolve_proxy_route(state: &ProxyState, profile: &ServerProfile) -> (St
     if profile.route_preference == "secondary" {
         return ("secondary".to_string(), sec_url.to_string());
     }
-    {
+    let cached_opt = {
         let cache = state.route_cache.read().await;
-        if let Some(entry) = cache.get(&profile.id) {
-            if entry.checked_at.elapsed() < Duration::from_secs(30) {
-                return (entry.route_name.clone(), entry.base_url.clone());
-            }
+        cache.get(&profile.id).cloned()
+    };
+    if let Some(entry) = cached_opt {
+        if entry.checked_at.elapsed() >= Duration::from_secs(30) {
+            spawn_route_refresh(state, profile);
+        }
+        return (entry.route_name, entry.base_url);
+    }
+    if let (Some(ref ar), Some(ref ab)) = (&profile.active_route, &profile.active_base_url) {
+        if !ab.is_empty() {
+            spawn_route_refresh(state, profile);
+            return (ar.clone(), ab.clone());
         }
     }
     let res = resolve_server_route(profile).await;
@@ -302,6 +345,8 @@ pub async fn start_local_proxy(
 
     let client = Client::builder()
         .connect_timeout(Duration::from_millis(2200))
+        .pool_max_idle_per_host(8)
+        .tcp_nodelay(true)
         .danger_accept_invalid_certs(true)
         .build()
         .map_err(|e| format!("Failed to create proxy HTTP client: {}", e))?;
@@ -309,6 +354,7 @@ pub async fn start_local_proxy(
     let state = ProxyState {
         servers,
         route_cache,
+        route_refresh_inflight: Arc::new(RwLock::new(HashSet::new())),
         client,
         proxy_port: port,
     };
