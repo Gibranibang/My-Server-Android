@@ -3678,6 +3678,7 @@ class MainActivity : TauriActivity() {
                     put("sse_connected", ClipboardSyncService.isSseConnected)
                     put("network_available", ClipboardSyncService.isNetworkAvailable)
                     put("accessibility_enabled", ClipboardAccessibilityService.isAccessibilityEnabled(activity))
+                    put("accessibility_connected", ClipboardAccessibilityService.activeInstance != null)
                     put("sync_paused", ClipboardSyncClient.isSyncPaused(activity))
                     put("protected_app_active", ClipboardSyncClient.isProtectedAppActive())
                     put("media_permission", activity.hasMediaPermission())

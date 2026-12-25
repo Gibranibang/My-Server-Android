@@ -24,6 +24,35 @@ if [ -d "${ROOT_DIR}/android-overlay/app/src/main/res" ]; then
   cp -r "${ROOT_DIR}/android-overlay/app/src/main/res/." "${TARGET_MAIN}/res/"
 fi
 
+python3 - "${TARGET_MAIN}/res/mipmap-anydpi-v26" <<'PY'
+import sys
+from pathlib import Path
+import xml.etree.ElementTree as ET
+
+mipmap_dir = Path(sys.argv[1])
+ANDROID_NS = "http://schemas.android.com/apk/res/android"
+ET.register_namespace("android", ANDROID_NS)
+drawable_attr = f"{{{ANDROID_NS}}}drawable"
+mono_ref = "@drawable/ic_launcher_monochrome"
+
+for fname in ("ic_launcher.xml", "ic_launcher_round.xml"):
+    fpath = mipmap_dir / fname
+    if not fpath.is_file():
+        print(f"Skipping missing adaptive icon XML: {fpath}")
+        continue
+    tree = ET.parse(fpath)
+    root = tree.getroot()
+    if root.tag != "adaptive-icon":
+        print(f"Skipping non-adaptive icon XML ({root.tag}): {fpath}")
+        continue
+    mono_el = root.find("monochrome")
+    if mono_el is None:
+        mono_el = ET.SubElement(root, "monochrome")
+    mono_el.set(drawable_attr, mono_ref)
+    tree.write(fpath, encoding="utf-8", xml_declaration=True)
+    print(f"Ensured monochrome layer in {fpath}")
+PY
+
 python3 - "${TARGET_MANIFEST}" <<'PY'
 import sys
 import xml.etree.ElementTree as ET
@@ -50,6 +79,7 @@ required_perms = [
     ("android.permission.RECEIVE_BOOT_COMPLETED", None),
     ("android.permission.FOREGROUND_SERVICE", None),
     ("android.permission.FOREGROUND_SERVICE_DATA_SYNC", None),
+    ("android.permission.FOREGROUND_SERVICE_SPECIAL_USE", None),
     ("android.permission.POST_NOTIFICATIONS", None),
     ("android.permission.SYSTEM_ALERT_WINDOW", None),
     ("android.permission.WRITE_SECURE_SETTINGS", None),
@@ -143,12 +173,28 @@ if app_el is not None:
         svc.set(attr("enabled"), "true")
         svc.set(attr("exported"), "false")
 
-    if ".ClipboardSyncService" not in existing_services:
-        svc = ET.SubElement(app_el, "service")
-        svc.set(attr("name"), ".ClipboardSyncService")
-        svc.set(attr("enabled"), "true")
-        svc.set(attr("exported"), "false")
-        svc.set(attr("foregroundServiceType"), "dataSync")
+    clip_svc = None
+    for s_el in app_el.findall("service"):
+        if s_el.get(attr("name")) == ".ClipboardSyncService":
+            clip_svc = s_el
+            break
+    if clip_svc is None:
+        clip_svc = ET.SubElement(app_el, "service")
+        clip_svc.set(attr("name"), ".ClipboardSyncService")
+    clip_svc.set(attr("enabled"), "true")
+    clip_svc.set(attr("exported"), "false")
+    clip_svc.set(attr("foregroundServiceType"), "specialUse")
+    prop_name = "android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+    prop_val = "Continuous cross-device clipboard and screenshot synchronization service"
+    prop_el = None
+    for p_el in clip_svc.findall("property"):
+        if p_el.get(attr("name")) == prop_name:
+            prop_el = p_el
+            break
+    if prop_el is None:
+        prop_el = ET.SubElement(clip_svc, "property")
+        prop_el.set(attr("name"), prop_name)
+    prop_el.set(attr("value"), prop_val)
 
     if ".ClipboardAccessibilityService" not in existing_services:
         svc = ET.SubElement(app_el, "service")

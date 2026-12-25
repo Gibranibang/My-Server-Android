@@ -42499,10 +42499,17 @@
         }
       } catch (_) {}
 
+      const a11yEnabled = Boolean(diag && diag.accessibility_enabled);
+      const a11yConnected = diag && typeof diag.accessibility_connected === 'boolean'
+        ? diag.accessibility_connected
+        : a11yEnabled;
+      const isPaused = Boolean(diag && diag.sync_paused);
+      const svcRunning = diag ? diag.service_running !== false : false;
+
       const stripHtml = diag
         ? [
-            `<span class="clip-status-chip ${diag.sse_connected ? 'is-ok' : (diag.network_available ? '' : 'is-warn')}"><span class="clip-status-dot" aria-hidden="true"></span>${diag.sse_connected ? 'Live' : (diag.network_available ? 'Polling' : 'Offline')}</span>`,
-            `<span class="clip-status-chip ${diag.accessibility_enabled && !diag.sync_paused ? 'is-ok' : 'is-warn'}"><span class="clip-status-dot" aria-hidden="true"></span>Access: ${diag.sync_paused ? 'Paused' : (diag.accessibility_enabled ? 'Active' : 'Off')}</span>`,
+            `<span class="clip-status-chip ${!svcRunning ? 'is-warn' : (diag.sse_connected ? 'is-ok' : (diag.network_available ? '' : 'is-warn'))}"><span class="clip-status-dot" aria-hidden="true"></span>${!svcRunning ? 'Stopped' : (diag.sse_connected ? 'Live' : (diag.network_available ? 'Polling' : 'Offline'))}</span>`,
+            `<span class="clip-status-chip ${a11yEnabled && a11yConnected && !isPaused ? 'is-ok' : 'is-warn'}"><span class="clip-status-dot" aria-hidden="true"></span>Access: ${isPaused ? 'Paused' : (a11yEnabled ? (a11yConnected ? 'Active' : 'Disconnected') : 'Off')}</span>`,
             `<span class="clip-status-chip ${diag.overlay_permission ? 'is-ok' : 'is-warn'}"><span class="clip-status-dot" aria-hidden="true"></span>Overlay: ${diag.overlay_permission ? 'Allowed' : 'Needed'}</span>`,
             `<span class="clip-status-chip ${diag.media_permission ? 'is-ok' : 'is-warn'}"><span class="clip-status-dot" aria-hidden="true"></span>Photos: ${diag.media_permission ? 'Allowed' : 'Needed'}</span>`,
             diag.device_name ? `<span class="clip-status-chip">${escapeHtml(diag.device_name)}</span>` : '',
@@ -42514,19 +42521,21 @@
         if (el) el.innerHTML = stripHtml;
       });
 
-      const a11yEnabled = Boolean(diag && diag.accessibility_enabled);
-      const isPaused = Boolean(diag && diag.sync_paused);
       const a11yTitle = isPaused ? 'Background copy access paused' : 'Background copy access';
       const a11yDesc = isPaused
         ? 'Clipboard sync and Accessibility are paused. Re-enable in Android Settings when ready.'
-        : a11yEnabled
-          ? 'Accessibility is active. Pause before opening banking or payment apps.'
-          : 'Enable MyServer Auto Clipboard in Android Accessibility to send copied text from other apps.';
+        : !a11yEnabled
+          ? 'Enable MyServer Auto Clipboard in Android Accessibility to send copied text from other apps.'
+          : !a11yConnected
+            ? 'Accessibility is enabled in Settings, but Android unbound the service. Tap Re-enable to reconnect.'
+            : 'Accessibility is active. Pause before opening banking or payment apps.';
       const a11yBtns = isPaused
         ? '<button type="button" class="btn btn-primary btn-sm" onclick="reEnableClipboardAccessNow()">Re-enable</button><button type="button" class="btn btn-sec btn-sm" onclick="resumeClipboardSyncNow()">Resume sync</button>'
-        : a11yEnabled
-          ? '<button type="button" class="btn btn-sec btn-sm" onclick="pauseClipboardAccessNow()">Pause access</button>'
-          : '<button type="button" class="btn btn-sec btn-sm" onclick="reEnableClipboardAccessNow()">Open settings</button>';
+        : !a11yEnabled
+          ? '<button type="button" class="btn btn-sec btn-sm" onclick="reEnableClipboardAccessNow()">Open settings</button>'
+          : !a11yConnected
+            ? '<button type="button" class="btn btn-primary btn-sm" onclick="reEnableClipboardAccessNow()">Re-enable</button>'
+            : '<button type="button" class="btn btn-sec btn-sm" onclick="pauseClipboardAccessNow()">Pause access</button>';
 
       ['settingsA11yTitle', 'modalA11yTitle'].forEach((id) => { const el = document.getElementById(id); if (el) el.textContent = a11yTitle; });
       ['settingsA11yDesc', 'clipA11yStatus'].forEach((id) => { const el = document.getElementById(id); if (el) el.textContent = a11yDesc; });
@@ -45302,6 +45311,7 @@
           </div>
         </div>
 
+        <div class="p1-top-scrim" id="p1TopScrim" aria-hidden="true"></div>
         <div class="p1-scroll">
           <header class="p1-header">
             <button type="button" class="circle-btn dark-glass" id="btnP1BackHub" aria-label="Back to My-Server Hub" title="Back to My-Server">
@@ -45327,36 +45337,13 @@
 
           <div class="chip-row" role="tablist" aria-label="Home categories">
             <button type="button" role="tab" aria-selected="true" class="chip is-lime" data-p1-chip="All">All</button>
-            <button type="button" role="tab" aria-selected="false" class="chip" data-p1-chip="New Release">New Release</button>
-            <button type="button" role="tab" aria-selected="false" class="chip" data-p1-chip="Trending">Trending</button>
-            <button type="button" role="tab" aria-selected="false" class="chip" data-p1-chip="Top">Top</button>
+            <button type="button" role="tab" aria-selected="false" class="chip" data-p1-chip="Recent">Recent</button>
+            <button type="button" role="tab" aria-selected="false" class="chip" data-p1-chip="Favorites">Favorites</button>
+            <button type="button" role="tab" aria-selected="false" class="chip" data-p1-chip="Most Played">Most Played</button>
           </div>
 
           <h2 class="sec-heading">Curated &amp; trending</h2>
-          <div class="curated-rail">
-            <div class="discover-card">
-              <div class="dc-copy">
-                <div class="dc-title">Discover weekly</div>
-                <p class="dc-sub">The original slow instrumental<br />best playlists.</p>
-                <div class="dc-actions">
-                  <button type="button" class="dc-play" data-play-idx="0" aria-label="Play Discover weekly">
-                    <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><polygon points="7,4 20,12 7,20"/></svg>
-                  </button>
-                  <button type="button" class="dc-icon" aria-label="Favorite">
-                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round" aria-hidden="true"><path d="M20.8 4.6a5.5 5.5 0 0 0-7.8 0L12 5.7l-1-1.1a5.5 5.5 0 0 0-7.8 7.8l1 1.1L12 21.3l7.8-7.8 1-1.1a5.5 5.5 0 0 0 0-7.8z"/></svg>
-                  </button>
-                  <button type="button" class="dc-icon" aria-label="Download">
-                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9.2"/><path d="M12 7.8v8.4M8.7 13.1L12 16.4l3.3-3.3"/></svg>
-                  </button>
-                  <button type="button" class="dc-icon" aria-label="More">
-                    <svg width="17" height="17" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.9"/><circle cx="12" cy="12" r="1.9"/><circle cx="19" cy="12" r="1.9"/></svg>
-                  </button>
-                </div>
-              </div>
-              <img class="dc-portrait" id="dcFeaturedImg" alt="" hidden />
-            </div>
-            <div class="discover-peek" aria-hidden="true"></div>
-          </div>
+          <div class="curated-rail" id="p1CuratedRail"></div>
 
           <div class="sec-row">
             <h2 class="sec-heading">Top daily playlists</h2>
@@ -45365,7 +45352,7 @@
           <div class="track-list" id="p1TrackList"></div>
         </div>
 
-        <div class="p1-mini-bar" id="p1MiniBar" role="region" aria-label="Now playing mini bar">
+        <div class="p1-mini-bar" id="p1MiniBar" role="region" aria-label="Now playing mini bar" hidden>
           <button type="button" class="p1-mini-hit" data-jump="p2" aria-label="Open Now Playing">
             <span class="p1-mini-art-box" id="p1MiniArtBox">
               <img id="p1MiniImg" alt="Now playing" hidden />

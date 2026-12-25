@@ -26,6 +26,7 @@ import java.util.concurrent.TimeUnit
 object PrivilegedBridge {
     private const val PREFS_NAME = "myserver_clip_sync"
     private const val KEY_PRIV_MODE = "privileged_mode"
+    private const val KEY_SURVIVAL_GRANTS_V2 = "survival_grants_v2_applied"
     private const val REQ_SHIZUKU = 4142
 
     const val MODE_STANDARD = "standard"
@@ -248,14 +249,47 @@ object PrivilegedBridge {
         val cmds = listOf(
             "pm grant $pkg android.permission.WRITE_SECURE_SETTINGS",
             "appops set $pkg SYSTEM_ALERT_WINDOW allow",
-            "appops set $pkg READ_CLIPBOARD allow"
+            "appops set $pkg READ_CLIPBOARD allow",
+            "appops set $pkg RUN_IN_BACKGROUND allow",
+            "appops set $pkg RUN_ANY_IN_BACKGROUND allow",
+            "dumpsys deviceidle whitelist +$pkg",
+            "appops set $pkg 10021 allow"
         )
         for (c in cmds) {
             runShellCommand(execMode, c)
         }
         val granted = hasWriteSecureSettings(context)
+        if (granted || execMode == MODE_ROOT || execMode == MODE_SHIZUKU) {
+            context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
+                .putBoolean(KEY_SURVIVAL_GRANTS_V2, true)
+                .apply()
+        }
         ClipboardSyncClient.logDebug("PRIV", "grant mode=$execMode secure=$granted")
         return granted
+    }
+
+    fun ensureBackgroundSurvivalGrantsOnce(context: Context) {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        if (prefs.getBoolean(KEY_SURVIVAL_GRANTS_V2, false)) return
+        val prefMode = getPrivilegedMode(context)
+        val execMode = when {
+            prefMode == MODE_ROOT && isRootAvailable() -> MODE_ROOT
+            prefMode == MODE_SHIZUKU && isShizukuAuthorized() -> MODE_SHIZUKU
+            else -> return
+        }
+        val pkg = context.packageName
+        val cmds = listOf(
+            "appops set $pkg READ_CLIPBOARD allow",
+            "appops set $pkg RUN_IN_BACKGROUND allow",
+            "appops set $pkg RUN_ANY_IN_BACKGROUND allow",
+            "dumpsys deviceidle whitelist +$pkg",
+            "appops set $pkg 10021 allow"
+        )
+        for (c in cmds) {
+            runShellCommand(execMode, c)
+        }
+        prefs.edit().putBoolean(KEY_SURVIVAL_GRANTS_V2, true).apply()
+        ClipboardSyncClient.logDebug("PRIV", "survival_grants_v2 mode=$execMode")
     }
 
     fun setAccessibilityEnabledDirect(context: Context, enabled: Boolean): Boolean {
@@ -311,6 +345,57 @@ object PrivilegedBridge {
             true
         } catch (t: Throwable) {
             ClipboardSyncClient.logDebug("PRIV", "direct_a11y_err:${t.javaClass.simpleName}")
+            false
+        }
+    }
+
+    fun rebindAccessibilityServiceQuiet(context: Context): Boolean {
+        if (!hasWriteSecureSettings(context)) return false
+        val appCtx = context.applicationContext
+        val serviceId = "${appCtx.packageName}/${ClipboardAccessibilityService::class.java.name}"
+        return try {
+            val existingA = Settings.Secure.getString(
+                appCtx.contentResolver,
+                Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
+            ) ?: ""
+            val withoutSelf = existingA.split(':')
+                .map { it.trim() }
+                .filter { it.isNotEmpty() && !it.equals(serviceId, ignoreCase = true) }
+            val joinedOff = withoutSelf.joinToString(":")
+            Settings.Secure.putString(
+                appCtx.contentResolver,
+                Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES,
+                joinedOff
+            )
+            Settings.Secure.putInt(
+                appCtx.contentResolver,
+                Settings.Secure.ACCESSIBILITY_ENABLED,
+                if (joinedOff.isNotEmpty()) 1 else 0
+            )
+            Thread.sleep(350L)
+            val existingB = Settings.Secure.getString(
+                appCtx.contentResolver,
+                Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
+            ) ?: ""
+            val withSelf = existingB.split(':')
+                .map { it.trim() }
+                .filter { it.isNotEmpty() && !it.equals(serviceId, ignoreCase = true) }
+                .toMutableList()
+            withSelf.add(serviceId)
+            Settings.Secure.putString(
+                appCtx.contentResolver,
+                Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES,
+                withSelf.joinToString(":")
+            )
+            Settings.Secure.putInt(
+                appCtx.contentResolver,
+                Settings.Secure.ACCESSIBILITY_ENABLED,
+                1
+            )
+            ClipboardSyncClient.logDebug("PRIV", "a11y_watchdog_rebind")
+            true
+        } catch (t: Throwable) {
+            ClipboardSyncClient.logDebug("PRIV", "a11y_watchdog_rebind_err:${t.javaClass.simpleName}")
             false
         }
     }
