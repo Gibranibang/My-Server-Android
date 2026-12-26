@@ -17166,11 +17166,11 @@
                   <h2 class="t-heading" id="lblSettingsUpdateTitle" style="margin:0; font-size:15px;">App &amp; Backend Updates</h2>
                 </div>
               </div>
-              <span class="status-pill neutral mono" id="androidAppVersionChip">v1.0.16</span>
+              <span class="status-pill neutral mono" id="androidAppVersionChip">v1.2.1</span>
             </div>
             <div class="sheet-field-group">
               <div class="sheet-field-head">
-                <div class="switch-info"><strong>MyServer Android</strong><span id="androidAppUpdateDetail">Installed: v1.0.16</span></div>
+                <div class="switch-info"><strong>MyServer Android</strong><span id="androidAppUpdateDetail">Installed: v1.2.1</span></div>
               </div>
               <div id="androidAppUpdateBtns" class="settings-btn-flex-row">
                 <button type="button" class="btn-sm primary" onclick="checkAndroidAppUpdate()">Check Update</button>
@@ -17186,6 +17186,16 @@
                 <button type="button" class="btn-sm primary" id="btnSettingsCheckBackendUpdate" onclick="settingsCheckBackendUpdate()">Check Update</button>
                 <button type="button" class="btn-sm primary" id="btnSettingsBackendUpdateNow" style="display:none;" onclick="settingsApplyBackendUpdate()">Update Now</button>
               </div>
+            </div>
+            <div class="switch-row">
+              <div class="switch-info">
+                <strong id="lblAutoCheckUpdate">Auto-Check Updates</strong>
+                <span id="lblAutoCheckUpdateSub">Automatically notify when App or Backend updates are available</span>
+              </div>
+              <label class="toggle-pill-wrap">
+                <input type="checkbox" class="sr-only toggle-pill-input" id="chkAutoCheckUpdate" checked onchange="toggleAutoCheckUpdate(this.checked)">
+                <span class="toggle-pill" aria-hidden="true"></span>
+              </label>
             </div>
           </section>
 
@@ -18936,6 +18946,8 @@
         notifPrefBackupSub: 'Backup failures and partial completion alerts',
         notifPrefSystem: 'System Updates',
         notifPrefSystemSub: 'New backend releases and maintenance notices',
+        autoCheckUpdate: 'Auto-Check Updates',
+        autoCheckUpdateSub: 'Automatically notify when App or Backend updates are available',
         notifPrefStorage: 'Storage Alerts',
         notifPrefStorageSub: 'Low disk space and trash errors',
         notifPrefSecurity: 'Security & Devices',
@@ -19204,6 +19216,8 @@
         notifPrefBackupSub: 'Peringatan gagal atau selesai sebagian',
         notifPrefSystem: 'Pembaruan Sistem',
         notifPrefSystemSub: 'Rilis backend baru dan info pemeliharaan',
+        autoCheckUpdate: 'Cek Pembaruan Otomatis',
+        autoCheckUpdateSub: 'Beritahu otomatis saat pembaruan App atau Backend tersedia',
         notifPrefStorage: 'Peringatan Penyimpanan',
         notifPrefStorageSub: 'Ruang disk menipis dan error sampah',
         notifPrefSecurity: 'Keamanan & Perangkat',
@@ -19694,7 +19708,8 @@
       const ry = Math.round((rect && rect.height > 0) ? (rect.top + rect.height / 2) : 44);
       const endRadius = Math.ceil(Math.hypot(Math.max(rx, window.innerWidth - rx), Math.max(ry, window.innerHeight - ry)));
 
-      const useBtnVt = Boolean(themeBtn && themeBtn.offsetParent !== null);
+      const musicPlayerOpen = document.documentElement.classList.contains('is-music-player-open');
+      const useBtnVt = Boolean(!musicPlayerOpen && themeBtn && themeBtn.offsetParent !== null);
       themeTransitionActive = true;
       const rootStyle = document.documentElement.style;
       rootStyle.setProperty('--vt-x', `${rx}px`);
@@ -19846,6 +19861,8 @@
         lblNotifPrefBackupSub: 'notifPrefBackupSub',
         lblNotifPrefSystem: 'notifPrefSystem',
         lblNotifPrefSystemSub: 'notifPrefSystemSub',
+        lblAutoCheckUpdate: 'autoCheckUpdate',
+        lblAutoCheckUpdateSub: 'autoCheckUpdateSub',
         lblNotifPrefStorage: 'notifPrefStorage',
         lblNotifPrefStorageSub: 'notifPrefStorageSub',
         lblNotifPrefSecurity: 'notifPrefSecurity',
@@ -21924,6 +21941,8 @@
       }
       registerAndStartWebDeviceHeartbeat();
       startRealtimeEventsStream();
+      if (typeof syncAutoCheckUpdateUi === 'function') syncAutoCheckUpdateUi();
+      if (typeof scheduleAutoUpdateChecks === 'function') scheduleAutoUpdateChecks();
       if (initialPath) {
         await navigatePath(initialPath);
         return;
@@ -42721,7 +42740,49 @@
       } catch (_) {}
     };
 
-    const FALLBACK_ANDROID_APP_VERSION = '1.0.16';
+    const FALLBACK_ANDROID_APP_VERSION = '1.2.1';
+    const AUTO_CHECK_UPDATE_KEY = 'myserver_auto_check_update_v1';
+    var _autoUpdateCheckTimer = null;
+    var _autoUpdateCheckedThisSession = false;
+
+    function isAutoCheckUpdateEnabled() {
+      try {
+        const raw = localStorage.getItem(AUTO_CHECK_UPDATE_KEY);
+        if (raw === '0' || raw === 'false') return false;
+      } catch (_) {}
+      return true;
+    }
+
+    function syncAutoCheckUpdateUi() {
+      const chk = document.getElementById('chkAutoCheckUpdate');
+      if (chk) chk.checked = isAutoCheckUpdateEnabled();
+    }
+
+    function toggleAutoCheckUpdate(enabled) {
+      const next = Boolean(enabled);
+      try { localStorage.setItem(AUTO_CHECK_UPDATE_KEY, next ? '1' : '0'); } catch (_) {}
+      syncAutoCheckUpdateUi();
+      if (next) {
+        _autoUpdateCheckedThisSession = false;
+        scheduleAutoUpdateChecks(300);
+      } else if (_autoUpdateCheckTimer) {
+        clearTimeout(_autoUpdateCheckTimer);
+        _autoUpdateCheckTimer = null;
+      }
+    }
+
+    function scheduleAutoUpdateChecks(delayMs = 3500) {
+      if (_autoUpdateCheckedThisSession) return;
+      if (!isAutoCheckUpdateEnabled()) return;
+      if (_autoUpdateCheckTimer) clearTimeout(_autoUpdateCheckTimer);
+      _autoUpdateCheckTimer = setTimeout(() => {
+        _autoUpdateCheckTimer = null;
+        if (!isAutoCheckUpdateEnabled()) return;
+        _autoUpdateCheckedThisSession = true;
+        Promise.resolve(checkAndroidAppUpdate(true)).catch(() => {});
+        Promise.resolve(settingsCheckBackendUpdate(true)).catch(() => {});
+      }, delayMs);
+    }
     let latestAndroidApkUrl = 'https://github.com/Gibranibang/My-Server-Android/releases/latest';
 
     function getInstalledAndroidAppVersion() {
@@ -42771,13 +42832,13 @@
       }
     }
 
-    async function checkAndroidAppUpdate() {
+    async function checkAndroidAppUpdate(silent = false) {
       const installedVer = getInstalledAndroidAppVersion();
       const chip = document.getElementById('androidAppVersionChip');
       if (chip) chip.textContent = installedVer;
       const detail = document.getElementById('androidAppUpdateDetail');
       const dlBtn = document.getElementById('btnDownloadAndroidApk');
-      if (detail) detail.textContent = 'Checking Gibranibang/My-Server-Android releases...';
+      if (!silent && detail) detail.textContent = 'Checking Gibranibang/My-Server-Android releases...';
       try {
         const res = await fetch('https://api.github.com/repos/Gibranibang/My-Server-Android/releases/latest');
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -42786,14 +42847,23 @@
         const apkAsset = (rel.assets || []).find((a) => String(a.name || '').endsWith('.apk'));
         if (latestTag && compareAndroidSemver(latestTag, installedVer) > 0) {
           latestAndroidApkUrl = (apkAsset && apkAsset.browser_download_url) || rel.html_url;
-          if (detail) detail.textContent = `New Android version available: ${latestTag} (installed: ${installedVer})`;
+          const msg = `New Android version available: ${latestTag} (installed: ${installedVer})`;
+          if (detail) detail.textContent = msg;
           if (dlBtn) dlBtn.style.display = 'inline-flex';
+          if (typeof v3PushNotification === 'function') {
+            v3PushNotification(
+              t('settingsUpdateTitle') || 'App & Backend Updates',
+              msg,
+              'info',
+              { center: true, category: 'system', dedupeKey: `android-update:${latestTag}`, action: { view: 'settings' } }
+            );
+          }
         } else {
           if (detail) detail.textContent = `You are running the latest MyServer Android version (${installedVer}).`;
           if (dlBtn) dlBtn.style.display = 'none';
         }
       } catch (e) {
-        if (detail) detail.textContent = `Could not check Android app updates: ${e.message || 'network error'}`;
+        if (!silent && detail) detail.textContent = `Could not check Android app updates: ${e.message || 'network error'}`;
       }
     }
     async function pasteFromNativeClipboard() {
@@ -44373,18 +44443,19 @@
           setVerDetail.textContent = `Installed: v${dashboardSummary.version}`;
         }
       }
+      if (typeof syncAutoCheckUpdateUi === 'function') syncAutoCheckUpdateUi();
       v3SyncHomeHero();
       v3SyncExpHeroSub();
       if (typeof v3SyncGalleryHeroSub === 'function') v3SyncGalleryHeroSub();
     }
 
-    async function settingsCheckBackendUpdate() {
+    async function settingsCheckBackendUpdate(silent = false) {
       const chip = document.getElementById('settingsBackendVersionChip');
       const detail = document.getElementById('settingsBackendUpdateDetail');
       const updBtn = document.getElementById('btnSettingsBackendUpdateNow');
       const chkBtn = document.getElementById('btnSettingsCheckBackendUpdate');
-      if (detail) detail.textContent = 'Checking backend release...';
-      if (chkBtn) chkBtn.disabled = true;
+      if (!silent && detail) detail.textContent = 'Checking backend release...';
+      if (!silent && chkBtn) chkBtn.disabled = true;
       try {
         if (currentUserIsAdmin === true) {
           const res = await authFetch(`${backendOrigin}/api/v1/system/update/check`);
@@ -44394,16 +44465,25 @@
           const curVer = data.current_version || (dashboardSummary && dashboardSummary.version) || '--';
           if (chip) chip.textContent = `v${curVer}`;
           if (data.status !== 'ok') {
-            if (detail) detail.textContent = `v${curVer} · Offline / check failed`;
+            if (!silent && detail) detail.textContent = `v${curVer} · Offline / check failed`;
             if (updBtn) updBtn.style.display = 'none';
           } else if (data.update_available && data.latest_version) {
-            if (detail) detail.textContent = `New Backend available: v${data.latest_version} (installed: v${curVer})`;
+            const msg = `New Backend available: v${data.latest_version} (installed: v${curVer})`;
+            if (detail) detail.textContent = msg;
             if (updBtn) updBtn.style.display = 'inline-flex';
+            if (typeof v3PushNotification === 'function') {
+              v3PushNotification(
+                t('updateCardTitle') || 'App & Backend Updates',
+                msg,
+                'info',
+                { center: true, category: 'system', dedupeKey: `update:${data.latest_version}`, action: { view: 'settings' } }
+              );
+            }
           } else {
             if (detail) detail.textContent = `Backend is up to date (v${curVer}).`;
             if (updBtn) updBtn.style.display = 'none';
           }
-        } else {
+        } else if (!silent) {
           const res = await authFetch(`${backendOrigin}/api/v1/dashboard/summary`);
           const data = res.ok ? await res.json() : null;
           const curVer = (data && data.version) || (dashboardSummary && dashboardSummary.version) || '--';
@@ -44412,9 +44492,9 @@
           if (updBtn) updBtn.style.display = 'none';
         }
       } catch (e) {
-        if (detail) detail.textContent = `Could not check backend update: ${e.message || 'network error'}`;
+        if (!silent && detail) detail.textContent = `Could not check backend update: ${e.message || 'network error'}`;
       } finally {
-        if (chkBtn) chkBtn.disabled = false;
+        if (!silent && chkBtn) chkBtn.disabled = false;
       }
     }
 
@@ -46114,7 +46194,7 @@
         <div class="p1-top-scrim" id="p1TopScrim" aria-hidden="true"></div>
         <header class="p1-header">
           <button type="button" class="circle-btn dark-glass" id="btnP1BackHub" aria-label="Back to My-Server Hub" title="Back to My-Server">
-            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 18l-6-6 6-6"/></svg>
+            <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 12H5m7-7-7 7 7 7"/></svg>
           </button>
           <div class="p1-header-actions">
             <button type="button" class="circle-btn dark-glass" id="btnP1Heart" aria-label="Liked songs">
@@ -46375,6 +46455,14 @@
                   <div class="ms-segmented-pill-bg" aria-hidden="true"></div>
                   <button type="button" role="tab" aria-selected="true" class="ms-seg-tab is-active" data-control-theme="default">Default</button>
                   <button type="button" role="tab" aria-selected="false" class="ms-seg-tab" data-control-theme="materialglass">MaterialGlass</button>
+                </div>
+              </div>
+              <div class="ms-slider-group">
+                <div class="ms-slider-head"><span>Seekbar Style</span><span class="ms-val" id="profileSeekbarStyleBadge">Default</span></div>
+                <div class="ms-mg-mode-grid ms-seek-style-grid" id="profileSeekbarStyleSeg" role="tablist" aria-label="Seekbar style">
+                  <button type="button" role="tab" aria-selected="true" class="ms-mg-mode-btn is-active" data-seekbar-style="default">Default</button>
+                  <button type="button" role="tab" aria-selected="false" class="ms-mg-mode-btn" data-seekbar-style="wavy">MaterialGlass</button>
+                  <button type="button" role="tab" aria-selected="false" class="ms-mg-mode-btn" data-seekbar-style="wavy-dot">Glass Round</button>
                 </div>
               </div>
               <div class="ms-mg-color-section" id="profileMgColorSection" hidden>
