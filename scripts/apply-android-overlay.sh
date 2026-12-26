@@ -161,6 +161,14 @@ if app_el is not None:
         el.get(attr("name"))
         for el in app_el.findall("service")
     }
+    existing_receivers = {
+        el.get(attr("name"))
+        for el in app_el.findall("receiver")
+    }
+    if ".SelfUpdateReceiver" not in existing_receivers:
+        rcv = ET.SubElement(app_el, "receiver")
+        rcv.set(attr("name"), ".SelfUpdateReceiver")
+        rcv.set(attr("exported"), "false")
     if ".NativeBackupService" not in existing_services:
         svc = ET.SubElement(app_el, "service")
         svc.set(attr("name"), ".NativeBackupService")

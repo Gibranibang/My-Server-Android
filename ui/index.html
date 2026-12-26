@@ -7676,8 +7676,23 @@
       background: var(--dock-active-bg);
       z-index: 0;
       opacity: 1;
+      transform-origin: center center;
       pointer-events: none;
       transition: transform 280ms var(--ease-standard), opacity 180ms var(--ease-in-out);
+    }
+    @keyframes dockPillPopIn {
+      0% { opacity: 0; transform: translate3d(var(--pill-tx, 0px), var(--pill-ty, 0px), 0) scale(0.15); }
+      100% { opacity: 1; transform: translate3d(var(--pill-tx, 0px), var(--pill-ty, 0px), 0) scale(1); }
+    }
+    @keyframes dockPillPopOut {
+      0% { opacity: 1; transform: translate3d(var(--pill-tx, 0px), var(--pill-ty, 0px), 0) scale(1); }
+      100% { opacity: 0; transform: translate3d(var(--pill-tx, 0px), var(--pill-ty, 0px), 0) scale(0.15); }
+    }
+    .dock-sliding-pill.is-pop-in {
+      animation: dockPillPopIn 320ms var(--ease-spring) both;
+    }
+    .dock-sliding-pill.is-pop-out {
+      animation: dockPillPopOut 200ms var(--ease-in-out) forwards;
     }
     .dock-sliding-pill.is-hidden {
       opacity: 0;
@@ -7725,6 +7740,10 @@
     .dock-search-trigger:active { transform: scale(0.92); }
     .dock-search-accent {
       position: absolute;
+      top: 0;
+      right: 0;
+      bottom: 0;
+      left: 0;
       inset: 0;
       border-radius: 50%;
       background: var(--dock-active-bg);
@@ -7732,6 +7751,7 @@
       opacity: 0;
       transform-origin: center center;
       pointer-events: none;
+      will-change: transform, opacity;
       transition: transform 320ms var(--ease-spring), opacity 180ms var(--ease-in-out);
     }
     .dock-search-ico {
@@ -11245,21 +11265,36 @@
       to { opacity: 1; transform: rotate(0) scale(1); }
     }
     @keyframes topbarBtnMorph {
-      0% { transform: scale(0.86); }
-      55% { transform: scale(1.06); }
-      100% { transform: scale(1); }
+      0% { opacity: 0.25; transform: scale(0.72); }
+      58% { opacity: 1; transform: scale(1.08); }
+      100% { opacity: 1; transform: scale(1); }
     }
+    @keyframes topbarBtnMorphOut {
+      0% { opacity: 1; transform: scale(1); }
+      100% { opacity: 0.2; transform: scale(0.72); }
+    }
+    #v3Topbar .v3-circle-btn.is-morphing,
     #v3TopbarLeftBtn.is-morphing,
     .icon-sm-btn.is-morphing {
-      animation: topbarBtnMorph 240ms var(--ease-spring) both;
+      animation: topbarBtnMorph 280ms var(--ease-spring) both;
+    }
+    #v3Topbar .v3-circle-btn.is-morphing-out {
+      animation: topbarBtnMorphOut 160ms var(--ease-in-out) forwards;
     }
     @keyframes dockIconMorphIn {
       0% { opacity: 0; transform: rotate(-24deg) scale(0.72); }
       65% { opacity: 1; transform: rotate(4deg) scale(1.06); }
       100% { opacity: 1; transform: rotate(0deg) scale(1); }
     }
+    @keyframes dockIconMorphOut {
+      from { opacity: 1; transform: rotate(0deg) scale(1); }
+      to { opacity: 0; transform: rotate(22deg) scale(0.72); }
+    }
     .dock-icon-morph {
       animation: dockIconMorphIn 230ms var(--ease-spring) both;
+    }
+    .dock-icon-morph-out {
+      animation: dockIconMorphOut 160ms var(--ease-in-out) forwards;
     }
     .dock-icon-morph.d-1 { animation-delay: 25ms; }
     .dock-icon-morph.d-2 { animation-delay: 50ms; }
@@ -13248,9 +13283,14 @@
     @media (prefers-reduced-motion: reduce) {
       .stagger-item, .v3-stagger-item, .reveal-content, .icon-swap-anim, .v3-icon-swap, #v3ThemeBtn .v3-theme-icon-spring,
       .shake-error, .alert-inline.visible, .text-reveal, .toast.show, .dash-edit-bar, .search-pill, .select-action-bar,
+      #v3Topbar .v3-circle-btn.is-morphing,
+      #v3Topbar .v3-circle-btn.is-morphing-out,
       #v3TopbarLeftBtn.is-morphing,
       .icon-sm-btn.is-morphing,
       .dock-icon-morph,
+      .dock-icon-morph-out,
+      .dock-sliding-pill.is-pop-in,
+      .dock-sliding-pill.is-pop-out,
       .filter-chip-label.text-reveal,
       .seg-tab-label.text-reveal,
       #btnExpHeroNew.is-morph-expand,
@@ -13948,6 +13988,19 @@
       overflow: hidden !important;
       pointer-events: none;
     }
+    @keyframes notifCardSlideOut {
+      0% { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
+      100% { opacity: 0; transform: translate3d(calc(100% + 28px), 0, 0) scale(0.96); }
+    }
+    .notif-item-card.is-clearing-out {
+      animation: notifCardSlideOut 240ms cubic-bezier(0.32, 0.72, 0, 1) forwards;
+      animation-delay: calc(var(--ni-out, 0) * 42ms);
+      pointer-events: none;
+    }
+    .notif-section-label.is-clearing-out {
+      opacity: 0;
+      transition: opacity 180ms ease;
+    }
     @keyframes notifCardIn {
       from { opacity: 0; transform: translate3d(0, 14px, 0) scale(0.985); }
       to { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
@@ -14338,7 +14391,7 @@
     .switch-server-link { border: none; background: transparent; color: var(--ink-muted); font-size: 13px; font-weight: 600; cursor: pointer; padding: 6px 10px; }
     .switch-server-link.is-accent { color: var(--brand-green); }
     @media (prefers-reduced-motion: reduce) {
-      .notif-backdrop, .notif-panel, .notif-item-card.is-entering, .notif-task-card.is-entering, .notif-empty-state.is-entering, .notif-item-card.is-swipe-returning, .notif-item-card.is-swipe-dismissing, .notif-item-card.is-collapsing, #notifCenterCountPill.is-pop, .brand-head.is-intro-glide, .brand-head.is-intro-hold, .brand-head, #loginForm .apple-in, .auth-submit-btn, #authOverlay > .login-shell, #authOverlay > .login-shell #loginForm, #authOverlay > .login-shell #authBrandHead, html.is-login-home-entering #dashboardView, html.is-login-home-entering #v3Topbar, html.is-login-home-entering #dash-wrap > .hero-header, html.is-login-home-entering #dash-grid, html.is-login-home-entering .dock-cluster, html.is-home-splash-enter .v3-topbar, html.is-home-splash-enter .dock-cluster, #setupWizardOverlay.wizard-overlay.active, #setupWizardOverlay.wizard-overlay.is-closing, #setupWizardOverlay .wiz-panel-anim {
+      .notif-backdrop, .notif-panel, .notif-item-card.is-entering, .notif-item-card.is-clearing-out, .notif-task-card.is-entering, .notif-empty-state.is-entering, .notif-item-card.is-swipe-returning, .notif-item-card.is-swipe-dismissing, .notif-item-card.is-collapsing, #notifCenterCountPill.is-pop, .brand-head.is-intro-glide, .brand-head.is-intro-hold, .brand-head, #loginForm .apple-in, .auth-submit-btn, #authOverlay > .login-shell, #authOverlay > .login-shell #loginForm, #authOverlay > .login-shell #authBrandHead, html.is-login-home-entering #dashboardView, html.is-login-home-entering #v3Topbar, html.is-login-home-entering #dash-wrap > .hero-header, html.is-login-home-entering #dash-grid, html.is-login-home-entering .dock-cluster, html.is-home-splash-enter .v3-topbar, html.is-home-splash-enter .dock-cluster, #setupWizardOverlay.wizard-overlay.active, #setupWizardOverlay.wizard-overlay.is-closing, #setupWizardOverlay .wiz-panel-anim {
         transition: none !important;
         animation: none !important;
       }
@@ -17179,15 +17232,20 @@
                   <h2 class="t-heading" id="lblSettingsUpdateTitle" style="margin:0; font-size:15px;">App &amp; Backend Updates</h2>
                 </div>
               </div>
-              <span class="status-pill neutral mono" id="androidAppVersionChip">v1.2.2</span>
+              <span class="status-pill neutral mono" id="androidAppVersionChip">v1.3.0</span>
             </div>
             <div class="sheet-field-group">
               <div class="sheet-field-head">
-                <div class="switch-info"><strong>MyServer Android</strong><span id="androidAppUpdateDetail">Installed: v1.2.2</span></div>
+                <div class="switch-info"><strong>MyServer Android</strong><span id="androidAppUpdateDetail">Installed: v1.3.0</span></div>
               </div>
               <div id="androidAppUpdateBtns" class="settings-btn-flex-row">
                 <button type="button" class="btn-sm primary" onclick="checkAndroidAppUpdate()">Check Update</button>
-                <button type="button" class="btn-sm" id="btnDownloadAndroidApk" style="display:none;" onclick="openAndroidApkDownload()">Download APK</button>
+                <button type="button" class="btn-sm primary" id="btnDownloadAndroidApk" style="display:none;" onclick="openAndroidApkDownload()">Update Now</button>
+              </div>
+              <div id="androidAppUpdateProgressWrap" style="display:none; margin-top:8px; width:100%;">
+                <div style="height:6px; border-radius:999px; background:var(--dot-empty, rgba(148,163,184,0.22)); overflow:hidden;">
+                  <div id="androidAppUpdateProgressFill" style="height:100%; width:0%; border-radius:999px; background:var(--brand-green); transition:width 160ms linear;"></div>
+                </div>
               </div>
             </div>
             <div class="sheet-field-group">
@@ -42753,10 +42811,15 @@
       } catch (_) {}
     };
 
-    const FALLBACK_ANDROID_APP_VERSION = '1.2.2';
+    const FALLBACK_ANDROID_APP_VERSION = '1.3.0';
     const AUTO_CHECK_UPDATE_KEY = 'myserver_auto_check_update_v1';
     var _autoUpdateCheckTimer = null;
-    var _autoUpdateCheckedThisSession = false;
+    var _autoUpdateInFlight = false;
+    var _autoUpdateAndroidDone = false;
+    var _autoUpdateBackendDone = false;
+    var _autoUpdateLastCheckTs = 0;
+    var _autoUpdateLastOrigin = '';
+    var _autoUpdateNotifiedKeys = new Set();
 
     function isAutoCheckUpdateEnabled() {
       try {
@@ -42776,27 +42839,62 @@
       try { localStorage.setItem(AUTO_CHECK_UPDATE_KEY, next ? '1' : '0'); } catch (_) {}
       syncAutoCheckUpdateUi();
       if (next) {
-        _autoUpdateCheckedThisSession = false;
-        scheduleAutoUpdateChecks(300);
+        _autoUpdateAndroidDone = false;
+        _autoUpdateBackendDone = false;
+        _autoUpdateNotifiedKeys.clear();
+        scheduleAutoUpdateChecks(250, true);
       } else if (_autoUpdateCheckTimer) {
         clearTimeout(_autoUpdateCheckTimer);
         _autoUpdateCheckTimer = null;
       }
     }
 
-    function scheduleAutoUpdateChecks(delayMs = 3500) {
-      if (_autoUpdateCheckedThisSession) return;
+    function scheduleAutoUpdateChecks(delayMs = 2000, force = false) {
       if (!isAutoCheckUpdateEnabled()) return;
+      const curOrigin = (typeof backendOrigin !== 'undefined' && backendOrigin) ? String(backendOrigin) : '';
+      if (curOrigin && curOrigin !== _autoUpdateLastOrigin) {
+        _autoUpdateLastOrigin = curOrigin;
+        _autoUpdateBackendDone = false;
+      }
+      const stale = (Date.now() - _autoUpdateLastCheckTs) > (6 * 60 * 60 * 1000);
+      if (!force && !stale && _autoUpdateAndroidDone && _autoUpdateBackendDone) return;
       if (_autoUpdateCheckTimer) clearTimeout(_autoUpdateCheckTimer);
-      _autoUpdateCheckTimer = setTimeout(() => {
+      _autoUpdateCheckTimer = setTimeout(async () => {
         _autoUpdateCheckTimer = null;
-        if (!isAutoCheckUpdateEnabled()) return;
-        _autoUpdateCheckedThisSession = true;
-        Promise.resolve(checkAndroidAppUpdate(true)).catch(() => {});
-        Promise.resolve(settingsCheckBackendUpdate(true)).catch(() => {});
+        if (!isAutoCheckUpdateEnabled() || _autoUpdateInFlight) return;
+        _autoUpdateInFlight = true;
+        try {
+          const jobs = [];
+          if (force || stale || !_autoUpdateAndroidDone) {
+            jobs.push(Promise.resolve(checkAndroidAppUpdate(true)).then((ok) => { if (ok) _autoUpdateAndroidDone = true; }).catch(() => {}));
+          }
+          if (force || stale || !_autoUpdateBackendDone) {
+            jobs.push(Promise.resolve(settingsCheckBackendUpdate(true)).then((ok) => { if (ok) _autoUpdateBackendDone = true; }).catch(() => {}));
+          }
+          await Promise.all(jobs);
+          if (_autoUpdateAndroidDone || _autoUpdateBackendDone) _autoUpdateLastCheckTs = Date.now();
+        } finally {
+          _autoUpdateInFlight = false;
+        }
       }, delayMs);
     }
+    window.addEventListener('online', () => {
+      if (isAutoCheckUpdateEnabled() && (!_autoUpdateAndroidDone || !_autoUpdateBackendDone)) {
+        scheduleAutoUpdateChecks(800, false);
+      }
+    });
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible' && isAutoCheckUpdateEnabled()) {
+        const stale = (Date.now() - _autoUpdateLastCheckTs) > (6 * 60 * 60 * 1000);
+        if (stale || !_autoUpdateAndroidDone || !_autoUpdateBackendDone) {
+          scheduleAutoUpdateChecks(1200, false);
+        }
+      }
+    });
     let latestAndroidApkUrl = 'https://github.com/Gibranibang/My-Server-Android/releases/latest';
+    let latestAndroidApkName = 'MyServer-Android-update.apk';
+    let latestAndroidApkSha256 = '';
+    var _selfUpdateBusy = false;
 
     function getInstalledAndroidAppVersion() {
       let raw = '';
@@ -42836,10 +42934,101 @@
     syncInstalledAndroidVersionUi();
     document.addEventListener('DOMContentLoaded', syncInstalledAndroidVersionUi);
 
+    function formatSelfUpdateMb(bytes) {
+      const b = Number(bytes) || 0;
+      return b > 0 ? (b / (1024 * 1024)).toFixed(1) + ' MB' : '';
+    }
+
+    function resetSelfUpdateUi() {
+      _selfUpdateBusy = false;
+      const dlBtn = document.getElementById('btnDownloadAndroidApk');
+      const wrap = document.getElementById('androidAppUpdateProgressWrap');
+      const fill = document.getElementById('androidAppUpdateProgressFill');
+      if (wrap) wrap.style.display = 'none';
+      if (fill) fill.style.width = '0%';
+      if (dlBtn) {
+        dlBtn.disabled = false;
+        dlBtn.classList.remove('danger');
+        dlBtn.classList.add('primary');
+        dlBtn.textContent = 'Update Now';
+      }
+    }
+
+    window.__onSelfUpdateProgress = function (rawJson) {
+      let data = null;
+      try { data = typeof rawJson === 'string' ? JSON.parse(rawJson) : rawJson; } catch (_) {}
+      if (!data) return;
+      const state = String(data.state || '');
+      const pct = Math.max(0, Math.min(100, Number(data.pct) || 0));
+      const dl = Number(data.downloaded) || 0;
+      const tot = Number(data.total) || 0;
+      const msg = String(data.message || '');
+      const detail = document.getElementById('androidAppUpdateDetail');
+      const dlBtn = document.getElementById('btnDownloadAndroidApk');
+      const wrap = document.getElementById('androidAppUpdateProgressWrap');
+      const fill = document.getElementById('androidAppUpdateProgressFill');
+
+      if (state === 'starting' || state === 'downloading' || state === 'verifying' || state === 'staging') {
+        _selfUpdateBusy = true;
+        if (wrap) wrap.style.display = 'block';
+        if (fill) fill.style.width = `${state === 'starting' ? 2 : pct}%`;
+        if (dlBtn) {
+          dlBtn.style.display = 'inline-flex';
+          dlBtn.disabled = state === 'staging';
+          dlBtn.classList.remove('primary');
+          dlBtn.classList.add('danger');
+          dlBtn.textContent = state === 'staging' ? 'Preparing...' : 'Cancel';
+        }
+        if (detail) {
+          const sizeTxt = (dl > 0 && tot > 0) ? ` (${formatSelfUpdateMb(dl)} / ${formatSelfUpdateMb(tot)})` : '';
+          detail.textContent = (msg || `Downloading update (${pct}%)...`) + sizeTxt;
+        }
+      } else if (state === 'confirming') {
+        _selfUpdateBusy = false;
+        if (wrap) wrap.style.display = 'block';
+        if (fill) fill.style.width = '100%';
+        if (dlBtn) {
+          dlBtn.style.display = 'inline-flex';
+          dlBtn.disabled = false;
+          dlBtn.classList.remove('danger');
+          dlBtn.classList.add('primary');
+          dlBtn.textContent = 'Update Now';
+        }
+        if (detail) detail.textContent = msg || 'Tap Update in the system installer...';
+      } else if (state === 'needs_permission') {
+        resetSelfUpdateUi();
+        if (dlBtn) dlBtn.style.display = 'inline-flex';
+        if (detail) detail.textContent = msg || "Enable 'Install unknown apps' to continue.";
+      } else if (state === 'done') {
+        resetSelfUpdateUi();
+        if (dlBtn) dlBtn.style.display = 'none';
+        if (detail) detail.textContent = msg || 'Update installed successfully.';
+      } else if (state === 'cancelled') {
+        resetSelfUpdateUi();
+        if (dlBtn) dlBtn.style.display = 'inline-flex';
+        if (detail) detail.textContent = msg || 'Update cancelled.';
+      } else if (state === 'error') {
+        resetSelfUpdateUi();
+        if (dlBtn) dlBtn.style.display = 'inline-flex';
+        if (detail) detail.textContent = `Update failed: ${msg || 'Unknown error'}`;
+      }
+    };
+
     function openAndroidApkDownload() {
+      const bridge = window.MyServerNativeAndroid;
+      if (_selfUpdateBusy && bridge && typeof bridge.cancelSelfUpdate === 'function') {
+        bridge.cancelSelfUpdate();
+        return;
+      }
       const url = latestAndroidApkUrl || 'https://github.com/Gibranibang/My-Server-Android/releases/latest';
-      if (window.MyServerNativeAndroid && typeof window.MyServerNativeAndroid.openExternalUrl === 'function') {
-        window.MyServerNativeAndroid.openExternalUrl(url);
+      const isDirectApk = /^https:\/\//i.test(url) && /\.apk(\?|$)/i.test(url);
+      if (isDirectApk && bridge && typeof bridge.downloadAndInstallSelfUpdate === 'function') {
+        _selfUpdateBusy = true;
+        bridge.downloadAndInstallSelfUpdate(url, latestAndroidApkName || 'MyServer-Android-update.apk', latestAndroidApkSha256 || '');
+        return;
+      }
+      if (bridge && typeof bridge.openExternalUrl === 'function') {
+        bridge.openExternalUrl(url);
       } else {
         window.open(url, '_blank', 'noopener');
       }
@@ -42860,23 +43049,29 @@
         const apkAsset = (rel.assets || []).find((a) => String(a.name || '').endsWith('.apk'));
         if (latestTag && compareAndroidSemver(latestTag, installedVer) > 0) {
           latestAndroidApkUrl = (apkAsset && apkAsset.browser_download_url) || rel.html_url;
+          latestAndroidApkName = (apkAsset && apkAsset.name) ? String(apkAsset.name) : `MyServer-Android-${latestTag}.apk`;
+          latestAndroidApkSha256 = (apkAsset && apkAsset.digest) ? String(apkAsset.digest) : '';
           const msg = `New Android version available: ${latestTag} (installed: ${installedVer})`;
           if (detail) detail.textContent = msg;
           if (dlBtn) dlBtn.style.display = 'inline-flex';
-          if (typeof v3PushNotification === 'function') {
-            v3PushNotification(
-              t('settingsUpdateTitle') || 'App & Backend Updates',
-              msg,
-              'info',
-              { center: true, category: 'system', dedupeKey: `android-update:${latestTag}`, action: { view: 'settings' } }
-            );
+          const dk = `android-update:${latestTag}`;
+          const notifOpts = { center: true, category: 'system', dedupeKey: dk, action: { view: 'settings' } };
+          if (!silent || !_autoUpdateNotifiedKeys.has(dk)) {
+            _autoUpdateNotifiedKeys.add(dk);
+            if (typeof showToast === 'function') {
+              showToast(t('settingsUpdateTitle') || 'App & Backend Updates', msg, 'info', notifOpts);
+            } else if (typeof v3PushNotification === 'function') {
+              v3PushNotification(t('settingsUpdateTitle') || 'App & Backend Updates', msg, 'info', notifOpts);
+            }
           }
         } else {
           if (detail) detail.textContent = `You are running the latest MyServer Android version (${installedVer}).`;
           if (dlBtn) dlBtn.style.display = 'none';
         }
+        return true;
       } catch (e) {
         if (!silent && detail) detail.textContent = `Could not check Android app updates: ${e.message || 'network error'}`;
+        return false;
       }
     }
     async function pasteFromNativeClipboard() {
@@ -43548,6 +43743,8 @@
         const isDesktop = window.innerWidth >= 880;
         const offset = idx * 52;
         pill.classList.toggle('is-hidden', !hasTab);
+        pill.style.setProperty('--pill-tx', isDesktop ? '0px' : `${offset}px`);
+        pill.style.setProperty('--pill-ty', isDesktop ? `${offset}px` : '0px');
         const baseTrans = isDesktop ? `translateY(${offset}px)` : `translateX(${offset}px)`;
         pill.style.transform = hasTab ? baseTrans : `${baseTrans} scale(0.55)`;
       }
@@ -44094,25 +44291,93 @@
 
     let v3TopbarMorphTimer = null;
     let v3DockIconMorphTimer = null;
+    let v3DockPillAnimTimer = null;
 
-    function v3AnimateDockIcons() {
+    function v3AnimateDockPill(mode = 'in') {
+      if (window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+      const pill = document.getElementById('dockSlidingPill');
+      if (!pill || pill.classList.contains('is-hidden')) return;
+      if (v3DockPillAnimTimer) {
+        clearTimeout(v3DockPillAnimTimer);
+        v3DockPillAnimTimer = null;
+      }
+      const cls = mode === 'out' ? 'is-pop-out' : 'is-pop-in';
+      const opp = mode === 'out' ? 'is-pop-in' : 'is-pop-out';
+      pill.classList.remove(cls, opp);
+      void pill.offsetWidth;
+      pill.classList.add(cls);
+      v3DockPillAnimTimer = setTimeout(() => {
+        v3DockPillAnimTimer = null;
+        pill.classList.remove('is-pop-in', 'is-pop-out');
+      }, mode === 'out' ? 260 : 360);
+    }
+
+    function v3AnimateTopbarButtons(mode = 'in') {
+      if (window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+      const btns = ['v3TopbarLeftBtn', 'v3NotifBtn', 'v3ThemeBtn', 'v3AvatarBtn']
+        .map((id) => document.getElementById(id))
+        .filter((b) => b && b.offsetParent !== null && getComputedStyle(b).display !== 'none');
+      if (!btns.length) return;
+      const isOut = mode === 'out';
+      btns.forEach((btn, idx) => {
+        if (btn._morphTimer) { clearTimeout(btn._morphTimer); btn._morphTimer = null; }
+        btn.classList.remove('is-morphing', 'is-morphing-out');
+        btn.style.animationDelay = '';
+        if (!isOut) {
+          const svg = btn.querySelector('svg');
+          if (svg && !btn.classList.contains('is-avatar')) {
+            const parent = svg.parentElement;
+            if (parent && parent.classList && parent.classList.contains('v3-icon-swap')) {
+              parent.classList.remove('v3-icon-swap');
+              void parent.offsetWidth;
+              parent.classList.add('v3-icon-swap');
+            } else {
+              const wrap = document.createElement('span');
+              wrap.className = 'v3-icon-swap';
+              svg.replaceWith(wrap);
+              wrap.appendChild(svg);
+            }
+          }
+        }
+        void btn.offsetWidth;
+        if (idx > 0) btn.style.animationDelay = `${idx * 26}ms`;
+        btn.classList.add(isOut ? 'is-morphing-out' : 'is-morphing');
+        btn._morphTimer = setTimeout(() => {
+          btn._morphTimer = null;
+          btn.classList.remove('is-morphing', 'is-morphing-out');
+          btn.style.animationDelay = '';
+        }, isOut ? 260 : 380);
+      });
+    }
+
+    function v3AnimateDockIcons(mode = 'in') {
       if (window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
       if (v3DockIconMorphTimer) {
         clearTimeout(v3DockIconMorphTimer);
         v3DockIconMorphTimer = null;
       }
+      const cls = mode === 'out' ? 'dock-icon-morph-out' : 'dock-icon-morph';
+      const opp = mode === 'out' ? 'dock-icon-morph' : 'dock-icon-morph-out';
       const icons = document.querySelectorAll('#v3FloatingDock .dock-btn > svg, #v3NavSearch svg');
       icons.forEach((ic, idx) => {
-        ic.classList.remove('dock-icon-morph', 'd-1', 'd-2', 'd-3', 'd-4');
+        ic.classList.remove(cls, opp, 'd-1', 'd-2', 'd-3', 'd-4');
         void ic.getBoundingClientRect();
         if (idx > 0) ic.classList.add(`d-${Math.min(idx, 4)}`);
-        ic.classList.add('dock-icon-morph');
+        ic.classList.add(cls);
       });
       v3DockIconMorphTimer = setTimeout(() => {
         v3DockIconMorphTimer = null;
-        icons.forEach((ic) => ic.classList.remove('dock-icon-morph', 'd-1', 'd-2', 'd-3', 'd-4'));
-      }, 420);
+        icons.forEach((ic) => ic.classList.remove('dock-icon-morph', 'dock-icon-morph-out', 'd-1', 'd-2', 'd-3', 'd-4'));
+      }, mode === 'out' ? 260 : 420);
     }
+
+    function v3AnimateEnterOverlay() {
+      if (window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+      v3AnimateTopbarButtons('out');
+      v3AnimateDockPill('out');
+      v3AnimateDockIcons('out');
+    }
+    window.v3AnimateEnterOverlay = v3AnimateEnterOverlay;
 
     function v3AnimateReturnFromOverlay(opts = null) {
       const skipViewStagger = Boolean(opts && opts.skipViewStagger);
@@ -44124,12 +44389,12 @@
         v3AnimateViewEntrance(activeView || 'home');
       }
       if (!skipTopbarMorph) {
-        const leftBtn = document.getElementById('v3TopbarLeftBtn');
-        if (leftBtn && typeof v3MorphIconSmBtn === 'function') {
-          v3MorphIconSmBtn(leftBtn, true);
-        }
+        v3AnimateTopbarButtons('in');
       }
-      if (!skipDockIcons) v3AnimateDockIcons();
+      if (!skipDockIcons) {
+        v3AnimateDockIcons('in');
+        v3AnimateDockPill('in');
+      }
     }
     window.v3AnimateReturnFromOverlay = v3AnimateReturnFromOverlay;
 
@@ -44519,22 +44784,26 @@
           if (data.status !== 'ok') {
             if (!silent && detail) detail.textContent = `v${curVer} · Offline / check failed`;
             if (updBtn) updBtn.style.display = 'none';
+            return false;
           } else if (data.update_available && data.latest_version) {
             const msg = `New Backend available: v${data.latest_version} (installed: v${curVer})`;
             if (detail) detail.textContent = msg;
             if (updBtn) updBtn.style.display = 'inline-flex';
-            if (typeof v3PushNotification === 'function') {
-              v3PushNotification(
-                t('updateCardTitle') || 'App & Backend Updates',
-                msg,
-                'info',
-                { center: true, category: 'system', dedupeKey: `update:${data.latest_version}`, action: { view: 'settings' } }
-              );
+            const dk = `update:${data.latest_version}`;
+            const notifOpts = { center: true, category: 'system', dedupeKey: dk, action: { view: 'settings' } };
+            if (!silent || !_autoUpdateNotifiedKeys.has(dk)) {
+              _autoUpdateNotifiedKeys.add(dk);
+              if (typeof showToast === 'function') {
+                showToast(t('updateCardTitle') || 'App & Backend Updates', msg, 'info', notifOpts);
+              } else if (typeof v3PushNotification === 'function') {
+                v3PushNotification(t('updateCardTitle') || 'App & Backend Updates', msg, 'info', notifOpts);
+              }
             }
           } else {
             if (detail) detail.textContent = `Backend is up to date (v${curVer}).`;
             if (updBtn) updBtn.style.display = 'none';
           }
+          return true;
         } else if (!silent) {
           const res = await authFetch(`${backendOrigin}/api/v1/dashboard/summary`);
           const data = res.ok ? await res.json() : null;
@@ -44542,9 +44811,12 @@
           if (chip && curVer !== '--') chip.textContent = `v${curVer}`;
           if (detail) detail.textContent = `Running v${curVer} (admin sign-in required for OTA)`;
           if (updBtn) updBtn.style.display = 'none';
+          return true;
         }
+        return false;
       } catch (e) {
         if (!silent && detail) detail.textContent = `Could not check backend update: ${e.message || 'network error'}`;
+        return false;
       } finally {
         if (!silent && chkBtn) chkBtn.disabled = false;
       }
@@ -44968,7 +45240,11 @@
       }
     }
 
+    var _v3NotifClearAllTimer = null;
+    var _v3NotifClearingAll = false;
+
     function v3ClearAllNotifs() {
+      if (_v3NotifClearingAll) return;
       const list = _v3ReadNotifHistory();
       if (!list.length) return;
       const hasUnreadAlerts = list.some((n) => n && !n.read && (n.variant === 'err' || n.variant === 'warn'));
@@ -44985,13 +45261,38 @@
         return;
       }
       _v3DisarmClearNotifBtn();
-      _v3SaveNotifHistory([]);
-      _v3NotifLastHistorySig = '';
-      v3SyncNotifBadge();
-      v3RenderNotifCenter({ animate: true, force: true });
-      if (typeof authToken !== 'undefined' && authToken && typeof backendOrigin !== 'undefined' && backendOrigin) {
-        authFetch(`${backendOrigin}/api/v1/notifications`, { method: 'DELETE' }).catch(() => {});
+      const finishClearAll = () => {
+        _v3NotifClearAllTimer = null;
+        _v3NotifClearingAll = false;
+        _v3NotifInteracting = false;
+        _v3SaveNotifHistory([]);
+        _v3NotifLastHistorySig = '';
+        v3SyncNotifBadge();
+        v3RenderNotifCenter({ animate: true, force: true });
+        if (typeof authToken !== 'undefined' && authToken && typeof backendOrigin !== 'undefined' && backendOrigin) {
+          authFetch(`${backendOrigin}/api/v1/notifications`, { method: 'DELETE' }).catch(() => {});
+        }
+      };
+      const reduced = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      const histEl = document.getElementById('notifHistoryList');
+      const cards = histEl ? Array.from(histEl.querySelectorAll('.notif-item-card')) : [];
+      if (reduced || !cards.length) {
+        finishClearAll();
+        return;
       }
+      _v3NotifClearingAll = true;
+      _v3NotifInteracting = true;
+      const lbl = histEl.querySelector('.notif-section-label');
+      if (lbl) lbl.classList.add('is-clearing-out');
+      cards.forEach((card, idx) => {
+        card.classList.remove('is-entering', 'is-swiping', 'is-swipe-returning', 'is-clearing-out');
+        card.style.setProperty('--ni-out', String(Math.min(idx, 7)));
+      });
+      void histEl.offsetWidth;
+      cards.forEach((card) => card.classList.add('is-clearing-out'));
+      const totalMs = Math.min(cards.length - 1, 7) * 42 + 250;
+      if (_v3NotifClearAllTimer) clearTimeout(_v3NotifClearAllTimer);
+      _v3NotifClearAllTimer = setTimeout(finishClearAll, totalMs);
     }
 
     function v3DismissNotif(id, opts) {
@@ -46258,7 +46559,10 @@
           </div>
         </header>
         <div class="p1-scroll">
-          <h1 class="p1-greeting" id="p1Greeting">Music</h1>
+          <div class="p4-hero-wrap">
+            <h1 class="p1-greeting" id="p1Greeting">Music</h1>
+            <p class="p4-hero-sub">What to play next</p>
+          </div>
 
           <div class="ms-segmented-bar" id="p1SourceSegBar" role="tablist" aria-label="Storage source">
             <div class="ms-segmented-pill-bg" aria-hidden="true"></div>
@@ -46339,27 +46643,48 @@
             </header>
           </div>
 
-          <div class="p2-art-stage">
-            <div class="p2-art-card" id="p2ArtCard">
-              <img id="p2ArtCardImg" alt="" hidden />
-              <span class="mp-art-fallback" id="p2ArtCardFallback">
-                <svg viewBox="0 0 120 120" fill="none" aria-hidden="true">
-                  <circle cx="60" cy="60" r="39" fill="#FFFFFF" fill-opacity="0.34" stroke="#FFFFFF" stroke-opacity="0.68" stroke-width="1.4"/>
-                  <circle cx="60" cy="60" r="30.5" stroke="#18270A" stroke-opacity="0.11" stroke-width="1.2"/>
-                  <circle cx="60" cy="60" r="23" fill="#FFFFFF" fill-opacity="0.36" stroke="#FFFFFF" stroke-opacity="0.62" stroke-width="1.1"/>
-                  <path d="M50.6 47.6 Q50.6 44.6 53.5 44.0 L71.1 40.3 Q74.2 39.7 74.2 42.8 L74.2 67.8 A6.4 4.9 0 1 1 70.6 63.39 L70.6 46.8 L54.2 50.25 L54.2 72.2 A6.4 4.9 0 1 1 50.6 67.79 Z" fill="#18270A" fill-opacity="0.88"/>
-                  <circle cx="91" cy="28" r="3.2" fill="#FFFFFF" fill-opacity="0.72"/>
-                  <circle cx="29" cy="91" r="2.2" fill="#FFFFFF" fill-opacity="0.56"/>
-                </svg>
-              </span>
+          <div class="p2-art-stage" id="p2ArtStage">
+            <div class="p2-swing-layer" id="p2SwingLayer">
+              <div class="p2-swing-slot is-under" id="p2ArtUnderSlot" aria-hidden="true">
+                <div class="p2-art-card" id="p2ArtUnderCard">
+                  <img id="p2ArtUnderImg" alt="" draggable="false" hidden />
+                  <span class="mp-art-fallback" id="p2ArtUnderFallback">
+                    <svg viewBox="0 0 120 120" fill="none" aria-hidden="true">
+                      <circle cx="60" cy="60" r="39" fill="#FFFFFF" fill-opacity="0.34" stroke="#FFFFFF" stroke-opacity="0.68" stroke-width="1.4"/>
+                      <circle cx="60" cy="60" r="30.5" stroke="#18270A" stroke-opacity="0.11" stroke-width="1.2"/>
+                      <circle cx="60" cy="60" r="23" fill="#FFFFFF" fill-opacity="0.36" stroke="#FFFFFF" stroke-opacity="0.62" stroke-width="1.1"/>
+                      <path d="M50.6 47.6 Q50.6 44.6 53.5 44.0 L71.1 40.3 Q74.2 39.7 74.2 42.8 L74.2 67.8 A6.4 4.9 0 1 1 70.6 63.39 L70.6 46.8 L54.2 50.25 L54.2 72.2 A6.4 4.9 0 1 1 50.6 67.79 Z" fill="#18270A" fill-opacity="0.88"/>
+                      <circle cx="91" cy="28" r="3.2" fill="#FFFFFF" fill-opacity="0.72"/>
+                      <circle cx="29" cy="91" r="2.2" fill="#FFFFFF" fill-opacity="0.56"/>
+                    </svg>
+                  </span>
+                </div>
+              </div>
+              <div class="p2-swing-slot is-active" id="p2ArtActiveSlot">
+                <div class="p2-art-card" id="p2ArtCard">
+                  <img id="p2ArtCardImg" alt="" draggable="false" hidden />
+                  <span class="mp-art-fallback" id="p2ArtCardFallback">
+                    <svg viewBox="0 0 120 120" fill="none" aria-hidden="true">
+                      <circle cx="60" cy="60" r="39" fill="#FFFFFF" fill-opacity="0.34" stroke="#FFFFFF" stroke-opacity="0.68" stroke-width="1.4"/>
+                      <circle cx="60" cy="60" r="30.5" stroke="#18270A" stroke-opacity="0.11" stroke-width="1.2"/>
+                      <circle cx="60" cy="60" r="23" fill="#FFFFFF" fill-opacity="0.36" stroke="#FFFFFF" stroke-opacity="0.62" stroke-width="1.1"/>
+                      <path d="M50.6 47.6 Q50.6 44.6 53.5 44.0 L71.1 40.3 Q74.2 39.7 74.2 42.8 L74.2 67.8 A6.4 4.9 0 1 1 70.6 63.39 L70.6 46.8 L54.2 50.25 L54.2 72.2 A6.4 4.9 0 1 1 50.6 67.79 Z" fill="#18270A" fill-opacity="0.88"/>
+                      <circle cx="91" cy="28" r="3.2" fill="#FFFFFF" fill-opacity="0.72"/>
+                      <circle cx="29" cy="91" r="2.2" fill="#FFFFFF" fill-opacity="0.56"/>
+                    </svg>
+                  </span>
+                </div>
+              </div>
             </div>
           </div>
 
           <div class="p2-lower">
-            <div class="p2-meta">
-              <div class="p2-title" id="p2Title">No track selected</div>
-              <div class="p2-artist" id="p2Artist">Select audio from Server or Phone</div>
-              <div class="p2-meta-sub" id="p2MetaSub"></div>
+            <div class="p2-meta-stage" id="p2MetaStage">
+              <div class="p2-meta">
+                <div class="p2-title" id="p2Title">No track selected</div>
+                <div class="p2-artist" id="p2Artist">Select audio from Server or Phone</div>
+                <div class="p2-meta-sub" id="p2MetaSub"></div>
+              </div>
             </div>
 
             <div class="p2-lyrics is-empty" id="p2Lyrics">
@@ -46431,12 +46756,20 @@
           <button type="button" class="circle-btn dark-glass" data-jump="p1" aria-label="Back">
             <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 12H5M11 18l-6-6 6-6"/></svg>
           </button>
-          <button type="button" class="circle-btn dark-glass" id="btnP3More" aria-label="More options">
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5.5" cy="12" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="18.5" cy="12" r="1.8"/></svg>
-          </button>
+          <div class="p1-header-actions">
+            <button type="button" class="circle-btn dark-glass" id="btnP3Heart" aria-label="Liked songs">
+              <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20.8 4.6a5.5 5.5 0 0 0-7.8 0L12 5.7l-1-1.1a5.5 5.5 0 0 0-7.8 7.8l1 1.1L12 21.3l7.8-7.8 1-1.1a5.5 5.5 0 0 0 0-7.8z"/></svg>
+            </button>
+            <button type="button" class="p1-avatar" id="btnP3TopAvatar" aria-label="Profile and settings">
+              <span class="mp-avatar-fallback" aria-hidden="true">U</span>
+            </button>
+          </div>
         </header>
         <div class="p3-scroll">
-          <h1 class="p1-greeting" id="p3Heading">My Music</h1>
+          <div class="p4-hero-wrap">
+            <h1 class="p1-greeting" id="p3Heading">My Music</h1>
+            <p class="p4-hero-sub">Browse across server and phone</p>
+          </div>
 
           <div class="chip-row p3-chips" role="tablist" aria-label="Library filters">
             <button type="button" role="tab" aria-selected="true" class="chip is-lime" data-p3-chip="All Music">All Music</button>

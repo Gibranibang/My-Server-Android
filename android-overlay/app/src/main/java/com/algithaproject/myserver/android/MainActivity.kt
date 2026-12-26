@@ -135,7 +135,13 @@ class MainActivity : TauriActivity() {
         private val sharedLocalThumbExecutor = Executors.newSingleThreadExecutor()
         @Volatile private var clipboardTransferCancelRequested: Boolean = false
         @Volatile private var activeClipboardHttpConn: HttpURLConnection? = null
-        @Volatile private var activeMainRef: java.lang.ref.WeakReference<MainActivity>? = null
+        @Volatile internal var activeMainRef: java.lang.ref.WeakReference<MainActivity>? = null
+        @Volatile private var selfUpdateInFlight: Boolean = false
+        @Volatile private var selfUpdateCancelRequested: Boolean = false
+        @Volatile private var activeSelfUpdateConn: HttpURLConnection? = null
+        @Volatile private var activeSelfUpdateSessionId: Int = -1
+        @Volatile private var pendingSelfUpdateWaitingPerm: Boolean = false
+        @Volatile private var pendingSelfUpdateArgs: Triple<String, String, String>? = null
         private val AUDIO_COVER_SIDECARS = arrayOf(
             "cover.jpg", "cover.jpeg", "cover.png", "cover.webp",
             "folder.jpg", "folder.jpeg", "folder.png", "folder.webp",
@@ -333,7 +339,7 @@ class MainActivity : TauriActivity() {
 
     private var lastFallbackBackMs: Long = 0L
 
-    private var activeWebView: WebView? = null
+    internal var activeWebView: WebView? = null
     private var pendingWebPermissionRequest: PermissionRequest? = null
     private var audioDeviceCallbackRegistered: Boolean = false
     private var audioDeviceCb: AudioDeviceCallback? = null
@@ -605,6 +611,7 @@ class MainActivity : TauriActivity() {
         handleIncomingShareIntent(intent)
         requestMissingSyncPermissions()
         Thread { pruneOpenCacheDir() }.start()
+        Thread { SelfUpdateReceiver.cleanupCache(applicationContext) }.start()
         Thread { CrashDiagnosticsStore.captureHistoricalProcessExits(applicationContext) }.start()
     }
 
@@ -634,6 +641,19 @@ class MainActivity : TauriActivity() {
         registerNetworkRouteTracker()
         registerAudioOutputTracker()
         activeWebView?.postDelayed({ notifyWebViewNetworkChanged() }, 350L)
+        if (pendingSelfUpdateWaitingPerm && (Build.VERSION.SDK_INT < Build.VERSION_CODES.O || packageManager.canRequestPackageInstalls())) {
+            val pending = pendingSelfUpdateArgs
+            pendingSelfUpdateWaitingPerm = false
+            pendingSelfUpdateArgs = null
+            if (pending != null) {
+                SelfUpdateReceiver.emitStateToJs("starting", 0, 0L, 0L, "Permission granted, starting update...")
+                activeWebView?.postDelayed({
+                    try {
+                        startSelfUpdateDownload(pending.first, pending.second, pending.third)
+                    } catch (_: Throwable) {}
+                }, 250L)
+            }
+        }
         if (remoteKeepAwakeActive || udpActive.get()) {
             acquireRemotePowerLocks()
         }
@@ -2914,6 +2934,313 @@ class MainActivity : TauriActivity() {
         return if (cleanHeader.isNotEmpty()) cleanHeader else "application/octet-stream"
     }
 
+    private fun openInstallUnknownAppsSettings() {
+        runOnUiThread {
+            try {
+                Toast.makeText(applicationContext, "Enable 'Install unknown apps' for My-Server", Toast.LENGTH_LONG).show()
+            } catch (_: Throwable) {}
+            try {
+                val permIntent = Intent(
+                    android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                    Uri.parse("package:$packageName")
+                ).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
+                startActivity(permIntent)
+            } catch (ex: Throwable) {
+                android.util.Log.e(SelfUpdateReceiver.TAG, "open unknown apps settings failed", ex)
+                try {
+                    startActivity(
+                        Intent(android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES).apply {
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                    )
+                } catch (_: Throwable) {}
+            }
+        }
+    }
+
+    private fun startSelfUpdateDownload(rawUrl: String, filename: String, expectedSha256Raw: String) {
+        val cleanUrl = rawUrl.trim()
+        if (!cleanUrl.startsWith("https://", ignoreCase = true)) {
+            SelfUpdateReceiver.emitStateToJs("error", 0, 0L, 0L, "Update URL must use HTTPS")
+            return
+        }
+        if (selfUpdateInFlight) {
+            SelfUpdateReceiver.emitStateToJs("downloading", 0, 0L, 0L, "Update download already in progress")
+            return
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val allowed = try { packageManager.canRequestPackageInstalls() } catch (_: Throwable) { false }
+            if (!allowed) {
+                pendingSelfUpdateArgs = Triple(cleanUrl, filename, expectedSha256Raw)
+                pendingSelfUpdateWaitingPerm = true
+                SelfUpdateReceiver.emitStateToJs("needs_permission", 0, 0L, 0L, "Enable 'Install unknown apps' to continue")
+                openInstallUnknownAppsSettings()
+                return
+            }
+        }
+        pendingSelfUpdateWaitingPerm = false
+        pendingSelfUpdateArgs = null
+        selfUpdateCancelRequested = false
+        selfUpdateInFlight = true
+        SelfUpdateReceiver.emitStateToJs("starting", 0, 0L, 0L, "Connecting to release server...")
+
+        val expectedHash = expectedSha256Raw.trim()
+            .removePrefix("sha256:")
+            .removePrefix("SHA256:")
+            .lowercase(Locale.ROOT)
+        val safeName = filename.replace(Regex("[^a-zA-Z0-9._-]"), "_").ifBlank { "myserver-update.apk" }
+            .let { if (it.lowercase(Locale.ROOT).endsWith(".apk")) it else "$it.apk" }
+        val appCtx = applicationContext
+
+        Thread {
+            val notifMgr = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && notifMgr != null) {
+                try {
+                    if (notifMgr.getNotificationChannel(SelfUpdateReceiver.CHANNEL_ID) == null) {
+                        notifMgr.createNotificationChannel(
+                            NotificationChannel(SelfUpdateReceiver.CHANNEL_ID, "My-Server Downloads", NotificationManager.IMPORTANCE_LOW)
+                        )
+                    }
+                } catch (_: Throwable) {}
+            }
+            var conn: HttpURLConnection? = null
+            var session: android.content.pm.PackageInstaller.Session? = null
+            val updateDir = File(cacheDir, SelfUpdateReceiver.CACHE_SUBDIR).apply { mkdirs() }
+            val partFile = File(updateDir, "self-update.apk.part")
+            try {
+                SelfUpdateReceiver.cleanupCache(appCtx)
+                updateDir.mkdirs()
+
+                // Manually follow HTTPS-only redirects (max 5 hops) to prevent downgrade redirects
+                var targetUrl = cleanUrl
+                var hops = 0
+                while (true) {
+                    if (selfUpdateCancelRequested) {
+                        SelfUpdateReceiver.emitStateToJs("cancelled", 0, 0L, 0L, "Update cancelled")
+                        return@Thread
+                    }
+                    if (!targetUrl.startsWith("https://", ignoreCase = true)) {
+                        throw java.io.IOException("Redirect blocked: non-HTTPS URL")
+                    }
+                    val c = (java.net.URL(targetUrl).openConnection() as HttpURLConnection).apply {
+                        connectTimeout = 15000
+                        readTimeout = 30000
+                        instanceFollowRedirects = false
+                        setRequestProperty("Accept", "application/octet-stream, application/vnd.android.package-archive, */*")
+                        setRequestProperty("User-Agent", "MyServer-Android-Updater")
+                    }
+                    activeSelfUpdateConn = c
+                    conn = c
+                    c.connect()
+                    val code = c.responseCode
+                    if (code in 300..399) {
+                        val loc = c.getHeaderField("Location").orEmpty().trim()
+                        c.disconnect()
+                        if (loc.isEmpty() || hops >= 5) {
+                            throw java.io.IOException("Too many redirects (HTTP $code)")
+                        }
+                        targetUrl = java.net.URL(java.net.URL(targetUrl), loc).toString()
+                        hops++
+                        continue
+                    }
+                    if (code !in 200..299) {
+                        throw java.io.IOException("Download failed (HTTP $code)")
+                    }
+                    break
+                }
+
+                val activeConn = conn ?: throw java.io.IOException("Connection lost")
+                val totalBytes = activeConn.contentLengthLong
+                var copied = 0L
+                var lastEmitMs = 0L
+                var lastPct = -1
+                var firstB0 = -1
+                var firstB1 = -1
+                val md = MessageDigest.getInstance("SHA-256")
+
+                activeConn.inputStream.use { inp ->
+                    FileOutputStream(partFile).use { out ->
+                        val buf = ByteArray(64 * 1024)
+                        while (true) {
+                            if (selfUpdateCancelRequested) {
+                                SelfUpdateReceiver.emitStateToJs("cancelled", 0, copied, totalBytes, "Update cancelled")
+                                return@Thread
+                            }
+                            val n = inp.read(buf)
+                            if (n <= 0) break
+                            if (copied == 0L && n >= 1) firstB0 = buf[0].toInt() and 0xFF
+                            if (copied == 0L && n >= 2) firstB1 = buf[1].toInt() and 0xFF
+                            if (copied == 1L && n >= 1 && firstB1 < 0) firstB1 = buf[0].toInt() and 0xFF
+                            out.write(buf, 0, n)
+                            md.update(buf, 0, n)
+                            copied += n
+                            val pct = if (totalBytes > 0L) ((copied * 100L) / totalBytes).toInt().coerceIn(0, 99) else 0
+                            val nowMs = System.currentTimeMillis()
+                            if (pct != lastPct || (nowMs - lastEmitMs) >= 160L) {
+                                lastPct = pct
+                                lastEmitMs = nowMs
+                                val label = if (totalBytes > 0L) "Downloading update ($pct%)..." else "Downloading update..."
+                                SelfUpdateReceiver.emitStateToJs("downloading", pct, copied, totalBytes, label)
+                                try {
+                                    val nb = NotificationCompat.Builder(this@MainActivity, SelfUpdateReceiver.CHANNEL_ID)
+                                        .setSmallIcon(android.R.drawable.stat_sys_download)
+                                        .setContentTitle("Downloading My-Server update")
+                                        .setContentText(if (totalBytes > 0L) "$safeName · $pct%" else safeName)
+                                        .setOnlyAlertOnce(true)
+                                        .setOngoing(true)
+                                        .setProgress(100, pct, totalBytes <= 0L)
+                                    notifMgr?.notify(SelfUpdateReceiver.NOTIF_ID, nb.build())
+                                } catch (_: Throwable) {}
+                            }
+                        }
+                        out.flush()
+                    }
+                }
+
+                if (selfUpdateCancelRequested) {
+                    SelfUpdateReceiver.emitStateToJs("cancelled", 0, copied, totalBytes, "Update cancelled")
+                    return@Thread
+                }
+                if (totalBytes > 0L && copied != totalBytes) {
+                    throw java.io.IOException("Incomplete download ($copied / $totalBytes bytes)")
+                }
+                if (copied < 100L * 1024L || firstB0 != 0x50 || firstB1 != 0x4B) {
+                    throw java.io.IOException("Downloaded file is not a valid APK")
+                }
+
+                SelfUpdateReceiver.emitStateToJs("verifying", 99, copied, totalBytes, "Verifying package...")
+                if (expectedHash.length == 64) {
+                    val actualHash = md.digest().joinToString("") { "%02x".format(it) }
+                    if (!actualHash.equals(expectedHash, ignoreCase = true)) {
+                        throw java.io.IOException("APK checksum verification failed (SHA-256 mismatch)")
+                    }
+                }
+
+                val archInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    packageManager.getPackageArchiveInfo(
+                        partFile.absolutePath,
+                        PackageManager.PackageInfoFlags.of(0L)
+                    )
+                } else {
+                    @Suppress("DEPRECATION")
+                    packageManager.getPackageArchiveInfo(partFile.absolutePath, 0)
+                }
+                if (archInfo == null || archInfo.packageName != packageName) {
+                    throw java.io.IOException("Package ID mismatch or unreadable APK")
+                }
+
+                if (selfUpdateCancelRequested) {
+                    SelfUpdateReceiver.emitStateToJs("cancelled", 0, copied, totalBytes, "Update cancelled")
+                    return@Thread
+                }
+
+                SelfUpdateReceiver.emitStateToJs("staging", 100, copied, totalBytes, "Preparing installer...")
+                val pi = packageManager.packageInstaller
+                try {
+                    for (info in pi.mySessions) {
+                        if (info.installerPackageName == packageName && !info.isActive) {
+                            try { pi.abandonSession(info.sessionId) } catch (_: Throwable) {}
+                        }
+                    }
+                } catch (_: Throwable) {}
+
+                val params = android.content.pm.PackageInstaller.SessionParams(
+                    android.content.pm.PackageInstaller.SessionParams.MODE_FULL_INSTALL
+                ).apply {
+                    setAppPackageName(packageName)
+                    setSize(copied)
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                        setInstallReason(PackageManager.INSTALL_REASON_USER)
+                    }
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                        setRequireUserAction(android.content.pm.PackageInstaller.SessionParams.USER_ACTION_REQUIRED)
+                    }
+                }
+                val sessionId = pi.createSession(params)
+                activeSelfUpdateSessionId = sessionId
+                val opened = pi.openSession(sessionId)
+                session = opened
+
+                FileInputStream(partFile).use { inp ->
+                    opened.openWrite("self_update", 0L, copied).use { out ->
+                        val buf = ByteArray(64 * 1024)
+                        while (true) {
+                            if (selfUpdateCancelRequested) {
+                                try { opened.abandon() } catch (_: Throwable) {}
+                                activeSelfUpdateSessionId = -1
+                                SelfUpdateReceiver.emitStateToJs("cancelled", 0, copied, totalBytes, "Update cancelled")
+                                return@Thread
+                            }
+                            val n = inp.read(buf)
+                            if (n <= 0) break
+                            out.write(buf, 0, n)
+                        }
+                        opened.fsync(out)
+                    }
+                }
+
+                try { partFile.delete() } catch (_: Throwable) {}
+
+                val resultIntent = Intent(this@MainActivity, SelfUpdateReceiver::class.java).apply {
+                    action = SelfUpdateReceiver.ACTION_INSTALL_RESULT
+                }
+                val piFlags = android.app.PendingIntent.FLAG_UPDATE_CURRENT or
+                    (if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) android.app.PendingIntent.FLAG_MUTABLE else 0)
+                val pendingIntent = android.app.PendingIntent.getBroadcast(
+                    this@MainActivity,
+                    sessionId,
+                    resultIntent,
+                    piFlags
+                )
+                opened.commit(pendingIntent.intentSender)
+                session = null
+                activeSelfUpdateSessionId = -1
+                SelfUpdateReceiver.emitStateToJs("confirming", 100, copied, totalBytes, "Opening system installer...")
+            } catch (ex: Throwable) {
+                try { session?.abandon() } catch (_: Throwable) {}
+                activeSelfUpdateSessionId = -1
+                try { notifMgr?.cancel(SelfUpdateReceiver.NOTIF_ID) } catch (_: Throwable) {}
+                if (selfUpdateCancelRequested) {
+                    SelfUpdateReceiver.emitStateToJs("cancelled", 0, 0L, 0L, "Update cancelled")
+                } else {
+                    val msg = ex.message ?: ex.javaClass.simpleName
+                    android.util.Log.e(SelfUpdateReceiver.TAG, "Self-update error", ex)
+                    SelfUpdateReceiver.emitStateToJs("error", 0, 0L, 0L, msg)
+                    runOnUiThread {
+                        try { Toast.makeText(appCtx, "Update failed: $msg", Toast.LENGTH_LONG).show() } catch (_: Throwable) {}
+                    }
+                }
+            } finally {
+                try { conn?.disconnect() } catch (_: Throwable) {}
+                activeSelfUpdateConn = null
+                try { partFile.delete() } catch (_: Throwable) {}
+                SelfUpdateReceiver.cleanupCache(appCtx)
+                selfUpdateInFlight = false
+            }
+        }.start()
+    }
+
+    private fun cancelSelfUpdateInternal() {
+        selfUpdateCancelRequested = true
+        pendingSelfUpdateWaitingPerm = false
+        pendingSelfUpdateArgs = null
+        val appCtx = applicationContext
+        Thread {
+            try { activeSelfUpdateConn?.disconnect() } catch (_: Throwable) {}
+            val sid = activeSelfUpdateSessionId
+            if (sid >= 0) {
+                try { packageManager.packageInstaller.abandonSession(sid) } catch (_: Throwable) {}
+                activeSelfUpdateSessionId = -1
+            }
+            SelfUpdateReceiver.cleanupCache(appCtx)
+            try {
+                val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+                nm?.cancel(SelfUpdateReceiver.NOTIF_ID)
+            } catch (_: Throwable) {}
+            SelfUpdateReceiver.emitStateToJs("cancelled", 0, 0L, 0L, "Update cancelled")
+        }.start()
+    }
+
     private fun pruneOpenCacheDir() {
         try {
             val now = System.currentTimeMillis()
@@ -4536,6 +4863,16 @@ class MainActivity : TauriActivity() {
         }
 
         @JavascriptInterface
+        fun downloadAndInstallSelfUpdate(url: String, filename: String, expectedSha256: String) {
+            this@MainActivity.startSelfUpdateDownload(url, filename, expectedSha256)
+        }
+
+        @JavascriptInterface
+        fun cancelSelfUpdate() {
+            this@MainActivity.cancelSelfUpdateInternal()
+        }
+
+        @JavascriptInterface
         fun downloadAndInstallApk(url: String, filename: String, authToken: String) {
             if (url.isBlank()) return
             Thread {
@@ -5897,6 +6234,76 @@ class MainActivity : TauriActivity() {
                 activity.runOnUiThread {
                     try {
                         val js = "window.__onLocalDirResult && window.__onLocalDirResult(${JSONObject.quote(reqId)}, ${JSONObject.quote(payload)});"
+                        activity.activeWebView?.evaluateJavascript(js, null)
+                    } catch (_: Throwable) {}
+                }
+            }
+        }
+
+        private fun parseLeadingInt(raw: String?): Int {
+            val s = raw?.trim().orEmpty()
+            if (s.isEmpty()) return 0
+            val head = s.substringBefore('/').trim()
+            val m = Regex("(\\d+)").find(head) ?: return 0
+            val n = m.groupValues[1].toIntOrNull() ?: 0
+            return if (n in 1..9999) n else 0
+        }
+
+        private fun parseTagYear(raw: String?): Int {
+            val s = raw?.trim().orEmpty()
+            if (s.isEmpty()) return 0
+            val m = Regex("((?:1[0-9]|20|21)\\d{2})").find(s) ?: return 0
+            return m.groupValues[1].toIntOrNull() ?: 0
+        }
+
+        @JavascriptInterface
+        fun getLocalAudioMetaAsync(reqId: String, pathsJson: String) {
+            sharedLocalFsExecutor.execute {
+                val itemsObj = JSONObject()
+                try {
+                    if (hasLocalFileManagerPermission()) {
+                        val arr = JSONArray(pathsJson)
+                        val count = minOf(arr.length(), 200)
+                        for (i in 0 until count) {
+                            val rawPath = arr.optString(i, "").trim()
+                            if (rawPath.isEmpty()) continue
+                            val resolved = resolveAllowedLocalPath(rawPath, requireExists = true) ?: continue
+                            val file = resolved.first
+                            if (!file.isFile) continue
+                            val mmr = MediaMetadataRetriever()
+                            try {
+                                mmr.setDataSource(file.absolutePath)
+                                val title = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_TITLE)?.trim().orEmpty()
+                                val artist = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ARTIST)?.trim().orEmpty()
+                                val album = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ALBUM)?.trim().orEmpty()
+                                val albumArtist = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ALBUMARTIST)?.trim().orEmpty()
+                                val trackNo = parseLeadingInt(mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_CD_TRACK_NUMBER))
+                                val discNo = parseLeadingInt(mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DISC_NUMBER))
+                                val year = parseTagYear(mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_YEAR))
+                                    .let { y -> if (y > 0) y else parseTagYear(mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DATE)) }
+                                val durMs = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+                                val durSec = if (durMs > 0L) Math.round(durMs / 100.0) / 10.0 else 0.0
+                                itemsObj.put(rawPath, JSONObject().apply {
+                                    put("title", title.take(240))
+                                    put("artist", artist.take(240))
+                                    put("album", album.take(240))
+                                    put("album_artist", albumArtist.take(240))
+                                    put("track_no", trackNo)
+                                    put("disc_no", discNo)
+                                    put("year", year)
+                                    put("duration", durSec)
+                                })
+                            } catch (_: Throwable) {
+                            } finally {
+                                try { mmr.release() } catch (_: Throwable) {}
+                            }
+                        }
+                    }
+                } catch (_: Throwable) {}
+                val payload = JSONObject().apply { put("items", itemsObj) }.toString()
+                activity.runOnUiThread {
+                    try {
+                        val js = "window.__onLocalAudioMetaResult && window.__onLocalAudioMetaResult(${JSONObject.quote(reqId)}, ${JSONObject.quote(payload)});"
                         activity.activeWebView?.evaluateJavascript(js, null)
                     } catch (_: Throwable) {}
                 }

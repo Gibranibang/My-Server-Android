@@ -579,6 +579,41 @@
         return Promise.resolve('');
       },
 
+      getAudioMetaAsync(paths) {
+        if (window.MyServerNativeAndroid && typeof window.MyServerNativeAndroid.getLocalAudioMetaAsync === 'function') {
+          return new Promise((resolve) => {
+            if (!window.__localAudioMetaPending) window.__localAudioMetaPending = Object.create(null);
+            if (!window.__onLocalAudioMetaResult) {
+              window.__onLocalAudioMetaResult = function (reqId, rawJson) {
+                const entry = window.__localAudioMetaPending && window.__localAudioMetaPending[reqId];
+                if (!entry) return;
+                delete window.__localAudioMetaPending[reqId];
+                clearTimeout(entry.timer);
+                let parsed = { items: {} };
+                try { parsed = JSON.parse(rawJson || '{}'); } catch (_) {}
+                try { entry.resolve(parsed && parsed.items ? parsed.items : {}); } catch (_) {}
+              };
+            }
+            const reqId = 'am_' + Date.now() + '_' + (window.__localAsyncSeq = (window.__localAsyncSeq || 0) + 1);
+            const timer = setTimeout(() => {
+              if (window.__localAudioMetaPending && window.__localAudioMetaPending[reqId]) {
+                delete window.__localAudioMetaPending[reqId];
+                resolve({});
+              }
+            }, 15000);
+            window.__localAudioMetaPending[reqId] = { resolve, timer };
+            try {
+              window.MyServerNativeAndroid.getLocalAudioMetaAsync(reqId, JSON.stringify(paths || []));
+            } catch (_) {
+              clearTimeout(timer);
+              delete window.__localAudioMetaPending[reqId];
+              resolve({});
+            }
+          });
+        }
+        return Promise.resolve({});
+      },
+
       uploadPathsToServer(paths, serverDestPath, serverUrl, authToken, deleteSourceAfter) {
         if (window.MyServerNativeAndroid && typeof window.MyServerNativeAndroid.uploadLocalPathsToServer === 'function') {
           try {
