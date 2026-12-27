@@ -17232,11 +17232,11 @@
                   <h2 class="t-heading" id="lblSettingsUpdateTitle" style="margin:0; font-size:15px;">App &amp; Backend Updates</h2>
                 </div>
               </div>
-              <span class="status-pill neutral mono" id="androidAppVersionChip">v1.4.0</span>
+              <span class="status-pill neutral mono" id="androidAppVersionChip">v1.4.1</span>
             </div>
             <div class="sheet-field-group">
               <div class="sheet-field-head">
-                <div class="switch-info"><strong>MyServer Android</strong><span id="androidAppUpdateDetail">Installed: v1.4.0</span></div>
+                <div class="switch-info"><strong>MyServer Android</strong><span id="androidAppUpdateDetail">Installed: v1.4.1</span></div>
               </div>
               <div id="androidAppUpdateBtns" class="settings-btn-flex-row">
                 <button type="button" class="btn-sm primary" onclick="checkAndroidAppUpdate()">Check Update</button>
@@ -22065,8 +22065,10 @@
         if (typeof data.is_admin === 'boolean') {
           currentUserIsAdmin = data.is_admin;
           syncAdminDomElements();
-      if (typeof v3SyncNotifBadge === 'function') v3SyncNotifBadge();
-      if (typeof v3SyncNotificationsFromServer === 'function') v3SyncNotificationsFromServer();
+          if (typeof v3SyncNotifBadge === 'function') v3SyncNotifBadge();
+          if (typeof v3SyncNotificationsFromServer === 'function') v3SyncNotificationsFromServer();
+          if (typeof flushPendingAndroidUpdateNotif === 'function') flushPendingAndroidUpdateNotif();
+          if (data.is_admin && typeof scheduleAutoUpdateChecks === 'function') scheduleAutoUpdateChecks(600, false);
         }
         renderSidebarDisks();
         updateSidebarDiskUsageBar();
@@ -22588,8 +22590,9 @@
         if (typeof data.is_admin === 'boolean' && data.is_admin !== currentUserIsAdmin) {
           currentUserIsAdmin = data.is_admin;
           syncAdminDomElements();
-      if (typeof v3SyncNotifBadge === 'function') v3SyncNotifBadge();
-      if (typeof v3SyncNotificationsFromServer === 'function') v3SyncNotificationsFromServer();
+          if (typeof v3SyncNotifBadge === 'function') v3SyncNotifBadge();
+          if (typeof v3SyncNotificationsFromServer === 'function') v3SyncNotificationsFromServer();
+          if (data.is_admin && typeof scheduleAutoUpdateChecks === 'function') scheduleAutoUpdateChecks(600, false);
         }
         if (Array.isArray(data.disks)) {
           currentDisks = data.disks;
@@ -42811,15 +42814,32 @@
       } catch (_) {}
     };
 
-    const FALLBACK_ANDROID_APP_VERSION = '1.4.0';
+    const FALLBACK_ANDROID_APP_VERSION = '1.4.1';
     const AUTO_CHECK_UPDATE_KEY = 'myserver_auto_check_update_v1';
+    const AUTO_UPDATE_TS_ANDROID_KEY = 'myserver_auto_update_ts_android_v2';
+    const AUTO_UPDATE_TS_BACKEND_KEY = 'myserver_auto_update_ts_backend_v2';
+    const AUTO_UPDATE_STALE_MS = 30 * 60 * 1000;
+    const AUTO_UPDATE_POLL_MS = 15 * 60 * 1000;
+    const AUTO_UPDATE_RETRY_MS = 60 * 1000;
     var _autoUpdateCheckTimer = null;
+    var _autoUpdateRetryTimer = null;
+    var _autoUpdateIntervalId = null;
     var _autoUpdateInFlight = false;
     var _autoUpdateAndroidDone = false;
     var _autoUpdateBackendDone = false;
-    var _autoUpdateLastCheckTs = 0;
     var _autoUpdateLastOrigin = '';
     var _autoUpdateNotifiedKeys = new Set();
+    var _pendingAndroidUpdateNotif = null;
+
+    function _readAutoUpdateTs(key) {
+      try { return Number(localStorage.getItem(key)) || 0; } catch (_) { return 0; }
+    }
+    function _writeAutoUpdateTs(key, ts) {
+      try {
+        if (ts > 0) localStorage.setItem(key, String(ts));
+        else localStorage.removeItem(key);
+      } catch (_) {}
+    }
 
     function isAutoCheckUpdateEnabled() {
       try {
@@ -42834,6 +42854,26 @@
       if (chk) chk.checked = isAutoCheckUpdateEnabled();
     }
 
+    function flushPendingAndroidUpdateNotif() {
+      if (!_pendingAndroidUpdateNotif) return;
+      if (typeof authToken === 'undefined' || !authToken) return;
+      const p = _pendingAndroidUpdateNotif;
+      _pendingAndroidUpdateNotif = null;
+      if (typeof showToast === 'function') {
+        showToast(p.title, p.msg, 'info', p.opts);
+      } else if (typeof v3PushNotification === 'function') {
+        v3PushNotification(p.title, p.msg, 'info', p.opts);
+      }
+    }
+
+    function ensureAutoUpdatePeriodicTicker() {
+      if (_autoUpdateIntervalId) return;
+      _autoUpdateIntervalId = setInterval(() => {
+        if (!isAutoCheckUpdateEnabled()) return;
+        scheduleAutoUpdateChecks(500, false);
+      }, AUTO_UPDATE_POLL_MS);
+    }
+
     function toggleAutoCheckUpdate(enabled) {
       const next = Boolean(enabled);
       try { localStorage.setItem(AUTO_CHECK_UPDATE_KEY, next ? '1' : '0'); } catch (_) {}
@@ -42841,54 +42881,92 @@
       if (next) {
         _autoUpdateAndroidDone = false;
         _autoUpdateBackendDone = false;
+        _writeAutoUpdateTs(AUTO_UPDATE_TS_ANDROID_KEY, 0);
+        _writeAutoUpdateTs(AUTO_UPDATE_TS_BACKEND_KEY, 0);
         _autoUpdateNotifiedKeys.clear();
+        ensureAutoUpdatePeriodicTicker();
         scheduleAutoUpdateChecks(250, true);
-      } else if (_autoUpdateCheckTimer) {
-        clearTimeout(_autoUpdateCheckTimer);
-        _autoUpdateCheckTimer = null;
+      } else {
+        if (_autoUpdateCheckTimer) { clearTimeout(_autoUpdateCheckTimer); _autoUpdateCheckTimer = null; }
+        if (_autoUpdateRetryTimer) { clearTimeout(_autoUpdateRetryTimer); _autoUpdateRetryTimer = null; }
       }
     }
 
     function scheduleAutoUpdateChecks(delayMs = 2000, force = false) {
       if (!isAutoCheckUpdateEnabled()) return;
+      ensureAutoUpdatePeriodicTicker();
       const curOrigin = (typeof backendOrigin !== 'undefined' && backendOrigin) ? String(backendOrigin) : '';
       if (curOrigin && curOrigin !== _autoUpdateLastOrigin) {
         _autoUpdateLastOrigin = curOrigin;
         _autoUpdateBackendDone = false;
       }
-      const stale = (Date.now() - _autoUpdateLastCheckTs) > (6 * 60 * 60 * 1000);
-      if (!force && !stale && _autoUpdateAndroidDone && _autoUpdateBackendDone) return;
+      const now = Date.now();
+      const androidStale = (now - _readAutoUpdateTs(AUTO_UPDATE_TS_ANDROID_KEY)) >= AUTO_UPDATE_STALE_MS;
+      const backendStale = (now - _readAutoUpdateTs(AUTO_UPDATE_TS_BACKEND_KEY)) >= AUTO_UPDATE_STALE_MS;
+      const needAndroid = force || androidStale || !_autoUpdateAndroidDone;
+      const needBackend = (typeof currentUserIsAdmin !== 'undefined' && currentUserIsAdmin === true && typeof authToken !== 'undefined' && authToken && curOrigin)
+        ? (force || backendStale || !_autoUpdateBackendDone)
+        : false;
+      if (!needAndroid && !needBackend) return;
       if (_autoUpdateCheckTimer) clearTimeout(_autoUpdateCheckTimer);
       _autoUpdateCheckTimer = setTimeout(async () => {
         _autoUpdateCheckTimer = null;
         if (!isAutoCheckUpdateEnabled() || _autoUpdateInFlight) return;
         _autoUpdateInFlight = true;
+        let retryNeeded = false;
         try {
           const jobs = [];
-          if (force || stale || !_autoUpdateAndroidDone) {
-            jobs.push(Promise.resolve(checkAndroidAppUpdate(true)).then((ok) => { if (ok) _autoUpdateAndroidDone = true; }).catch(() => {}));
+          const runNow = Date.now();
+          const aNeed = force || (runNow - _readAutoUpdateTs(AUTO_UPDATE_TS_ANDROID_KEY)) >= AUTO_UPDATE_STALE_MS || !_autoUpdateAndroidDone;
+          const bOrigin = (typeof backendOrigin !== 'undefined' && backendOrigin) ? String(backendOrigin) : '';
+          const bCan = Boolean(typeof currentUserIsAdmin !== 'undefined' && currentUserIsAdmin === true && typeof authToken !== 'undefined' && authToken && bOrigin);
+          const bNeed = bCan && (force || (runNow - _readAutoUpdateTs(AUTO_UPDATE_TS_BACKEND_KEY)) >= AUTO_UPDATE_STALE_MS || !_autoUpdateBackendDone);
+          if (aNeed) {
+            jobs.push(Promise.resolve(checkAndroidAppUpdate(true)).then((ok) => {
+              if (ok) {
+                _autoUpdateAndroidDone = true;
+                _writeAutoUpdateTs(AUTO_UPDATE_TS_ANDROID_KEY, Date.now());
+              } else {
+                retryNeeded = true;
+              }
+            }).catch(() => { retryNeeded = true; }));
           }
-          if (force || stale || !_autoUpdateBackendDone) {
-            jobs.push(Promise.resolve(settingsCheckBackendUpdate(true)).then((ok) => { if (ok) _autoUpdateBackendDone = true; }).catch(() => {}));
+          if (bNeed) {
+            jobs.push(Promise.resolve(settingsCheckBackendUpdate(true)).then((ok) => {
+              if (ok) {
+                _autoUpdateBackendDone = true;
+                _writeAutoUpdateTs(AUTO_UPDATE_TS_BACKEND_KEY, Date.now());
+              } else {
+                retryNeeded = true;
+              }
+            }).catch(() => { retryNeeded = true; }));
           }
           await Promise.all(jobs);
-          if (_autoUpdateAndroidDone || _autoUpdateBackendDone) _autoUpdateLastCheckTs = Date.now();
         } finally {
           _autoUpdateInFlight = false;
+          if (retryNeeded && isAutoCheckUpdateEnabled()) {
+            if (_autoUpdateRetryTimer) clearTimeout(_autoUpdateRetryTimer);
+            _autoUpdateRetryTimer = setTimeout(() => {
+              _autoUpdateRetryTimer = null;
+              scheduleAutoUpdateChecks(250, false);
+            }, AUTO_UPDATE_RETRY_MS);
+          }
         }
       }, delayMs);
     }
     window.addEventListener('online', () => {
-      if (isAutoCheckUpdateEnabled() && (!_autoUpdateAndroidDone || !_autoUpdateBackendDone)) {
-        scheduleAutoUpdateChecks(800, false);
-      }
+      if (isAutoCheckUpdateEnabled()) scheduleAutoUpdateChecks(800, false);
     });
     document.addEventListener('visibilitychange', () => {
       if (document.visibilityState === 'visible' && isAutoCheckUpdateEnabled()) {
-        const stale = (Date.now() - _autoUpdateLastCheckTs) > (6 * 60 * 60 * 1000);
-        if (stale || !_autoUpdateAndroidDone || !_autoUpdateBackendDone) {
-          scheduleAutoUpdateChecks(1200, false);
-        }
+        scheduleAutoUpdateChecks(1200, false);
+      }
+    });
+    document.addEventListener('DOMContentLoaded', () => {
+      syncAutoCheckUpdateUi();
+      if (isAutoCheckUpdateEnabled()) {
+        ensureAutoUpdatePeriodicTicker();
+        scheduleAutoUpdateChecks(1800, false);
       }
     });
     let latestAndroidApkUrl = 'https://github.com/Gibranibang/My-Server-Android/releases/latest';
@@ -43042,7 +43120,10 @@
       const dlBtn = document.getElementById('btnDownloadAndroidApk');
       if (!silent && detail) detail.textContent = 'Checking Gibranibang/My-Server-Android releases...';
       try {
-        const res = await fetch('https://api.github.com/repos/Gibranibang/My-Server-Android/releases/latest');
+        const res = await fetch('https://api.github.com/repos/Gibranibang/My-Server-Android/releases/latest', {
+          headers: { 'Accept': 'application/vnd.github+json' },
+          cache: 'no-store'
+        });
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const rel = await res.json();
         const latestTag = String(rel.tag_name || '').trim();
@@ -43055,13 +43136,17 @@
           if (detail) detail.textContent = msg;
           if (dlBtn) dlBtn.style.display = 'inline-flex';
           const dk = `android-update:${latestTag}`;
+          const notifTitle = t('settingsUpdateTitle') || 'App & Backend Updates';
           const notifOpts = { center: true, category: 'system', dedupeKey: dk, action: { view: 'settings' } };
           if (!silent || !_autoUpdateNotifiedKeys.has(dk)) {
             _autoUpdateNotifiedKeys.add(dk);
+            if (typeof authToken === 'undefined' || !authToken) {
+              _pendingAndroidUpdateNotif = { title: notifTitle, msg, opts: notifOpts };
+            }
             if (typeof showToast === 'function') {
-              showToast(t('settingsUpdateTitle') || 'App & Backend Updates', msg, 'info', notifOpts);
+              showToast(notifTitle, msg, 'info', notifOpts);
             } else if (typeof v3PushNotification === 'function') {
-              v3PushNotification(t('settingsUpdateTitle') || 'App & Backend Updates', msg, 'info', notifOpts);
+              v3PushNotification(notifTitle, msg, 'info', notifOpts);
             }
           }
         } else {
@@ -46680,11 +46765,6 @@
             </div>
             </div>
             <div class="p2-lyrics-stage" id="p2LyricsStage" aria-label="Synced lyrics view">
-              <div class="p2-ls-bar">
-                <button type="button" class="p2-ls-pill" id="btnP2StageRom" aria-pressed="false" title="Toggle romanization">Rom</button>
-                <button type="button" class="p2-ls-pill" data-open-ms="msLyricsProvidersSheet">Providers</button>
-                <button type="button" class="p2-ls-pill" data-open-ms="msLyricsSheet">Expand</button>
-              </div>
               <div class="p2-ls-scroll" id="p2LyricsStageScroll"></div>
             </div>
           </div>
@@ -47050,6 +47130,13 @@
                 </div>
                 <button type="button" role="switch" aria-checked="false" aria-label="Show romanization" class="ms-toggle" id="msToggleLyricsRoman"><span></span></button>
               </div>
+              <div class="ms-switch-row" id="msLyricsRomanBothRow" hidden>
+                <div class="ms-set-info">
+                  <strong>Original + Romanization</strong>
+                  <span>Show original script together with romanization</span>
+                </div>
+                <button type="button" role="switch" aria-checked="true" aria-label="Show original lyrics with romanization" class="ms-toggle is-on" id="msToggleLyricsRomanBoth"><span></span></button>
+              </div>
               <div class="ms-switch-row">
                 <div class="ms-set-info">
                   <strong>Save .lrc Beside Audio</strong>
@@ -47229,6 +47316,44 @@
             </span>
             <span>Full Synced Lyrics</span>
           </span>
+        </button>
+        <button type="button" class="ms-menu-row" data-open-ms="msLyricsProvidersSheet">
+          <span class="ms-menu-left">
+            <span class="ms-menu-icon" aria-hidden="true">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+                <circle cx="11" cy="11" r="7"></circle>
+                <path d="m21 21-4.35-4.35"></path>
+                <circle cx="11" cy="11" r="1.1" fill="currentColor" stroke="none"></circle>
+              </svg>
+            </span>
+            <span>Lyrics Settings &amp; Providers</span>
+          </span>
+          <span class="ms-menu-badge" id="menuLyricsRomBadge">Rom Off</span>
+        </button>
+        <button type="button" class="ms-menu-row" id="btnMoreToggleRom">
+          <span class="ms-menu-left">
+            <span class="ms-menu-icon" aria-hidden="true">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+                <path d="m5 8 6 6"></path><path d="m4 14 6-6 2-3"></path>
+                <path d="M2 5h12"></path><path d="M7 2h1"></path>
+                <path d="m22 22-5-10-5 10"></path><path d="M14 18h6"></path>
+              </svg>
+            </span>
+            <span>Romanization</span>
+          </span>
+          <span class="ms-menu-badge" id="menuRomStateBadge">Off</span>
+        </button>
+        <button type="button" class="ms-menu-row" id="btnMoreToggleRomBoth" hidden>
+          <span class="ms-menu-left">
+            <span class="ms-menu-icon" aria-hidden="true">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+                <rect x="4" y="4" width="16" height="6" rx="2"></rect>
+                <rect x="4" y="14" width="16" height="6" rx="2"></rect>
+              </svg>
+            </span>
+            <span>Original + Romanization</span>
+          </span>
+          <span class="ms-menu-badge" id="menuRomBothBadge">On</span>
         </button>
         <button type="button" class="ms-menu-row" data-open-ms="msQueueSheet">
           <span class="ms-menu-left">
