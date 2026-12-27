@@ -7363,6 +7363,14 @@
       overflow: hidden !important;
       overscroll-behavior: none !important;
     }
+    html.is-music-overlay-settled #app-frame {
+      visibility: hidden !important;
+    }
+    html.is-music-overlay-settled .top-scrim,
+    html.is-music-overlay-settled .dock-scrim {
+      backdrop-filter: none !important;
+      -webkit-backdrop-filter: none !important;
+    }
     html.is-dock-search-scroll-locked #app-frame {
       touch-action: none !important;
     }
@@ -17232,11 +17240,11 @@
                   <h2 class="t-heading" id="lblSettingsUpdateTitle" style="margin:0; font-size:15px;">App &amp; Backend Updates</h2>
                 </div>
               </div>
-              <span class="status-pill neutral mono" id="androidAppVersionChip">v1.4.1</span>
+              <span class="status-pill neutral mono" id="androidAppVersionChip">v1.4.2</span>
             </div>
             <div class="sheet-field-group">
               <div class="sheet-field-head">
-                <div class="switch-info"><strong>MyServer Android</strong><span id="androidAppUpdateDetail">Installed: v1.4.1</span></div>
+                <div class="switch-info"><strong>MyServer Android</strong><span id="androidAppUpdateDetail">Installed: v1.4.2</span></div>
               </div>
               <div id="androidAppUpdateBtns" class="settings-btn-flex-row">
                 <button type="button" class="btn-sm primary" onclick="checkAndroidAppUpdate()">Check Update</button>
@@ -19526,7 +19534,7 @@
     }
 
     function _stepCpuThermalGlow() {
-      if (_cpuThermalTarget === null || _cpuThermalCurrent === null) {
+      if (document.documentElement.classList.contains('is-music-player-open') || _cpuThermalTarget === null || _cpuThermalCurrent === null) {
         _cpuThermalRafId = 0;
         return;
       }
@@ -19621,10 +19629,12 @@
     function syncAmbientBgRuntimePause(themeId) {
       if (!myServerAmbientBgInstance) return;
       const activeTheme = themeId !== undefined ? themeId : readAmbientBgPrefs().theme;
-      const shouldPause = document.visibilityState === 'hidden' || isReducedMotionPreferred() || activeTheme === 'off' || _bgScrollActive;
+      const musicOpen = document.documentElement.classList.contains('is-music-player-open');
+      const shouldPause = document.visibilityState === 'hidden' || isReducedMotionPreferred() || activeTheme === 'off' || _bgScrollActive || musicOpen;
       if (shouldPause) myServerAmbientBgInstance.pause();
       else myServerAmbientBgInstance.resume();
     }
+    window.syncAmbientBgRuntimePause = syncAmbientBgRuntimePause;
 
     function syncAmbientBgColorMode() {
       try {
@@ -22449,9 +22459,9 @@
 
     function startDashboardPolling() {
       stopDashboardPolling();
-      if (!authToken || activeView !== 'home' || document.hidden) return;
+      if (!authToken || activeView !== 'home' || document.hidden || document.documentElement.classList.contains('is-music-player-open')) return;
       dashboardPollTimer = setInterval(() => {
-        if (authToken && activeView === 'home' && !document.hidden) {
+        if (authToken && activeView === 'home' && !document.hidden && !document.documentElement.classList.contains('is-music-player-open')) {
           fetchDashboardSummary(false);
           pollRemoteActiveTransfers();
         }
@@ -22464,6 +22474,20 @@
         dashboardPollTimer = null;
       }
     }
+
+    function syncDashboardPollingForOverlay() {
+      const musicOpen = document.documentElement.classList.contains('is-music-player-open');
+      if (musicOpen) {
+        stopDashboardPolling();
+        if (_cpuThermalRafId) {
+          cancelAnimationFrame(_cpuThermalRafId);
+          _cpuThermalRafId = 0;
+        }
+      } else {
+        startDashboardPolling();
+      }
+    }
+    window.syncDashboardPollingForOverlay = syncDashboardPollingForOverlay;
 
     async function startRealtimeEventsStream() {
       if (!authToken) return;
@@ -42814,7 +42838,7 @@
       } catch (_) {}
     };
 
-    const FALLBACK_ANDROID_APP_VERSION = '1.4.1';
+    const FALLBACK_ANDROID_APP_VERSION = '1.4.2';
     const AUTO_CHECK_UPDATE_KEY = 'myserver_auto_check_update_v1';
     const AUTO_UPDATE_TS_ANDROID_KEY = 'myserver_auto_update_ts_android_v2';
     const AUTO_UPDATE_TS_BACKEND_KEY = 'myserver_auto_update_ts_backend_v2';

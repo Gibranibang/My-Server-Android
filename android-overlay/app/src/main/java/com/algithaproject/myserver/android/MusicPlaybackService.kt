@@ -300,6 +300,7 @@ class MusicPlaybackService : Service() {
         val nextSpeed = obj.optDouble("speed", 1.0).toFloat().coerceIn(0.25f, 3.0f)
         val nextPlaying = obj.optBoolean("playing", false)
         val nextKeepForeground = obj.optBoolean("keepForeground", false)
+        val nextNeedWifiLock = obj.optBoolean("needWifiLock", true)
 
         val trackChanged = nextKey != curKey || nextPath != curPath
         curKey = nextKey
@@ -328,7 +329,11 @@ class MusicPlaybackService : Service() {
             isKeepAliveActive = true
             mainHandler.removeCallbacks(detachForegroundRunnable)
             acquireWakeLock()
-            acquireWifiLock()
+            if (nextNeedWifiLock) {
+                acquireWifiLock()
+            } else {
+                releaseWifiLock()
+            }
         }
         updateMediaMetadata()
         updatePlaybackState()

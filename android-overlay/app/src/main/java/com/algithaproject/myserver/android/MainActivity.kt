@@ -265,8 +265,9 @@ class MainActivity : TauriActivity() {
             return null
         }
 
-        fun resolveOrBuildLocalAudioArtFile(context: Context, rawPath: String): File? {
+        fun resolveOrBuildLocalAudioArtFile(context: Context, rawPath: String, maxSize: Int = 1280): File? {
             if (rawPath.isBlank() || !hasMusicStoragePerm(context)) return null
+            val cap = maxSize.coerceIn(64, 1280)
             val target = try { File(rawPath).canonicalFile } catch (_: Throwable) { return null }
             val roots = collectAllowedLocalRoots(context)
             val allowed = roots.any { r ->
@@ -279,14 +280,16 @@ class MainActivity : TauriActivity() {
                 try { cacheDir.mkdirs() } catch (_: Throwable) {}
             }
             val key = try { audioArtCacheKey(target) } catch (_: Throwable) { return null }
-            val jpgFile = File(cacheDir, "$key.jpg")
+            val hdFile = File(cacheDir, "$key.jpg")
+            val jpgFile = if (cap >= 1280) hdFile else File(cacheDir, "${key}_${cap}.jpg")
             val noArtFile = File(cacheDir, "$key.noart")
             if (jpgFile.isFile && jpgFile.length() > 0L) return jpgFile
             if (noArtFile.isFile) return null
             if (AUDIO_ART_LOCKS.size > 512) {
                 try { AUDIO_ART_LOCKS.clear() } catch (_: Throwable) {}
             }
-            val keyLock = AUDIO_ART_LOCKS.computeIfAbsent(key) { Any() }
+            val lockKey = if (cap >= 1280) key else "${key}_${cap}"
+            val keyLock = AUDIO_ART_LOCKS.computeIfAbsent(lockKey) { Any() }
             synchronized(keyLock) {
                 if (jpgFile.isFile && jpgFile.length() > 0L) return jpgFile
                 if (noArtFile.isFile) return null
@@ -294,20 +297,25 @@ class MainActivity : TauriActivity() {
                 try {
                     if (jpgFile.isFile && jpgFile.length() > 0L) return jpgFile
                     if (noArtFile.isFile) return null
-                    val rawBytes = extractEmbeddedOrSidecarAudioArtBytes(target)
+                    val rawBytes = if (cap < 1280 && hdFile.isFile && hdFile.length() > 0L) {
+                        try { hdFile.readBytes() } catch (_: Throwable) { extractEmbeddedOrSidecarAudioArtBytes(target) }
+                    } else {
+                        extractEmbeddedOrSidecarAudioArtBytes(target)
+                    }
                     if (rawBytes == null || rawBytes.isEmpty()) {
                         try { noArtFile.createNewFile() } catch (_: Throwable) {}
                         return null
                     }
-                    val bmp = decodeDownsampledBitmap(rawBytes, 1280)
+                    val bmp = decodeDownsampledBitmap(rawBytes, cap)
                     if (bmp == null) {
                         try { noArtFile.createNewFile() } catch (_: Throwable) {}
                         return null
                     }
-                    val tmp = File(cacheDir, "$key.tmp")
+                    val tmp = File(cacheDir, "${lockKey}.tmp")
+                    val quality = if (cap >= 1024) 92 else 84
                     return try {
                         FileOutputStream(tmp).use { fos ->
-                            bmp.compress(Bitmap.CompressFormat.JPEG, 92, fos)
+                            bmp.compress(Bitmap.CompressFormat.JPEG, quality, fos)
                             fos.flush()
                         }
                         bmp.recycle()
@@ -1287,9 +1295,11 @@ class MainActivity : TauriActivity() {
                     )
                     if (localResp != null) return localResp
                 } else if (isLocalHost && url.path == "/_local_audio_art") {
+                    val reqSize = url.getQueryParameter("size")?.toIntOrNull()?.coerceIn(64, 1280) ?: 1280
                     val artResp = this@MainActivity.serveLocalAudioArtRequest(
                         url.getQueryParameter("path") ?: "",
-                        request.requestHeaders
+                        request.requestHeaders,
+                        reqSize
                     )
                     if (artResp != null) return artResp
                 }
@@ -4059,7 +4069,7 @@ class MainActivity : TauriActivity() {
         }
     }
 
-    fun serveLocalAudioArtRequest(rawPath: String, requestHeaders: Map<String, String>? = null): WebResourceResponse? {
+    fun serveLocalAudioArtRequest(rawPath: String, requestHeaders: Map<String, String>? = null, maxSize: Int = 1280): WebResourceResponse? {
         if (rawPath.isBlank()) return null
         val errResp = { code: Int, reason: String, maxAge: Int ->
             WebResourceResponse(
@@ -4075,7 +4085,7 @@ class MainActivity : TauriActivity() {
             )
         }
         return try {
-            val artFile = resolveOrBuildLocalAudioArtFile(this, rawPath) ?: return errResp(404, "No artwork", 86400)
+            val artFile = resolveOrBuildLocalAudioArtFile(this, rawPath, maxSize) ?: return errResp(404, "No artwork", 86400)
             val fileLen = artFile.length()
             val etag = "\"art-${fileLen.toString(16)}-${artFile.lastModified().toString(16)}\""
             val inm = requestHeaders?.entries?.firstOrNull {
