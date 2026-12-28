@@ -42,8 +42,8 @@ class ZoomablePhotoView @JvmOverloads constructor(
 
     private var lastTouchX = 0f
     private var lastTouchY = 0f
-    private var downX = 0f
-    private var downY = 0f
+    private var downRawX = 0f
+    private var downRawY = 0f
     private var isPanning = false
     private var isVerticalDismissing = false
     private var edgeOverscrollX = 0f
@@ -253,17 +253,20 @@ class ZoomablePhotoView @JvmOverloads constructor(
         if (velocityTracker == null) {
             velocityTracker = VelocityTracker.obtain()
         }
-        velocityTracker?.addMovement(event)
+        val screenEv = MotionEvent.obtain(event)
+        screenEv.offsetLocation(event.rawX - event.x, event.rawY - event.y)
+        velocityTracker?.addMovement(screenEv)
+        screenEv.recycle()
 
         scaleDetector.onTouchEvent(event)
         gestureDetector.onTouchEvent(event)
 
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
-                downX = event.x
-                downY = event.y
-                lastTouchX = event.x
-                lastTouchY = event.y
+                downRawX = event.rawX
+                downRawY = event.rawY
+                lastTouchX = event.rawX
+                lastTouchY = event.rawY
                 isPanning = false
                 isVerticalDismissing = false
                 edgeOverscrollX = 0f
@@ -275,16 +278,16 @@ class ZoomablePhotoView @JvmOverloads constructor(
                 if (scaleDetector.isInProgress || event.pointerCount > 1) {
                     parent?.requestDisallowInterceptTouchEvent(true)
                     isVerticalDismissing = false
-                    lastTouchX = event.x
-                    lastTouchY = event.y
+                    lastTouchX = event.rawX
+                    lastTouchY = event.rawY
                     return true
                 }
-                val dx = event.x - lastTouchX
-                val dy = event.y - lastTouchY
-                val totalDx = event.x - downX
-                val totalDy = event.y - downY
-                lastTouchX = event.x
-                lastTouchY = event.y
+                val dx = event.rawX - lastTouchX
+                val dy = event.rawY - lastTouchY
+                val totalDx = event.rawX - downRawX
+                val totalDy = event.rawY - downRawY
+                lastTouchX = event.rawX
+                lastTouchY = event.rawY
 
                 if (currentScale > 1.02f) {
                     isPanning = true
@@ -313,15 +316,15 @@ class ZoomablePhotoView @JvmOverloads constructor(
                         parent?.requestDisallowInterceptTouchEvent(true)
                     }
                 } else {
-                    if (!isVerticalDismissing && abs(totalDy) > abs(totalDx) * 1.2f && abs(totalDy) > touchSlopPx) {
+                    if (!isVerticalDismissing && abs(totalDy) > abs(totalDx) * 1.3f && abs(totalDy) > touchSlopPx) {
                         isVerticalDismissing = true
                         parent?.requestDisallowInterceptTouchEvent(true)
                     }
                     if (isVerticalDismissing) {
                         translationX = totalDx * 0.2f
-                        translationY = totalDy
+                        translationY = totalDy * 0.9f
                         val absDy = abs(totalDy)
-                        val s = max(0.76f, 1f - absDy / 900f)
+                        val s = max(0.78f, 1f - absDy / 1100f)
                         scaleX = s
                         scaleY = s
                         val progress = (absDy / 340f).coerceIn(0f, 1f)

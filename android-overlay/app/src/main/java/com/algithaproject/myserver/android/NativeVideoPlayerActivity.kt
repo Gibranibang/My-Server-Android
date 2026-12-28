@@ -75,6 +75,8 @@ import java.io.InputStreamReader
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
+import java.text.SimpleDateFormat
+import java.util.Date
 import java.util.Locale
 import kotlin.math.abs
 
@@ -108,6 +110,7 @@ class NativeVideoPlayerActivity : AppCompatActivity() {
     private var player: ExoPlayer? = null
     private var isFirstPageSelection = true
     private var closedNotified = false
+    private var isFinishingAnimated = false
     private var pendingVideoBindRunnable: Runnable? = null
 
     private lateinit var rootFrame: FrameLayout
@@ -318,17 +321,33 @@ class NativeVideoPlayerActivity : AppCompatActivity() {
         initPlayer()
         viewPager.setCurrentItem(currentIndex, false)
         handlePageSelected(currentIndex, isInitial = true)
-        if (entrySourceRect != null) {
-            rootFrame.alpha = 0f
-            rootFrame.scaleX = 0.94f
-            rootFrame.scaleY = 0.94f
-            rootFrame.animate()
-                .alpha(1f)
-                .scaleX(1f)
-                .scaleY(1f)
-                .setDuration(220L)
-                .start()
-        }
+        rootFrame.alpha = 0f
+        rootFrame.scaleX = 0.96f
+        rootFrame.scaleY = 0.96f
+        rootFrame.animate()
+            .alpha(1f)
+            .scaleX(1f)
+            .scaleY(1f)
+            .setDuration(200L)
+            .start()
+    }
+
+    private fun animateExitAndFinish() {
+        if (isFinishingAnimated) return
+        isFinishingAnimated = true
+        player?.pause()
+        saveResumePosition()
+        rootFrame.animate().cancel()
+        rootFrame.animate()
+            .alpha(0f)
+            .scaleX(0.95f)
+            .scaleY(0.95f)
+            .setDuration(180L)
+            .withEndAction {
+                finish()
+                overridePendingTransition(0, android.R.anim.fade_out)
+            }
+            .start()
     }
 
     private fun loadSubtitlePrefs() {
@@ -469,11 +488,20 @@ class NativeVideoPlayerActivity : AppCompatActivity() {
             setBackgroundColor(Color.parseColor("#0D0F10"))
         }
 
-        playerView = PlayerView(this).apply {
-            useController = false
-            resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
-            keepScreenOn = true
-            setBackgroundColor(Color.BLACK)
+        playerView = try {
+            (layoutInflater.inflate(R.layout.vp_texture_player_view, null) as PlayerView).apply {
+                useController = false
+                resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+                keepScreenOn = true
+                setBackgroundColor(Color.BLACK)
+            }
+        } catch (_: Exception) {
+            PlayerView(this).apply {
+                useController = false
+                resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+                keepScreenOn = true
+                setBackgroundColor(Color.BLACK)
+            }
         }
         applySubtitleCaptionStyle()
 
@@ -590,7 +618,7 @@ class NativeVideoPlayerActivity : AppCompatActivity() {
                 intArrayOf(Color.argb(218, 13, 15, 16), Color.TRANSPARENT)
             )
         }
-        backBtn = makeIconButton(R.drawable.ic_vp_back, "Back", sizeDp = 44, padDp = 10) { finish() }
+        backBtn = makeIconButton(R.drawable.ic_vp_back, "Back", sizeDp = 44, padDp = 10) { animateExitAndFinish() }
         topBar.addView(backBtn)
 
         titleView = TextView(this).apply {
@@ -695,6 +723,18 @@ class NativeVideoPlayerActivity : AppCompatActivity() {
             toggleOrientation()
         }
         moreMenuPill.addView(rotRow)
+
+        val (shareRow, _) = makeMenuRow(R.drawable.ic_vp_share, "Share") {
+            player?.pause()
+            updatePlayPauseButton()
+            shareActiveMedia()
+        }
+        moreMenuPill.addView(shareRow)
+
+        val (infoRow, _) = makeMenuRow(R.drawable.ic_vp_info, "Media Info") {
+            setInfoSheetVisible(true)
+        }
+        moreMenuPill.addView(infoRow)
 
         moreMenuScroll = ScrollView(this).apply {
             visibility = View.GONE
@@ -855,13 +895,13 @@ class NativeVideoPlayerActivity : AppCompatActivity() {
         )
 
         buildPhotoBottomBar()
-        buildInfoSheetUi()
 
         rootFrame.addView(
             controlsOverlay,
             FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
         )
         buildSubtitleSheetUi()
+        buildInfoSheetUi()
         setContentView(rootFrame)
         ViewCompat.setOnApplyWindowInsetsListener(controlsOverlay) { _, insets ->
             val safe = insets.getInsets(WindowInsetsCompat.Type.displayCutout() or WindowInsetsCompat.Type.systemBars())
@@ -1134,6 +1174,10 @@ class NativeVideoPlayerActivity : AppCompatActivity() {
         infoSheetVisible = visible
         if (::infoSheetBackdrop.isInitialized) {
             infoSheetBackdrop.visibility = if (visible) View.VISIBLE else View.GONE
+            if (visible) {
+                infoSheetBackdrop.bringToFront()
+                infoSheetCard.setPadding(dp(18), dp(12), dp(18), maxOf(dp(24), insetBottomPx + dp(18)))
+            }
         }
         syncPagerInputEnabled()
         if (visible) {
@@ -1217,6 +1261,14 @@ class NativeVideoPlayerActivity : AppCompatActivity() {
         playerView.scaleX = 1f
         playerView.scaleY = 1f
         playerView.alpha = 1f
+        if (::viewPager.isInitialized) {
+            viewPager.animate().cancel()
+            viewPager.translationX = 0f
+            viewPager.translationY = 0f
+            viewPager.scaleX = 1f
+            viewPager.scaleY = 1f
+            viewPager.alpha = 1f
+        }
     }
 
     private fun detachPlayerFromHost() {
@@ -1355,6 +1407,7 @@ class NativeVideoPlayerActivity : AppCompatActivity() {
             val item = items[position]
             if (holder is VideoViewHolder) {
                 videoHolders[position] = holder
+                holder.posterView.visibility = View.VISIBLE
                 MediaPhotoLoader.loadVideoPoster(holder.container.context, holder.posterView, item, backendOrigin, authToken)
                 if (position == currentIndex && pendingVideoBindRunnable == null && playerView.parent == null) {
                     attachPlayerToPosition(position)
@@ -1386,7 +1439,7 @@ class NativeVideoPlayerActivity : AppCompatActivity() {
                         .setDuration(200L)
                         .withEndAction {
                             finish()
-                            overridePendingTransition(0, 0)
+                            overridePendingTransition(0, android.R.anim.fade_out)
                         }
                         .start()
                 }
@@ -1423,8 +1476,8 @@ class NativeVideoPlayerActivity : AppCompatActivity() {
     private fun createVideoGestureOverlay(): View {
         val gestureView = View(this)
         val audioManager = getSystemService(Context.AUDIO_SERVICE) as? AudioManager
-        var downX = 0f
-        var downY = 0f
+        var downRawX = 0f
+        var downRawY = 0f
         var draggingVertical = false
         var draggingVertDismiss = false
         var vertDismissTracker: VelocityTracker? = null
@@ -1475,37 +1528,39 @@ class NativeVideoPlayerActivity : AppCompatActivity() {
 
         gestureView.setOnTouchListener { v, ev ->
             detector.onTouchEvent(ev)
+            val screenEv = MotionEvent.obtain(ev)
+            screenEv.offsetLocation(ev.rawX - ev.x, ev.rawY - ev.y)
             when (ev.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
-                    downX = ev.x
-                    downY = ev.y
+                    downRawX = ev.rawX
+                    downRawY = ev.rawY
                     draggingVertical = false
                     draggingVertDismiss = false
                     vertDismissTracker?.recycle()
                     vertDismissTracker = VelocityTracker.obtain()
-                    vertDismissTracker?.addMovement(ev)
+                    vertDismissTracker?.addMovement(screenEv)
                     val lp = window.attributes
                     startBrightness = if (lp.screenBrightness in 0f..1f) lp.screenBrightness else 0.5f
                     startVolume = audioManager?.getStreamVolume(AudioManager.STREAM_MUSIC) ?: 0
                     maxVolume = (audioManager?.getStreamMaxVolume(AudioManager.STREAM_MUSIC) ?: 15).coerceAtLeast(1)
                 }
                 MotionEvent.ACTION_MOVE -> {
-                    vertDismissTracker?.addMovement(ev)
+                    vertDismissTracker?.addMovement(screenEv)
                     if (isSpeedBoostActive) {
+                        screenEv.recycle()
                         v.parent?.requestDisallowInterceptTouchEvent(true)
                         return@setOnTouchListener true
                     }
-                    val rawDy = ev.y - downY
-                    val dy = downY - ev.y
-                    val dx = ev.x - downX
+                    val rawDy = ev.rawY - downRawY
+                    val dy = downRawY - ev.rawY
+                    val dx = ev.rawX - downRawX
                     if (!draggingVertical && !draggingVertDismiss) {
                         if (abs(dx) > abs(rawDy) * 1.35f && abs(dx) > dp(14)) {
-                            // Let ViewPager2 take horizontal swipe cleanly
+                            screenEv.recycle()
                             v.parent?.requestDisallowInterceptTouchEvent(false)
                             return@setOnTouchListener false
-                        } else if (abs(rawDy) > dp(24) && abs(rawDy) > abs(dx) * 1.25f) {
-                            // YouTube-style: swipe up/down to exit ONLY when HUD controls are visible
-                            if (controlsVisible && !moreMenuVisible && !subtitleSheetVisible) {
+                        } else if (abs(rawDy) > dp(24) && abs(rawDy) > abs(dx) * 1.3f) {
+                            if (controlsVisible && !moreMenuVisible && !subtitleSheetVisible && !infoSheetVisible) {
                                 draggingVertDismiss = true
                             } else {
                                 draggingVertical = true
@@ -1514,19 +1569,20 @@ class NativeVideoPlayerActivity : AppCompatActivity() {
                         }
                     }
                     if (draggingVertDismiss) {
-                        playerView.translationX = dx * 0.2f
-                        playerView.translationY = rawDy
+                        // Translate viewPager atomically so posterView & TextureView never separate into 2 layers
+                        viewPager.translationX = dx * 0.2f
+                        viewPager.translationY = rawDy * 0.9f
                         val absDy = abs(rawDy)
-                        val s = (1f - absDy / 900f).coerceAtLeast(0.76f)
-                        playerView.scaleX = s
-                        playerView.scaleY = s
+                        val s = (1f - absDy / 1100f).coerceAtLeast(0.78f)
+                        viewPager.scaleX = s
+                        viewPager.scaleY = s
                         val progress = (absDy / 340f).coerceIn(0f, 1f)
                         val bgAlpha = ((1f - progress * 0.85f) * 255f).toInt().coerceIn(24, 255)
                         rootFrame.setBackgroundColor(Color.argb(bgAlpha, 13, 15, 16))
                         controlsOverlay.alpha = (1f - progress * 1.4f).coerceIn(0f, 1f)
                     } else if (draggingVertical && rootFrame.height > 0) {
                         val deltaRatio = dy / (rootFrame.height * 0.65f)
-                        if (downX < rootFrame.width / 2f) {
+                        if (downRawX < rootFrame.width / 2f) {
                             val nextB = (startBrightness + deltaRatio).coerceIn(0.05f, 1.0f)
                             window.attributes = window.attributes.apply { screenBrightness = nextB }
                             showHud("Brightness ${(nextB * 100).toInt()}%")
@@ -1538,6 +1594,7 @@ class NativeVideoPlayerActivity : AppCompatActivity() {
                     }
                 }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    vertDismissTracker?.addMovement(screenEv)
                     val vy = vertDismissTracker?.let {
                         it.computeCurrentVelocity(1000)
                         it.yVelocity
@@ -1546,7 +1603,7 @@ class NativeVideoPlayerActivity : AppCompatActivity() {
                     vertDismissTracker = null
 
                     if (draggingVertDismiss) {
-                        val finalDy = playerView.translationY
+                        val finalDy = viewPager.translationY
                         draggingVertDismiss = false
                         v.parent?.requestDisallowInterceptTouchEvent(false)
                         if (ev.actionMasked == MotionEvent.ACTION_UP &&
@@ -1555,19 +1612,19 @@ class NativeVideoPlayerActivity : AppCompatActivity() {
                             val dir = if (finalDy < 0f) -1f else 1f
                             val flyY = dir * maxOf(rootFrame.height * 0.6f, 360f)
                             controlsOverlay.animate().alpha(0f).setDuration(160L).start()
-                            playerView.animate()
+                            viewPager.animate()
                                 .translationY(flyY)
-                                .scaleX(0.72f)
-                                .scaleY(0.72f)
+                                .scaleX(0.76f)
+                                .scaleY(0.76f)
                                 .alpha(0f)
                                 .setDuration(200L)
                                 .withEndAction {
                                     finish()
-                                    overridePendingTransition(0, 0)
+                                    overridePendingTransition(0, android.R.anim.fade_out)
                                 }
                                 .start()
                         } else {
-                            playerView.animate()
+                            viewPager.animate()
                                 .translationX(0f)
                                 .translationY(0f)
                                 .scaleX(1f)
@@ -1577,6 +1634,7 @@ class NativeVideoPlayerActivity : AppCompatActivity() {
                             rootFrame.setBackgroundColor(Color.parseColor("#0D0F10"))
                             controlsOverlay.animate().alpha(1f).setDuration(180L).start()
                         }
+                        screenEv.recycle()
                         return@setOnTouchListener true
                     }
                     draggingVertical = false
@@ -1589,6 +1647,7 @@ class NativeVideoPlayerActivity : AppCompatActivity() {
                     }
                 }
             }
+            screenEv.recycle()
             true
         }
         return gestureView
@@ -1731,6 +1790,10 @@ class NativeVideoPlayerActivity : AppCompatActivity() {
                 }
                 updateTrackStatusLabels()
                 if (subtitleSheetVisible) populateSubtitleSheet()
+            }
+
+            override fun onRenderedFirstFrame() {
+                pagerAdapter.videoHolders[currentIndex]?.posterView?.visibility = View.INVISIBLE
             }
 
             override fun onIsPlayingChanged(isPlaying: Boolean) {
@@ -2574,7 +2637,7 @@ class NativeVideoPlayerActivity : AppCompatActivity() {
             setMoreMenuVisible(false)
             return
         }
-        super.onBackPressed()
+        animateExitAndFinish()
     }
 
     private fun buildPhotoBottomBar() {
@@ -2620,7 +2683,7 @@ class NativeVideoPlayerActivity : AppCompatActivity() {
             marginEnd = dp(4)
         }
         photoShareBtn = makeIconButton(R.drawable.ic_vp_share, "Share", sizeDp = 46, padDp = 11, bgColor = Color.TRANSPARENT) {
-            shareActivePhoto()
+            shareActiveMedia()
         }
         photoDownloadBtn = makeIconButton(R.drawable.ic_vp_download, "Save to Device", sizeDp = 46, padDp = 11, bgColor = Color.TRANSPARENT) {
             downloadActivePhotoToDevice()
@@ -2762,7 +2825,8 @@ class NativeVideoPlayerActivity : AppCompatActivity() {
             orientation = LinearLayout.VERTICAL
         }
         scroll.addView(infoSheetBody)
-        infoSheetCard.addView(scroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        val maxScrollH = (resources.displayMetrics.heightPixels * 0.58f).toInt().coerceIn(dp(220), dp(520))
+        infoSheetCard.addView(scroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, maxScrollH))
 
         infoSheetBackdrop.addView(
             infoSheetCard,
@@ -2873,7 +2937,16 @@ class NativeVideoPlayerActivity : AppCompatActivity() {
                 val h = info.optInt("height", 0)
                 if (w > 0 && h > 0) extra.add("Dimensions" to "$w x $h")
                 info.optString("mime_type", "").takeIf { it.isNotBlank() }?.let { extra.add("Type" to it) }
-                info.optString("taken_at", "").takeIf { it.isNotBlank() }?.let { extra.add("Taken" to it) }
+                val rawTaken = info.opt("taken_at")
+                if (rawTaken != null && rawTaken != JSONObject.NULL) {
+                    val s = rawTaken.toString().trim()
+                    val num = s.toLongOrNull()
+                    val formatted = if (num != null && num > 0L) {
+                        val ms = if (num < 10_000_000_000L) num * 1000L else num
+                        try { SimpleDateFormat("dd MMM yyyy, HH:mm", Locale.getDefault()).format(Date(ms)) } catch (_: Exception) { s }
+                    } else s
+                    if (formatted.isNotBlank()) extra.add("Taken" to formatted)
+                }
                 info.optString("location_name", "").takeIf { it.isNotBlank() }?.let { extra.add("Location" to it) }
                 val cam = "${info.optString("camera_make", "")} ${info.optString("camera_model", "")}".trim()
                 if (cam.isNotEmpty()) extra.add("Camera" to cam)
@@ -2937,9 +3010,10 @@ class NativeVideoPlayerActivity : AppCompatActivity() {
         }.start()
     }
 
-    private fun shareActivePhoto() {
+    private fun shareActiveMedia() {
         val item = items.getOrNull(currentIndex) ?: return
         val isLocal = item.isLocal || isLocalMediaPath(item.relativePath)
+        if (!isLocal) showHud("Preparing share...")
         Thread {
             try {
                 val shareFile: java.io.File = if (isLocal) {

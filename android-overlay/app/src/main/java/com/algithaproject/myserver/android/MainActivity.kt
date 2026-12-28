@@ -5143,6 +5143,7 @@ class MainActivity : TauriActivity() {
                         putExtra(NativeVideoPlayerActivity.EXTRA_SESSION_ID, sid)
                     }
                     activity.startActivity(intent)
+                    activity.overridePendingTransition(android.R.anim.fade_in, 0)
                 } catch (_: Exception) {
                 }
             }
