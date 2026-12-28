@@ -7362,6 +7362,14 @@
     html.is-overlay-scroll-locked body {
       overflow: hidden !important;
       overscroll-behavior: none !important;
+      scrollbar-width: none !important;
+      -ms-overflow-style: none !important;
+    }
+    html.is-overlay-scroll-locked::-webkit-scrollbar,
+    html.is-overlay-scroll-locked body::-webkit-scrollbar {
+      display: none !important;
+      width: 0 !important;
+      height: 0 !important;
     }
     html.is-music-overlay-settled #app-frame {
       visibility: hidden !important;
@@ -16028,6 +16036,7 @@
   </style>
   <link rel="stylesheet" href="/android-modules.css">
   <link rel="stylesheet" href="/music-player.css">
+  <link rel="stylesheet" href="/doc-scanner.css">
 </head>
 <body>
   <canvas id="myserverAmbientBgCanvas" aria-hidden="true"></canvas>
@@ -17681,11 +17690,11 @@
                   <h2 class="t-heading" id="lblSettingsUpdateTitle" style="margin:0; font-size:15px;">App &amp; Backend Updates</h2>
                 </div>
               </div>
-              <span class="status-pill neutral mono" id="androidAppVersionChip">v1.6.2</span>
+              <span class="status-pill neutral mono" id="androidAppVersionChip">v1.7.0</span>
             </div>
             <div class="sheet-field-group">
               <div class="sheet-field-head">
-                <div class="switch-info"><strong>MyServer Android</strong><span id="androidAppUpdateDetail">Installed: v1.6.2</span></div>
+                <div class="switch-info"><strong>MyServer Android</strong><span id="androidAppUpdateDetail">Installed: v1.7.0</span></div>
               </div>
               <div id="androidAppUpdateBtns" class="settings-btn-flex-row">
                 <button type="button" class="btn-sm primary" onclick="checkAndroidAppUpdate()">Check Update</button>
@@ -18131,6 +18140,17 @@
               <span class="tool-desc">Stream Server &amp; Phone library</span>
             </div>
           </button>
+
+          <button type="button" class="tool-card" id="v3ToolDocScannerCard" onclick="openDocScanner()">
+            <div class="tool-card-top">
+              <span class="tool-icon tone-green"><svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 8V6a2 2 0 0 1 2-2h2"/><path d="M20 8V6a2 2 0 0 0-2-2h-2"/><path d="M4 16v2a2 2 0 0 0 2 2h2"/><path d="M20 16v2a2 2 0 0 1-2 2h-2"/><line x1="7" y1="12" x2="17" y2="12"/></svg></span>
+              <span class="tool-status live" id="v3ToolDocScannerStatus">Scan</span>
+            </div>
+            <div class="tool-card-body">
+              <span class="tool-title">Document Scanner</span>
+              <span class="tool-desc">Capture, enhance &amp; export PDF/JPG/PNG</span>
+            </div>
+          </button>
         </div>
 
         <div class="tools-section-head">
@@ -18205,6 +18225,9 @@
           </button>
         </div>
       </div>
+
+      <!-- Document Scanner Full-Page View -->
+      <div id="docScannerView" class="workspace-view" style="display: none;"></div>
     </main>
   </div>
 
@@ -22825,6 +22848,7 @@
         backup: document.getElementById('backupView'),
         settings: document.getElementById('settingsView'),
         tools: document.getElementById('toolsView'),
+        'doc-scanner': document.getElementById('docScannerView'),
         admin: document.getElementById('adminView'),
       };
       document.getElementById('dashboardView').style.display = viewName === 'home' ? 'flex' : 'none';
@@ -22837,6 +22861,8 @@
       if (settingsEl) settingsEl.style.display = viewName === 'settings' ? 'flex' : 'none';
       const toolsEl = document.getElementById('toolsView');
       if (toolsEl) toolsEl.style.display = viewName === 'tools' ? 'flex' : 'none';
+      const docScannerEl = document.getElementById('docScannerView');
+      if (docScannerEl) docScannerEl.style.display = viewName === 'doc-scanner' ? 'flex' : 'none';
       document.getElementById('adminView').style.display = (viewName === 'admin' && currentUserIsAdmin) ? 'flex' : 'none';
       if (viewName === 'tools') {
         window.MyServerAndroidUI?.startBackupStatusPolling?.();
@@ -32016,7 +32042,7 @@
 
     function syncOverlayScrollLock() {
       const viewerOpen = document.body.classList.contains('has-viewer-open');
-      const musicOpen = Boolean(document.getElementById('musicPlayerOverlay')?.classList.contains('is-open'));
+      const musicOpen = Boolean(document.getElementById('musicPlayerOverlay')?.classList.contains('is-open') || document.getElementById('dsLiveOverlayRoot')?.classList.contains('is-open'));
       const switcherOpen = Boolean(document.getElementById('accountSwitcherPopover')?.classList.contains('active'));
       const notifOpen = Boolean(document.getElementById('notifCenterPanel')?.classList.contains('active'));
       const serverMgrOpen = Boolean(document.getElementById('serverManagerModal')?.classList.contains('active'));
@@ -43776,7 +43802,7 @@
       } catch (_) {}
     };
 
-    const FALLBACK_ANDROID_APP_VERSION = '1.6.2';
+    const FALLBACK_ANDROID_APP_VERSION = '1.7.0';
     const AUTO_CHECK_UPDATE_KEY = 'myserver_auto_check_update_v1';
     const AUTO_UPDATE_TS_ANDROID_KEY = 'myserver_auto_update_ts_android_v2';
     const AUTO_UPDATE_TS_BACKEND_KEY = 'myserver_auto_update_ts_backend_v2';
@@ -44682,6 +44708,7 @@
         'shared-with-me': 'explorerView',
         gallery: 'galleryView',
         tools: 'toolsView',
+        'doc-scanner': 'docScannerView',
         backup: 'backupView',
         'shared-links': 'sharedLinksView',
         admin: 'adminView',
@@ -44772,6 +44799,7 @@
         'shared-with-me': 1,
         gallery: 2,
         tools: 3,
+        'doc-scanner': 3,
         backup: 3,
         'shared-links': 3,
         admin: 3,
@@ -45680,6 +45708,9 @@
       if (window.MusicPlayerUI && typeof window.MusicPlayerUI.handleBack === 'function' && window.MusicPlayerUI.handleBack()) {
         return true;
       }
+      if (window.DocScannerUI && typeof window.DocScannerUI.handleBack === 'function' && window.DocScannerUI.handleBack()) {
+        return true;
+      }
       if (document.getElementById('setupWizardOverlay')?.classList.contains('active') && window.MyServerAndroidUI && typeof window.MyServerAndroidUI.closeSetupWizard === 'function') {
         const backBtn = document.getElementById('btnWizBackTop');
         if (!backBtn || backBtn.style.visibility !== 'hidden') {
@@ -45718,7 +45749,7 @@
       if (cur === 'explorer' && explorerSourceTab !== 'phone' && currentPath) { goParentFolder(); return true; }
       if (cur === 'shared-with-me') { openToolsView(true); return true; }
       if (cur === 'gallery' && typeof galleryActiveAlbum !== 'undefined' && galleryActiveAlbum) { closeGalleryAlbumDetail(true); return true; }
-      if (cur === 'backup' || cur === 'shared-links' || cur === 'admin' || cur === 'settings') { openToolsView(true); return true; }
+      if (cur === 'backup' || cur === 'shared-links' || cur === 'admin' || cur === 'settings' || cur === 'doc-scanner') { openToolsView(true); return true; }
       if (cur !== 'home') { openHomeView(); return true; }
       if (isOsBack) {
         const now = Date.now();
@@ -47281,7 +47312,7 @@
         if (typeof _overlayScrollLocked !== 'undefined' && _overlayScrollLocked) return true;
         if (document.documentElement.classList.contains('is-auth-active')) return true;
         if (document.body.classList.contains('has-viewer-open')) return true;
-        if (document.getElementById('musicPlayerOverlay')?.classList.contains('is-open')) return true;
+        if (document.getElementById('musicPlayerOverlay')?.classList.contains('is-open') || document.getElementById('dsLiveOverlayRoot')?.classList.contains('is-open')) return true;
         if (document.getElementById('notifCenterPanel')?.classList.contains('active')) return true;
         if (document.querySelector('.modal-backdrop.active, #dash-wrap.is-edit-mode')) return true;
         return false;
@@ -49318,5 +49349,6 @@
     <div class="ms-toast-box" id="msToastBox" aria-live="polite"></div>
   </div>
   <script src="/music-player.js"></script>
+  <script src="/doc-scanner.js"></script>
 </body>
 </html>

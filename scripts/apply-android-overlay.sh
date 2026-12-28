@@ -88,6 +88,7 @@ required_perms = [
     ("android.permission.VIBRATE", None),
     ("android.permission.HIGH_SAMPLING_RATE_SENSORS", None),
     ("android.permission.RECORD_AUDIO", None),
+    ("android.permission.CAMERA", None),
     ("android.permission.READ_MEDIA_IMAGES", None),
     ("android.permission.READ_MEDIA_VIDEO", None),
     ("android.permission.READ_MEDIA_AUDIO", None),
@@ -105,6 +106,17 @@ for perm_name, max_sdk in required_perms:
         if max_sdk:
             el.set(attr("maxSdkVersion"), max_sdk)
         root.insert(0, el)
+
+# Ensure optional camera feature so devices without cameras can still install
+existing_features = {
+    el.get(attr("name"))
+    for el in root.findall("uses-feature")
+}
+if "android.hardware.camera.any" not in existing_features:
+    feat = ET.Element("uses-feature")
+    feat.set(attr("name"), "android.hardware.camera.any")
+    feat.set(attr("required"), "false")
+    root.insert(0, feat)
 
 # Allow listing user-launchable apps for Protected Apps picker on Android 11+
 queries_el = root.find("queries")

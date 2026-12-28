@@ -432,6 +432,21 @@
         return { ok: false, error: 'Unable to open file' };
       },
 
+      saveBase64File(dirPath, fileName, base64Data) {
+        if (window.MyServerNativeAndroid && typeof window.MyServerNativeAndroid.saveLocalBase64File === 'function') {
+          try {
+            return JSON.parse(
+              window.MyServerNativeAndroid.saveLocalBase64File(
+                String(dirPath || ''),
+                String(fileName || ''),
+                String(base64Data || '')
+              ) || '{}'
+            );
+          } catch (_) {}
+        }
+        return { ok: false, error: 'Native local save unavailable' };
+      },
+
       shareFile(filePath) {
         if (window.MyServerNativeAndroid && typeof window.MyServerNativeAndroid.shareLocalFile === 'function') {
           try { return JSON.parse(window.MyServerNativeAndroid.shareLocalFile(String(filePath || '')) || '{}'); } catch (_) {}

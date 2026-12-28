@@ -127,6 +127,7 @@ class MainActivity : TauriActivity() {
         private const val REQ_MEDIA_PERMS = 4108
         private const val REQ_BACKUP_TREE_PICKER = 4115
         private const val REQ_AUDIO_RECORD_PERM = 4119
+        private const val REQ_CAMERA_PERM = 4120
         private const val REQ_MOBILE_SHARE_TREE_PICKER = 9304
         private const val DOWNLOAD_CHANNEL_ID = "myserver_downloads"
         private val downloadNotifSeq = AtomicInteger(5200)
@@ -1044,6 +1045,21 @@ class MainActivity : TauriActivity() {
                     )
                 } catch (_: Throwable) {}
             }
+        } else if (requestCode == REQ_CAMERA_PERM) {
+            val granted = grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED
+            val req = pendingWebPermissionRequest
+            pendingWebPermissionRequest = null
+            if (req != null) {
+                runOnUiThread {
+                    try {
+                        if (granted) {
+                            req.grant(arrayOf(PermissionRequest.RESOURCE_VIDEO_CAPTURE))
+                        } else {
+                            req.deny()
+                        }
+                    } catch (_: Throwable) {}
+                }
+            }
         }
     }
 
@@ -1166,6 +1182,8 @@ class MainActivity : TauriActivity() {
         webView.settings.mixedContentMode = android.webkit.WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
         webView.settings.mediaPlaybackRequiresUserGesture = false
         webView.overScrollMode = View.OVER_SCROLL_NEVER
+        webView.isVerticalScrollBarEnabled = false
+        webView.isHorizontalScrollBarEnabled = false
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             try {
                 webView.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false)
@@ -1456,6 +1474,34 @@ class MainActivity : TauriActivity() {
         }
 
         override fun onPermissionRequest(request: PermissionRequest?) {
+            if (request != null && request.resources.contains(PermissionRequest.RESOURCE_VIDEO_CAPTURE)) {
+                val hasCam = ContextCompat.checkSelfPermission(
+                    this@MainActivity,
+                    Manifest.permission.CAMERA
+                ) == PackageManager.PERMISSION_GRANTED
+                if (hasCam) {
+                    runOnUiThread {
+                        try {
+                            request.grant(arrayOf(PermissionRequest.RESOURCE_VIDEO_CAPTURE))
+                        } catch (_: Throwable) {}
+                    }
+                } else {
+                    pendingWebPermissionRequest = request
+                    runOnUiThread {
+                        try {
+                            ActivityCompat.requestPermissions(
+                                this@MainActivity,
+                                arrayOf(Manifest.permission.CAMERA),
+                                REQ_CAMERA_PERM
+                            )
+                        } catch (_: Throwable) {
+                            pendingWebPermissionRequest = null
+                            try { request.deny() } catch (_: Throwable) {}
+                        }
+                    }
+                }
+                return
+            }
             if (request != null && request.resources.contains(PermissionRequest.RESOURCE_AUDIO_CAPTURE)) {
                 val hasPerm = ContextCompat.checkSelfPermission(
                     this@MainActivity,
@@ -6140,6 +6186,73 @@ class MainActivity : TauriActivity() {
                 JSONObject().put("ok", true).toString()
             } catch (ex: Throwable) {
                 JSONObject().put("ok", false).put("error", ex.message ?: "Unable to share file").toString()
+            }
+        }
+
+        @JavascriptInterface
+        fun saveLocalBase64File(dirPath: String, fileName: String, base64Data: String): String {
+            if (!hasLocalFileManagerPermission()) {
+                return JSONObject().put("ok", false).put("error", "Storage permission required").toString()
+            }
+            val cleanName = sanitizeLocalItemName(fileName)
+            if (cleanName.isEmpty()) {
+                return JSONObject().put("ok", false).put("error", "Invalid file name").toString()
+            }
+            val trimmedDir = dirPath.trim().ifEmpty { "/storage/emulated/0/Documents/MyServer Scans" }
+            val resolvedDir = resolveAllowedLocalPath(trimmedDir, requireExists = false)
+                ?: return JSONObject().put("ok", false).put("error", "Folder path not allowed").toString()
+            val targetDir = resolvedDir.first
+            if (!targetDir.exists()) {
+                if (!targetDir.mkdirs() && !targetDir.isDirectory) {
+                    return JSONObject().put("ok", false).put("error", "Failed to create destination folder").toString()
+                }
+            }
+            if (!targetDir.isDirectory) {
+                return JSONObject().put("ok", false).put("error", "Destination is not a folder").toString()
+            }
+            val dotIdx = cleanName.lastIndexOf('.')
+            val stem = if (dotIdx > 0) cleanName.substring(0, dotIdx) else cleanName
+            val ext = if (dotIdx > 0) cleanName.substring(dotIdx) else ""
+            var finalName = cleanName
+            var dest = File(targetDir, finalName)
+            var counter = 2
+            while (dest.exists() && counter < 999) {
+                finalName = "${stem}_${counter}${ext}"
+                dest = File(targetDir, finalName)
+                counter++
+            }
+            val payload = try {
+                android.util.Base64.decode(base64Data, android.util.Base64.DEFAULT)
+            } catch (_: Throwable) {
+                return JSONObject().put("ok", false).put("error", "Invalid file data").toString()
+            }
+            val tmpFile = File(targetDir, ".__ms_scan_${System.currentTimeMillis()}_${counter}.tmp")
+            return try {
+                tmpFile.outputStream().use { out ->
+                    out.write(payload)
+                    out.flush()
+                }
+                if (!tmpFile.renameTo(dest)) {
+                    tmpFile.copyTo(dest, overwrite = false)
+                    tmpFile.delete()
+                }
+                try {
+                    android.media.MediaScannerConnection.scanFile(
+                        activity,
+                        arrayOf(dest.absolutePath),
+                        null,
+                        null
+                    )
+                } catch (_: Throwable) {}
+                JSONObject()
+                    .put("ok", true)
+                    .put("path", dest.absolutePath)
+                    .put("name", finalName)
+                    .put("size", payload.size.toLong())
+                    .toString()
+            } catch (ex: Throwable) {
+                try { tmpFile.delete() } catch (_: Throwable) {}
+                JSONObject().put("ok", false).put("error", ex.message ?: "Failed to save file").toString()
             }
         }
 
