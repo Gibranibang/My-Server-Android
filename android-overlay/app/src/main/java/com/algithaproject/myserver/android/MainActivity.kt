@@ -344,6 +344,25 @@ class MainActivity : TauriActivity() {
                 null
             }
         }
+
+        fun loadLocalApkIconBitmap(context: Context, apkPath: String, maxSize: Int = 144): Bitmap? {
+            return try {
+                val pm = context.packageManager
+                val pkgInfo = pm.getPackageArchiveInfo(apkPath, 0) ?: return null
+                val appInfo = pkgInfo.applicationInfo ?: return null
+                appInfo.sourceDir = apkPath
+                appInfo.publicSourceDir = apkPath
+                val drawable = appInfo.loadIcon(pm) ?: return null
+                val targetSize = maxSize.coerceIn(48, 192)
+                val bmp = Bitmap.createBitmap(targetSize, targetSize, Bitmap.Config.ARGB_8888)
+                val canvas = android.graphics.Canvas(bmp)
+                drawable.setBounds(0, 0, targetSize, targetSize)
+                drawable.draw(canvas)
+                bmp
+            } catch (_: Throwable) {
+                null
+            }
+        }
     }
 
     private var lastFallbackBackMs: Long = 0L
@@ -6995,6 +7014,8 @@ class MainActivity : TauriActivity() {
             val cacheKey = "${file.absolutePath}|${file.lastModified()}|$cap"
             sharedLocalThumbCache.get(cacheKey)?.let { return it }
             val mime = resolveMimeTypeForFile(file)
+            val isApk = file.name.lowercase(Locale.ROOT).endsWith(".apk") ||
+                mime == "application/vnd.android.package-archive"
             val bmp: Bitmap? = try {
                 if (mime.startsWith("image/")) {
                     val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
@@ -7019,6 +7040,8 @@ class MainActivity : TauriActivity() {
                     }
                 } else if (mime.startsWith("audio/")) {
                     loadLocalAudioArtBitmap(activity.applicationContext, file.absolutePath, cap)
+                } else if (isApk) {
+                    loadLocalApkIconBitmap(activity.applicationContext, file.absolutePath, cap)
                 } else null
             } catch (_: Throwable) {
                 null
@@ -7030,8 +7053,13 @@ class MainActivity : TauriActivity() {
                     Bitmap.createScaledBitmap(bmp, maxOf(1, (bmp.width * scale).toInt()), maxOf(1, (bmp.height * scale).toInt()), true)
                 } else bmp
                 val baos = ByteArrayOutputStream()
-                outBmp.compress(Bitmap.CompressFormat.JPEG, 72, baos)
-                val dataUri = "data:image/jpeg;base64," + Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP)
+                val dataUri = if (isApk) {
+                    outBmp.compress(Bitmap.CompressFormat.PNG, 100, baos)
+                    "data:image/png;base64," + Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP)
+                } else {
+                    outBmp.compress(Bitmap.CompressFormat.JPEG, 72, baos)
+                    "data:image/jpeg;base64," + Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP)
+                }
                 if (outBmp !== bmp) outBmp.recycle()
                 bmp.recycle()
                 sharedLocalThumbCache.put(cacheKey, dataUri)
