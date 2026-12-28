@@ -135,6 +135,14 @@ class NativeVideoPlayerActivity : AppCompatActivity() {
     private lateinit var infoSheetBody: LinearLayout
     private lateinit var titleView: TextView
     private lateinit var counterPill: TextView
+    private val dotoTypeface: Typeface by lazy {
+        try {
+            androidx.core.content.res.ResourcesCompat.getFont(this, R.font.doto)
+                ?: Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+        } catch (_: Throwable) {
+            Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+        }
+    }
     private lateinit var subtitleBtn: ImageButton
     private lateinit var moreBtn: ImageButton
     private lateinit var moreMenuScroll: ScrollView
@@ -635,9 +643,10 @@ class NativeVideoPlayerActivity : AppCompatActivity() {
         )
 
         counterPill = TextView(this).apply {
-            setTextColor(Color.parseColor("#A6D957"))
+            setTextColor(Color.WHITE)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-            typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+            typeface = dotoTypeface
+            fontFeatureSettings = "tnum"
             setPadding(dp(10), dp(5), dp(10), dp(5))
             minimumHeight = dp(30)
             gravity = Gravity.CENTER
@@ -777,13 +786,15 @@ class NativeVideoPlayerActivity : AppCompatActivity() {
             text = "00:00"
             setTextColor(Color.WHITE)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-            typeface = Typeface.MONOSPACE
+            typeface = dotoTypeface
+            fontFeatureSettings = "tnum"
         }
         durationView = TextView(this).apply {
             text = "00:00"
             setTextColor(Color.argb(200, 255, 255, 255))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-            typeface = Typeface.MONOSPACE
+            typeface = dotoTypeface
+            fontFeatureSettings = "tnum"
         }
         seekBar = MaterialRoundSeekBar(this).apply {
             max = 1000
