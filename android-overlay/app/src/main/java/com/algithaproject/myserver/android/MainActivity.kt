@@ -5096,13 +5096,51 @@ class MainActivity : TauriActivity() {
             playlistJson: String,
             startIndex: Int
         ) {
+            openNativeMediaViewer(backendOriginUrl, authToken, playlistJson, startIndex, "")
+        }
+
+        @JavascriptInterface
+        fun openNativeMediaViewer(
+            backendOriginUrl: String,
+            authToken: String,
+            itemsJson: String,
+            startIndex: Int,
+            sourceRectJson: String
+        ) {
             activity.runOnUiThread {
                 try {
+                    val parsedItems = MediaViewerSessionStore.parseItemsJson(itemsJson, defaultKind = "image")
+                    if (parsedItems.isEmpty()) return@runOnUiThread
+                    val rect = MediaViewerSessionStore.parseSourceRectJson(sourceRectJson)
+                    val sid = MediaViewerSessionStore.putSession(
+                        backendOrigin = backendOriginUrl,
+                        authToken = authToken,
+                        items = parsedItems,
+                        startIndex = startIndex,
+                        sourceRect = rect
+                    )
+                    MediaViewerSessionStore.onViewerClosedListener = { lastPath, lastIdx ->
+                        activity.runOnUiThread {
+                            try {
+                                val escapedPath = org.json.JSONObject.quote(lastPath)
+                                val js = "window.dispatchEvent(new CustomEvent('myserver:native-viewer-closed',{detail:{path:$escapedPath,index:$lastIdx}}));"
+                                activity.activeWebView?.evaluateJavascript(js, null)
+                            } catch (_: Exception) {
+                            }
+                        }
+                    }
+                    MediaViewerSessionStore.onItemDeletedListener = { deletedPath ->
+                        activity.runOnUiThread {
+                            try {
+                                val escapedPath = org.json.JSONObject.quote(deletedPath)
+                                val js = "window.dispatchEvent(new CustomEvent('myserver:native-viewer-deleted',{detail:{path:$escapedPath}}));"
+                                activity.activeWebView?.evaluateJavascript(js, null)
+                            } catch (_: Exception) {
+                            }
+                        }
+                    }
                     val intent = Intent(activity, NativeVideoPlayerActivity::class.java).apply {
-                        putExtra(NativeVideoPlayerActivity.EXTRA_BACKEND_ORIGIN, backendOriginUrl)
-                        putExtra(NativeVideoPlayerActivity.EXTRA_AUTH_TOKEN, authToken)
-                        putExtra(NativeVideoPlayerActivity.EXTRA_PLAYLIST_JSON, playlistJson)
-                        putExtra(NativeVideoPlayerActivity.EXTRA_START_INDEX, startIndex)
+                        putExtra(NativeVideoPlayerActivity.EXTRA_SESSION_ID, sid)
                     }
                     activity.startActivity(intent)
                 } catch (_: Exception) {

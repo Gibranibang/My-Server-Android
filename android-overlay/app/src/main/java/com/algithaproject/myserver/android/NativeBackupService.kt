@@ -405,7 +405,8 @@ class NativeBackupService : Service() {
                 ""
             }
             return when (httpCode) {
-                401, 403 -> "Session expired. Open MyServer to reconnect."
+                401 -> "Session expired. Open MyServer to reconnect."
+                403 -> detail.ifEmpty { "Access denied for this backup destination or account (HTTP 403)." }
                 507 -> "Server storage is full. Free up disk space on your server."
                 413 -> "File exceeds server upload size limit."
                 400 -> detail.ifEmpty { "Upload session rejected (HTTP 400)." }
@@ -498,8 +499,10 @@ class NativeBackupService : Service() {
                         bw.newLine()
                     }
                 }
-                if (dest.exists()) dest.delete()
-                tmp.renameTo(dest)
+                if (!tmp.renameTo(dest)) {
+                    if (dest.exists()) dest.delete()
+                    tmp.renameTo(dest)
+                }
             } catch (_: Exception) {
                 try {
                     if (tmp.exists()) tmp.delete()
@@ -780,7 +783,28 @@ class NativeBackupService : Service() {
                 val pEd = profilePrefs.edit()
                 pEd.putBoolean("initialized", true)
 
-                if (!alreadyInit && !root.getBoolean(PREF_LEGACY_MIGRATED, false)) {
+                if (!alreadyInit && derivedKey.contains("|u:")) {
+                    val unscopedKey = derivedKey.substringBefore("|u:")
+                    if (unscopedKey.isNotBlank()) {
+                        val unscopedPrefs = getProfilePrefs(ctx, unscopedKey)
+                        if (unscopedPrefs.getBoolean("initialized", false)) {
+                            pEd.putBoolean("enabled", unscopedPrefs.getBoolean("enabled", false))
+                            pEd.putInt("intervalMinutes", unscopedPrefs.getInt("intervalMinutes", 60))
+                            pEd.putBoolean("wifiOnly", unscopedPrefs.getBoolean("wifiOnly", true))
+                            pEd.putBoolean("chargingOnly", unscopedPrefs.getBoolean("chargingOnly", false))
+                            pEd.putBoolean("preserveStructure", unscopedPrefs.getBoolean("preserveStructure", true))
+                            pEd.putBoolean("includeVideos", unscopedPrefs.getBoolean("includeVideos", true))
+                            val prevTarget = unscopedPrefs.getString("targetFolder", "")?.trim().orEmpty()
+                            if (prevTarget.isNotEmpty()) pEd.putString("targetFolder", prevTarget)
+                            val prevSources = unscopedPrefs.getString("sourceFolders", "")?.trim().orEmpty()
+                            if (prevSources.isNotEmpty()) pEd.putString("sourceFolders", prevSources)
+                            pEd.putLong("lastRunAt", unscopedPrefs.getLong("lastRunAt", 0L))
+                            pEd.putLong("lastSuccessAt", unscopedPrefs.getLong("lastSuccessAt", 0L))
+                            val prevFailed = unscopedPrefs.getString("failedItemsJson", "")?.trim().orEmpty()
+                            if (prevFailed.isNotEmpty()) pEd.putString("failedItemsJson", prevFailed)
+                        }
+                    }
+                } else if (!alreadyInit && !root.getBoolean(PREF_LEGACY_MIGRATED, false)) {
                     val legacySrv = root.getString("serverUrl", "")?.trim().orEmpty()
                     val legacyOrigin = normalizeOriginHostPort(legacySrv)
                     val curOrigin = normalizeOriginHostPort(cleanPrimary)
@@ -1610,7 +1634,7 @@ class NativeBackupService : Service() {
             registerDeviceAndTask(serverUrl, fallbackUrl, token, deviceId, taskId, fallbackTaskId, targetFolder)
         } catch (e: Exception) {
             val friendly = friendlyMessageFromException(e)
-            val isAuth = e is BackupHttpException && (e.httpCode == 401 || e.httpCode == 403)
+            val isAuth = e is BackupHttpException && e.httpCode == 401
             synchronized(statusLock) {
                 currentState = if (isAuth) "auth_required" else "error"
                 lastError = friendly
@@ -1701,14 +1725,15 @@ class NativeBackupService : Service() {
                 } catch (e: BackupHttpException) {
                     if (hashCacheDirty) saveHashCache(this)
                     val msg = friendlyMessageFromException(e)
-                    val isAuth = e.httpCode == 401 || e.httpCode == 403
+                    val isAuth = e.httpCode == 401
                     synchronized(statusLock) {
                         currentState = if (isAuth) "auth_required" else "error"
-                        lastError = if (isAuth) msg else "Deduplication check failed; stopped safely to prevent duplicate uploads ($msg)."
+                        lastError = if (isAuth || e.httpCode == 403) msg else "Deduplication check failed; stopped safely to prevent duplicate uploads ($msg)."
                         persistSummaryLocked(prefs)
                     }
                     appendLog(
                         if (isAuth) "Authentication required: $msg"
+                        else if (e.httpCode == 403) "Access denied: $msg"
                         else "Dedup check failed (aborted safely, no re-upload): $msg",
                         this,
                         runProfileKey
@@ -1807,15 +1832,24 @@ class NativeBackupService : Service() {
                             recordFailedItem(this, item.file, item.relativePath, reason, runProfileKey)
                             if (e.httpCode == 401 || e.httpCode == 403) {
                                 if (failFastAbort.compareAndSet(false, true)) {
+                                    val isAuth = e.httpCode == 401
                                     synchronized(statusLock) {
                                         filesFailed++
-                                        currentState = "auth_required"
+                                        currentState = if (isAuth) "auth_required" else "error"
                                         lastError = reason
                                         speedBps.set(0L)
                                     }
                                     appendLog("Backup paused (${item.file.name}): $reason")
                                     stopForegroundSafe()
-                                    updateNotification("My-Server Backup", reason, false, 0, 0, showControls = false, ongoing = false)
+                                    updateNotification(
+                                        if (isAuth) "My-Server Backup" else "My-Server Backup Error",
+                                        reason,
+                                        false,
+                                        0,
+                                        0,
+                                        showControls = false,
+                                        ongoing = false
+                                    )
                                     reportLiveProgress(force = true)
                                 }
                                 break
@@ -2210,7 +2244,9 @@ class NativeBackupService : Service() {
             val serverTaskId = taskResp.optString("task_id", taskId).trim().ifEmpty { taskId }
             canonicalDeviceId to serverTaskId
         } catch (e: BackupHttpException) {
-            if (e.httpCode == 403 && fallbackTaskId != taskId) {
+            val isFolderAclDenied = e.rawBody.contains("disk atau folder", ignoreCase = true) ||
+                e.rawBody.contains("di luar hak akses", ignoreCase = true)
+            if (e.httpCode == 403 && fallbackTaskId != taskId && !isFolderAclDenied) {
                 val fallbackPayload = JSONObject().apply {
                     put("task_id", fallbackTaskId)
                     put("device_id", canonicalDeviceId)
@@ -2276,12 +2312,21 @@ class NativeBackupService : Service() {
             }
         }
         val finalResp = resp ?: throw (lastErr ?: RuntimeException("check-hashes failed"))
+        if (!finalResp.has("needed_files") && !finalResp.has("missing_or_modified")) {
+            throw RuntimeException("Invalid deduplication response from server")
+        }
+        if (finalResp.has("total_checked")) {
+            val checkedCount = finalResp.optInt("total_checked", -1)
+            if (checkedCount != batch.size) {
+                throw RuntimeException("Deduplication count mismatch from server ($checkedCount vs ${batch.size})")
+            }
+        }
         val out = HashSet<String>()
         val neededArr = finalResp.optJSONArray("needed_files")
         if (neededArr != null) {
             for (i in 0 until neededArr.length()) {
                 val obj = neededArr.optJSONObject(i)
-                val rel = obj?.optString("relative_path", "")?.trim() ?: neededArr.optString(i, "").trim()
+                val rel = obj?.optString("relative_path", "") ?: neededArr.optString(i, "")
                 if (rel.isNotEmpty()) out.add(rel)
             }
             return out
@@ -2289,11 +2334,12 @@ class NativeBackupService : Service() {
         val legacyArr = finalResp.optJSONArray("missing_or_modified")
         if (legacyArr != null) {
             for (i in 0 until legacyArr.length()) {
-                val rel = legacyArr.optString(i, "").trim()
+                val rel = legacyArr.optString(i, "")
                 if (rel.isNotEmpty()) out.add(rel)
             }
+            return out
         }
-        return out
+        throw RuntimeException("Invalid deduplication payload from server")
     }
 
     private fun uploadItemChunked(

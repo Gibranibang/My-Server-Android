@@ -17690,11 +17690,11 @@
                   <h2 class="t-heading" id="lblSettingsUpdateTitle" style="margin:0; font-size:15px;">App &amp; Backend Updates</h2>
                 </div>
               </div>
-              <span class="status-pill neutral mono" id="androidAppVersionChip">v1.7.1</span>
+              <span class="status-pill neutral mono" id="androidAppVersionChip">v1.8.0</span>
             </div>
             <div class="sheet-field-group">
               <div class="sheet-field-head">
-                <div class="switch-info"><strong>MyServer Android</strong><span id="androidAppUpdateDetail">Installed: v1.7.1</span></div>
+                <div class="switch-info"><strong>MyServer Android</strong><span id="androidAppUpdateDetail">Installed: v1.8.0</span></div>
               </div>
               <div id="androidAppUpdateBtns" class="settings-btn-flex-row">
                 <button type="button" class="btn-sm primary" onclick="checkAndroidAppUpdate()">Check Update</button>
@@ -32268,7 +32268,52 @@
       if (activeViewerItem) downloadItem(activeViewerItem);
     }
 
+    window.addEventListener('myserver:native-viewer-closed', (ev) => {
+      const detail = ev && ev.detail ? ev.detail : null;
+      if (detail && detail.path) {
+        scrollUnderlyingViewToMediaItem({ relative_path: detail.path }, true);
+      }
+    });
+    window.addEventListener('myserver:native-viewer-deleted', (ev) => {
+      const detail = ev && ev.detail ? ev.detail : null;
+      const delPath = detail && detail.path ? String(detail.path) : '';
+      if (!delPath) return;
+      if (Array.isArray(galleryItems)) galleryItems = galleryItems.filter((it) => it && it.relative_path !== delPath);
+      if (Array.isArray(viewerMediaList)) viewerMediaList = viewerMediaList.filter((it) => it && it.relative_path !== delPath);
+      if (Array.isArray(galleryImages)) galleryImages = galleryImages.filter((it) => it && it.relative_path !== delPath);
+      if (activeView === 'gallery' && typeof renderGalleryMedia === 'function') {
+        renderGalleryMedia(false);
+      }
+    });
+
     function openLightbox(item) {
+      if (item && window.MyServerNativeAndroid && typeof window.MyServerNativeAndroid.openNativeMediaViewer === 'function') {
+        const srcList = (Array.isArray(viewerMediaList) && viewerMediaList.length)
+          ? viewerMediaList.slice()
+          : ((Array.isArray(galleryImages) && galleryImages.length) ? galleryImages.slice() : [item]);
+        let startIdx = srcList.findIndex((x) => x && x.relative_path === item.relative_path);
+        if (startIdx < 0) {
+          srcList.unshift(item);
+          startIdx = 0;
+        }
+        let rectJson = '';
+        try {
+          const tileEl = typeof findUnderlyingMediaElement === 'function' ? findUnderlyingMediaElement(item) : null;
+          if (tileEl && typeof tileEl.getBoundingClientRect === 'function') {
+            const r = tileEl.getBoundingClientRect();
+            if (r.width > 0 && r.height > 0) {
+              rectJson = JSON.stringify({
+                left: Math.round(r.left),
+                top: Math.round(r.top),
+                width: Math.round(r.width),
+                height: Math.round(r.height)
+              });
+            }
+          }
+        } catch (_) {}
+        window.MyServerNativeAndroid.openNativeMediaViewer(backendOrigin, authToken || '', JSON.stringify(srcList), startIdx, rectJson);
+        return;
+      }
       if (item && (isVideoExtension(item.extension) || item.media_kind === 'video')) {
         const list = (Array.isArray(viewerMediaList) && viewerMediaList.length)
           ? viewerMediaList
@@ -33158,6 +33203,14 @@
 
     function openActivePdfExternally(e) {
       if (window.MyServerNativeAndroid && activeViewerItem) {
+        if (activeViewerItem.is_local) {
+          if (typeof window.MyServerNativeAndroid.openLocalFile === 'function') {
+            if (e && typeof e.preventDefault === 'function') e.preventDefault();
+            window.MyServerNativeAndroid.openLocalFile(activeViewerItem.relative_path);
+            return false;
+          }
+          return true;
+        }
         const dlUrl = withAuthToken(`${backendOrigin}/api/v1/storage/download?path=${encodeURIComponent(activeViewerItem.relative_path)}`);
         if (typeof window.MyServerNativeAndroid.openWithExternalApp === 'function') {
           if (e && typeof e.preventDefault === 'function') e.preventDefault();
@@ -35729,7 +35782,8 @@
         device_id: devId,
         device_name: `${browser} (${osName})`,
         device_type: devType,
-        app_version: '2.5.1',
+        app_version: (typeof getInstalledAndroidAppVersion === 'function' && getInstalledAndroidAppVersion())
+          || (typeof FALLBACK_ANDROID_APP_VERSION !== 'undefined' ? FALLBACK_ANDROID_APP_VERSION : '1.7.1'),
         channel: 'web_session',
       };
     }
@@ -43802,7 +43856,7 @@
       } catch (_) {}
     };
 
-    const FALLBACK_ANDROID_APP_VERSION = '1.7.1';
+    const FALLBACK_ANDROID_APP_VERSION = '1.8.0';
     const AUTO_CHECK_UPDATE_KEY = 'myserver_auto_check_update_v1';
     const AUTO_UPDATE_TS_ANDROID_KEY = 'myserver_auto_update_ts_android_v2';
     const AUTO_UPDATE_TS_BACKEND_KEY = 'myserver_auto_update_ts_backend_v2';

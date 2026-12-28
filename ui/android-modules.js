@@ -842,12 +842,61 @@
     const routes = _resolveBackupRouteUrls();
     const tok = (typeof authToken !== 'undefined' && authToken) || localStorage.getItem('myserver_auth_token') || '';
     const pk = getBackupProfileKey();
-    if (!routes.primary || !tok || !pk) {
+    if (!tok) {
       window.MyServerAndroidBridge.backupClearSession();
+      return '';
+    }
+    if (!routes.primary || !pk) {
       return '';
     }
     window.MyServerAndroidBridge.backupSyncAuth(pk, routes.primary, routes.fallback, tok);
     return pk;
+  }
+
+  function _getAllowedBackupDisks() {
+    return (typeof allowedDisks !== 'undefined' && Array.isArray(allowedDisks))
+      ? allowedDisks.map((d) => String(d || '').trim()).filter(Boolean)
+      : [];
+  }
+
+  function _isCurrentUserAdmin() {
+    return typeof currentUserIsAdmin !== 'undefined' && currentUserIsAdmin === true;
+  }
+
+  async function _ensureAllowedBackupTarget(cfg) {
+    if (!cfg || _isCurrentUserAdmin()) return cfg;
+    const disks = _getAllowedBackupDisks();
+    if (!disks.length) return cfg;
+    const normDisk = (s) => String(s || '').trim().toLowerCase().replace(/\s+/g, '_');
+    const allowedNorms = disks.map(normDisk);
+    const curTarget = String(cfg.targetFolder || '').replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+    const parts = curTarget ? curTarget.split('/').filter(Boolean) : [];
+    const rootNorm = parts.length ? normDisk(parts[0]) : '';
+    if (rootNorm && allowedNorms.includes(rootNorm)) return cfg;
+
+    let modelSuffix = 'Android';
+    const bkpIdx = parts.findIndex((p) => p.toLowerCase() === 'backups');
+    if (bkpIdx >= 0 && parts.length > bkpIdx + 1) {
+      modelSuffix = parts.slice(bkpIdx + 1).join('/');
+    } else if (parts.length > 0 && parts[0].toLowerCase() !== 'backups') {
+      modelSuffix = parts[parts.length - 1];
+    }
+    const nextTarget = `${disks[0]}/Backups/${modelSuffix}`;
+    const routes = _resolveBackupRouteUrls();
+    const tok = (typeof authToken !== 'undefined' && authToken) || localStorage.getItem('myserver_auth_token') || '';
+    const pk = getBackupProfileKey();
+    try {
+      const updated = await window.MyServerAndroidBridge.backupSaveConfig({
+        profileKey: pk,
+        targetFolder: nextTarget,
+        serverUrl: routes.primary,
+        fallbackServerUrl: routes.fallback,
+        authToken: tok,
+      });
+      return updated || Object.assign({}, cfg, { targetFolder: nextTarget });
+    } catch (_) {
+      return cfg;
+    }
   }
 
   async function switchServer(serverId) {
@@ -1047,11 +1096,12 @@
       permBanner.style.display = hasPerm ? 'none' : 'flex';
     }
     try {
-      const [cfg, st, cachedFolders] = await Promise.all([
+      const [rawCfg, st, cachedFolders] = await Promise.all([
         window.MyServerAndroidBridge.backupGetConfig(),
         window.MyServerAndroidBridge.backupGetStatus(),
         refreshLocal ? window.MyServerAndroidBridge.backupListLocalFolders() : Promise.resolve(null),
       ]);
+      const cfg = await _ensureAllowedBackupTarget(rawCfg);
       androidState.backupConfig = cfg;
       androidState.backupStatus = st;
       renderBackupConfig(cfg);
@@ -1331,6 +1381,7 @@
       pushUrl(active.secondary_base_url);
     }
     pushUrl(window.__MYSERVER_ALT_SERVER_URL__);
+    if (typeof backendOrigin === 'string') pushUrl(backendOrigin);
     return {
       primary: candidates[0] || '',
       fallback: candidates[1] || '',
@@ -1388,6 +1439,16 @@
     if (!routes.primary || !tok) {
       notify('Sign in to a MyServer backend first.', 'warn');
       return;
+    }
+    if (!_isCurrentUserAdmin() && _getAllowedBackupDisks().length === 0) {
+      notify('No storage disk assigned to this account. Ask your admin to grant disk access.', 'warn');
+      return;
+    }
+    const curCfg = androidState.backupConfig || await window.MyServerAndroidBridge.backupGetConfig();
+    const safeCfg = await _ensureAllowedBackupTarget(curCfg);
+    if (safeCfg) {
+      androidState.backupConfig = safeCfg;
+      renderBackupConfig(safeCfg);
     }
     const st = await window.MyServerAndroidBridge.backupStartNow(routes.primary, routes.fallback, tok, pk);
     androidState.backupStatus = st;
@@ -1458,8 +1519,6 @@
     androidState.backupBrowsePath = clean;
     const bc = document.getElementById('backupDestBrowseBreadcrumb');
     if (bc) bc.textContent = clean ? `/${clean}` : '/';
-    const inp = document.getElementById('backupDestManualInput');
-    if (inp && clean) inp.value = `${clean}/MobileBackup`;
     const listEl = document.getElementById('backupDestFolderList');
     if (!listEl) return;
     listEl.innerHTML = '<div class="t-meta">Loading folders...</div>';

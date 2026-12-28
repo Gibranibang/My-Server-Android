@@ -2,6 +2,7 @@ package com.algithaproject.myserver.android
 
 import android.app.AlertDialog
 import android.app.PictureInPictureParams
+import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ActivityInfo
@@ -14,8 +15,10 @@ import android.media.AudioManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Environment
 import android.os.Handler
 import android.os.Looper
+import android.provider.MediaStore
 import android.provider.OpenableColumns
 import android.text.TextUtils
 import android.util.Rational
@@ -24,6 +27,7 @@ import android.view.GestureDetector
 import android.view.Gravity
 import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
+import android.view.VelocityTracker
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
@@ -33,9 +37,11 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.ScrollView
-import android.widget.SeekBar
 import android.widget.TextView
 import android.widget.Toast
+import androidx.core.content.FileProvider
+import androidx.exifinterface.media.ExifInterface
+import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.OptIn
 import androidx.appcompat.app.AppCompatActivity
@@ -43,6 +49,7 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
@@ -59,6 +66,8 @@ import androidx.media3.extractor.DefaultExtractorsFactory
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.CaptionStyleCompat
 import androidx.media3.ui.PlayerView
+import androidx.recyclerview.widget.RecyclerView
+import androidx.viewpager2.widget.ViewPager2
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedReader
@@ -77,6 +86,7 @@ class NativeVideoPlayerActivity : AppCompatActivity() {
         const val EXTRA_AUTH_TOKEN = "auth_token"
         const val EXTRA_PLAYLIST_JSON = "playlist_json"
         const val EXTRA_START_INDEX = "start_index"
+        const val EXTRA_SESSION_ID = "session_id"
         private const val RESUME_PREFS = "myserver_video_resume"
         private const val SUB_PREFS = "myserver_video_sub_prefs"
         private const val PREF_SUB_ENABLED = "sub_enabled"
@@ -91,16 +101,37 @@ class NativeVideoPlayerActivity : AppCompatActivity() {
 
     private var backendOrigin: String = ""
     private var authToken: String = ""
-    private val playlist = mutableListOf<VideoEntry>()
+    private var sessionId: String = ""
+    private var entrySourceRect: ViewerSourceRect? = null
+    private val items = mutableListOf<MediaViewerItem>()
     private var currentIndex: Int = 0
     private var player: ExoPlayer? = null
+    private var isFirstPageSelection = true
+    private var closedNotified = false
+    private var pendingVideoBindRunnable: Runnable? = null
 
     private lateinit var rootFrame: FrameLayout
+    private lateinit var viewPager: ViewPager2
+    private lateinit var pagerAdapter: UnifiedMediaPagerAdapter
     private lateinit var playerView: PlayerView
+    private lateinit var videoGestureOverlay: View
     private lateinit var controlsOverlay: FrameLayout
     private lateinit var topBar: LinearLayout
     private lateinit var bottomBar: LinearLayout
+    private lateinit var photoBottomBar: LinearLayout
+    private lateinit var filmstripRecycler: RecyclerView
+    private lateinit var filmstripAdapter: FilmstripAdapter
+    private lateinit var photoActionDock: LinearLayout
+    private lateinit var photoShareBtn: ImageButton
+    private lateinit var photoDownloadBtn: ImageButton
+    private lateinit var photoInfoBtn: ImageButton
+    private lateinit var photoDesktopBtn: ImageButton
+    private lateinit var photoDeleteBtn: ImageButton
+    private lateinit var infoSheetBackdrop: FrameLayout
+    private lateinit var infoSheetCard: LinearLayout
+    private lateinit var infoSheetBody: LinearLayout
     private lateinit var titleView: TextView
+    private lateinit var counterPill: TextView
     private lateinit var subtitleBtn: ImageButton
     private lateinit var moreBtn: ImageButton
     private lateinit var moreMenuScroll: ScrollView
@@ -115,6 +146,7 @@ class NativeVideoPlayerActivity : AppCompatActivity() {
     private lateinit var audioMenuLabel: TextView
     private lateinit var speedMenuLabel: TextView
     private lateinit var loopMenuLabel: TextView
+    private lateinit var desktopMenuRow: LinearLayout
     private lateinit var backBtn: ImageButton
     private lateinit var playPauseBtn: ImageButton
     private lateinit var prevBtn: ImageButton
@@ -122,7 +154,7 @@ class NativeVideoPlayerActivity : AppCompatActivity() {
     private lateinit var rotateBtn: ImageButton
     private lateinit var elapsedView: TextView
     private lateinit var durationView: TextView
-    private lateinit var seekBar: SeekBar
+    private lateinit var seekBar: MaterialRoundSeekBar
     private lateinit var loadingSpinner: ProgressBar
     private lateinit var hudPill: TextView
     private lateinit var speedBoostPill: TextView
@@ -134,6 +166,9 @@ class NativeVideoPlayerActivity : AppCompatActivity() {
     private var controlsVisible = true
     private var moreMenuVisible = false
     private var subtitleSheetVisible = false
+    private var infoSheetVisible = false
+    private var deleteArmedPath = ""
+    private var deleteArmedUntilMs = 0L
     private var isScrubbing = false
     private var currentSpeed = 1.0f
     private var isSpeedBoostActive = false
@@ -255,32 +290,45 @@ class NativeVideoPlayerActivity : AppCompatActivity() {
             }
         }
 
-        backendOrigin = (intent.getStringExtra(EXTRA_BACKEND_ORIGIN) ?: "").trim().trimEnd('/')
-        authToken = (intent.getStringExtra(EXTRA_AUTH_TOKEN) ?: "").trim()
-        val rawPlaylist = intent.getStringExtra(EXTRA_PLAYLIST_JSON) ?: "[]"
-        try {
-            val arr = JSONArray(rawPlaylist)
-            for (i in 0 until arr.length()) {
-                val obj = arr.optJSONObject(i) ?: continue
-                val rel = obj.optString("relative_path", "").trim()
-                val name = obj.optString("name", "").trim().ifEmpty { rel.substringAfterLast('/') }
-                if (rel.isNotEmpty()) {
-                    playlist.add(VideoEntry(name = name, relativePath = rel))
-                }
-            }
-        } catch (_: Exception) {
+        sessionId = (intent.getStringExtra(EXTRA_SESSION_ID) ?: "").trim()
+        val session = if (sessionId.isNotEmpty()) MediaViewerSessionStore.getSession(sessionId) else null
+        if (session != null) {
+            backendOrigin = session.backendOrigin
+            authToken = session.authToken
+            entrySourceRect = session.sourceRect
+            items.clear()
+            items.addAll(session.items)
+            currentIndex = if (items.isEmpty()) 0 else session.startIndex.coerceIn(0, items.size - 1)
+        } else {
+            backendOrigin = (intent.getStringExtra(EXTRA_BACKEND_ORIGIN) ?: "").trim().trimEnd('/')
+            authToken = (intent.getStringExtra(EXTRA_AUTH_TOKEN) ?: "").trim()
+            val rawPlaylist = intent.getStringExtra(EXTRA_PLAYLIST_JSON) ?: "[]"
+            items.clear()
+            items.addAll(MediaViewerSessionStore.parseItemsJson(rawPlaylist, defaultKind = "video"))
+            currentIndex = if (items.isEmpty()) 0 else intent.getIntExtra(EXTRA_START_INDEX, 0).coerceIn(0, items.size - 1)
         }
-        if (playlist.isEmpty() || backendOrigin.isEmpty()) {
+        if (items.isEmpty() || (backendOrigin.isEmpty() && items.none { it.isLocal })) {
             finish()
             return
         }
-        currentIndex = intent.getIntExtra(EXTRA_START_INDEX, 0).coerceIn(0, playlist.size - 1)
         loadSubtitlePrefs()
 
         buildUi()
         enterImmersiveMode()
         initPlayer()
-        loadVideoAt(currentIndex)
+        viewPager.setCurrentItem(currentIndex, false)
+        handlePageSelected(currentIndex, isInitial = true)
+        if (entrySourceRect != null) {
+            rootFrame.alpha = 0f
+            rootFrame.scaleX = 0.94f
+            rootFrame.scaleY = 0.94f
+            rootFrame.animate()
+                .alpha(1f)
+                .scaleX(1f)
+                .scaleY(1f)
+                .setDuration(220L)
+                .start()
+        }
     }
 
     private fun loadSubtitlePrefs() {
@@ -418,7 +466,7 @@ class NativeVideoPlayerActivity : AppCompatActivity() {
 
     private fun buildUi() {
         rootFrame = FrameLayout(this).apply {
-            setBackgroundColor(Color.BLACK)
+            setBackgroundColor(Color.parseColor("#0D0F10"))
         }
 
         playerView = PlayerView(this).apply {
@@ -428,16 +476,32 @@ class NativeVideoPlayerActivity : AppCompatActivity() {
             setBackgroundColor(Color.BLACK)
         }
         applySubtitleCaptionStyle()
+
+        videoGestureOverlay = createVideoGestureOverlay()
+
+        pagerAdapter = UnifiedMediaPagerAdapter()
+        viewPager = ViewPager2(this).apply {
+            orientation = ViewPager2.ORIENTATION_HORIZONTAL
+            offscreenPageLimit = 1
+            adapter = pagerAdapter
+            registerOnPageChangeCallback(object : ViewPager2.OnPageChangeCallback() {
+                override fun onPageSelected(position: Int) {
+                    if (isFirstPageSelection) {
+                        isFirstPageSelection = false
+                        return
+                    }
+                    handlePageSelected(position, isInitial = false)
+                }
+            })
+        }
         rootFrame.addView(
-            playerView,
+            viewPager,
             FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
         )
 
-        setupGestureOverlay()
-
         loadingSpinner = ProgressBar(this).apply {
             isIndeterminate = true
-            visibility = View.VISIBLE
+            visibility = View.GONE
         }
         rootFrame.addView(
             loadingSpinner,
@@ -535,12 +599,30 @@ class NativeVideoPlayerActivity : AppCompatActivity() {
             typeface = Typeface.DEFAULT_BOLD
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
-            setPadding(dp(12), 0, dp(12), 0)
+            setPadding(dp(12), 0, dp(8), 0)
         }
         topBar.addView(
             titleView,
             LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         )
+
+        counterPill = TextView(this).apply {
+            setTextColor(Color.parseColor("#A6D957"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+            setPadding(dp(10), dp(5), dp(10), dp(5))
+            minimumHeight = dp(30)
+            gravity = Gravity.CENTER
+            background = GradientDrawable().apply {
+                setColor(Color.argb(214, 22, 25, 27))
+                cornerRadius = dp(999).toFloat()
+                setStroke(dp(1), Color.argb(22, 255, 255, 255))
+            }
+            visibility = if (items.size > 1) View.VISIBLE else View.GONE
+        }
+        topBar.addView(counterPill, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            marginEnd = dp(8)
+        })
 
         subtitleBtn = makeIconButton(R.drawable.ic_vp_tracks, "Subtitles", sizeDp = 44, padDp = 10) {
             setMoreMenuVisible(false)
@@ -599,6 +681,7 @@ class NativeVideoPlayerActivity : AppCompatActivity() {
         val (deskRow, _) = makeMenuRow(R.drawable.ic_vp_desktop, "Open on Desktop") {
             triggerContinueOnDesktop()
         }
+        desktopMenuRow = deskRow
         moreMenuPill.addView(deskRow)
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -662,41 +745,35 @@ class NativeVideoPlayerActivity : AppCompatActivity() {
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
             typeface = Typeface.MONOSPACE
         }
-        seekBar = SeekBar(this).apply {
+        seekBar = MaterialRoundSeekBar(this).apply {
             max = 1000
-            minimumHeight = dp(32)
-            progressTintList = ColorStateList.valueOf(Color.parseColor("#A6D957"))
-            thumbTintList = ColorStateList.valueOf(Color.parseColor("#A6D957"))
-            progressBackgroundTintList = ColorStateList.valueOf(Color.parseColor("#292E32"))
-            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                override fun onProgressChanged(sb: SeekBar?, progress: Int, fromUser: Boolean) {
-                    if (fromUser) {
-                        val dur = player?.duration ?: 0L
-                        if (dur > 0L && dur != C.TIME_UNSET) {
-                            elapsedView.text = formatMs(dur * progress / 1000L)
-                        }
-                    }
-                }
-                override fun onStartTrackingTouch(sb: SeekBar?) {
-                    isScrubbing = true
-                    mainHandler.removeCallbacks(hideControlsRunnable)
-                }
-                override fun onStopTrackingTouch(sb: SeekBar?) {
-                    isScrubbing = false
+            onSeekStart = {
+                isScrubbing = true
+                mainHandler.removeCallbacks(hideControlsRunnable)
+            }
+            onSeekChanged = { progressVal, fromUser ->
+                if (fromUser) {
                     val dur = player?.duration ?: 0L
-                    if (dur > 0L && dur != C.TIME_UNSET && sb != null) {
-                        val targetMs = dur * sb.progress / 1000L
-                        seekTargetMs = targetMs
-                        seekGuardUntilMs = System.currentTimeMillis() + 1400L
-                        elapsedView.text = formatMs(targetMs)
-                        player?.seekTo(targetMs)
+                    if (dur > 0L && dur != C.TIME_UNSET) {
+                        elapsedView.text = formatMs(dur * progressVal / 1000L)
                     }
-                    scheduleControlsAutoHide()
                 }
-            })
+            }
+            onSeekStop = { finalProgress ->
+                isScrubbing = false
+                val dur = player?.duration ?: 0L
+                if (dur > 0L && dur != C.TIME_UNSET) {
+                    val targetMs = dur * finalProgress / 1000L
+                    seekTargetMs = targetMs
+                    seekGuardUntilMs = System.currentTimeMillis() + 1400L
+                    elapsedView.text = formatMs(targetMs)
+                    player?.seekTo(targetMs)
+                }
+                scheduleControlsAutoHide()
+            }
         }
         timeRow.addView(elapsedView)
-        timeRow.addView(seekBar, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+        timeRow.addView(seekBar, LinearLayout.LayoutParams(0, dp(36), 1f).apply {
             marginStart = dp(8)
             marginEnd = dp(8)
         })
@@ -710,12 +787,12 @@ class NativeVideoPlayerActivity : AppCompatActivity() {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
         }
-        prevBtn = makeIconButton(R.drawable.ic_vp_prev, "Previous Video", sizeDp = 46, padDp = 11) {
+        prevBtn = makeIconButton(R.drawable.ic_vp_prev, "Previous", sizeDp = 46, padDp = 11) {
             if (currentIndex > 0) {
-                saveResumePosition()
-                loadVideoAt(currentIndex - 1)
+                if (items.getOrNull(currentIndex)?.isVideo == true) saveResumePosition()
+                viewPager.setCurrentItem(currentIndex - 1, true)
             } else {
-                Toast.makeText(applicationContext, "First video in folder", Toast.LENGTH_SHORT).show()
+                Toast.makeText(applicationContext, "First item", Toast.LENGTH_SHORT).show()
             }
         }
         playPauseBtn = makeIconButton(
@@ -738,12 +815,12 @@ class NativeVideoPlayerActivity : AppCompatActivity() {
             }
             updatePlayPauseButton()
         }
-        nextBtn = makeIconButton(R.drawable.ic_vp_next, "Next Video", sizeDp = 46, padDp = 11) {
-            if (currentIndex < playlist.size - 1) {
-                saveResumePosition()
-                loadVideoAt(currentIndex + 1)
+        nextBtn = makeIconButton(R.drawable.ic_vp_next, "Next", sizeDp = 46, padDp = 11) {
+            if (currentIndex < items.size - 1) {
+                if (items.getOrNull(currentIndex)?.isVideo == true) saveResumePosition()
+                viewPager.setCurrentItem(currentIndex + 1, true)
             } else {
-                Toast.makeText(applicationContext, "Last video in folder", Toast.LENGTH_SHORT).show()
+                Toast.makeText(applicationContext, "Last item", Toast.LENGTH_SHORT).show()
             }
         }
         rotateBtn = makeIconButton(R.drawable.ic_vp_rotate, "Rotate Screen", sizeDp = 42, padDp = 9) {
@@ -777,6 +854,9 @@ class NativeVideoPlayerActivity : AppCompatActivity() {
             FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM)
         )
 
+        buildPhotoBottomBar()
+        buildInfoSheetUi()
+
         rootFrame.addView(
             controlsOverlay,
             FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
@@ -805,6 +885,9 @@ class NativeVideoPlayerActivity : AppCompatActivity() {
         }
         if (::bottomBar.isInitialized) {
             bottomBar.setPadding(safeLeft, dp(14), safeRight, safeBottom)
+        }
+        if (::photoBottomBar.isInitialized) {
+            photoBottomBar.setPadding(safeLeft, dp(12), safeRight, safeBottom)
         }
         if (::moreMenuScroll.isInitialized) {
             val lp = (moreMenuScroll.layoutParams as? FrameLayout.LayoutParams)
@@ -1042,9 +1125,34 @@ class NativeVideoPlayerActivity : AppCompatActivity() {
         }
     }
 
+    private fun syncPagerInputEnabled() {
+        if (!::viewPager.isInitialized) return
+        viewPager.isUserInputEnabled = !moreMenuVisible && !subtitleSheetVisible && !infoSheetVisible && !isSpeedBoostActive
+    }
+
+    private fun setInfoSheetVisible(visible: Boolean) {
+        infoSheetVisible = visible
+        if (::infoSheetBackdrop.isInitialized) {
+            infoSheetBackdrop.visibility = if (visible) View.VISIBLE else View.GONE
+        }
+        syncPagerInputEnabled()
+        if (visible) {
+            moreMenuVisible = false
+            moreMenuScroll.visibility = View.GONE
+            subtitleSheetVisible = false
+            subtitleSheetBackdrop.visibility = View.GONE
+            mainHandler.removeCallbacks(hideControlsRunnable)
+            val item = items.getOrNull(currentIndex)
+            if (item != null) populateInfoSheet(item)
+        } else {
+            scheduleControlsAutoHide()
+        }
+    }
+
     private fun setSubtitleSheetVisible(visible: Boolean) {
         subtitleSheetVisible = visible
         subtitleSheetBackdrop.visibility = if (visible) View.VISIBLE else View.GONE
+        syncPagerInputEnabled()
         if (visible) {
             moreMenuVisible = false
             moreMenuScroll.visibility = View.GONE
@@ -1065,6 +1173,7 @@ class NativeVideoPlayerActivity : AppCompatActivity() {
     private fun setMoreMenuVisible(visible: Boolean) {
         moreMenuVisible = visible
         moreMenuScroll.visibility = if (visible) View.VISIBLE else View.GONE
+        syncPagerInputEnabled()
         if (visible) {
             mainHandler.removeCallbacks(hideControlsRunnable)
             updateTrackStatusLabels()
@@ -1073,12 +1182,252 @@ class NativeVideoPlayerActivity : AppCompatActivity() {
         }
     }
 
-    private fun setupGestureOverlay() {
+    private fun applyModeChrome(isVideo: Boolean) {
+        if (::bottomBar.isInitialized) bottomBar.visibility = if (isVideo) View.VISIBLE else View.GONE
+        if (::photoBottomBar.isInitialized) photoBottomBar.visibility = if (isVideo) View.GONE else View.VISIBLE
+        if (::subtitleBtn.isInitialized) subtitleBtn.visibility = if (isVideo) View.VISIBLE else View.GONE
+        if (::moreBtn.isInitialized) moreBtn.visibility = if (isVideo) View.VISIBLE else View.GONE
+        if (!isVideo) {
+            moreMenuVisible = false
+            if (::moreMenuScroll.isInitialized) moreMenuScroll.visibility = View.GONE
+            subtitleSheetVisible = false
+            if (::subtitleSheetBackdrop.isInitialized) subtitleSheetBackdrop.visibility = View.GONE
+            loadingSpinner.visibility = View.GONE
+            seekHudLayout.visibility = View.GONE
+            speedBoostPill.visibility = View.GONE
+            hudPill.visibility = View.GONE
+            val curItem = items.getOrNull(currentIndex)
+            val isLocalPhoto = curItem != null && (curItem.isLocal || isLocalMediaPath(curItem.relativePath))
+            if (::photoDownloadBtn.isInitialized) photoDownloadBtn.visibility = if (isLocalPhoto) View.GONE else View.VISIBLE
+            if (::photoDesktopBtn.isInitialized) photoDesktopBtn.visibility = if (isLocalPhoto) View.GONE else View.VISIBLE
+            if (::filmstripRecycler.isInitialized) {
+                filmstripRecycler.visibility = if (items.size > 1) View.VISIBLE else View.GONE
+            }
+            syncPagerInputEnabled()
+        } else {
+            infoSheetVisible = false
+            if (::infoSheetBackdrop.isInitialized) infoSheetBackdrop.visibility = View.GONE
+        }
+    }
+
+    private fun resetPlayerViewTransform() {
+        playerView.animate().cancel()
+        playerView.translationX = 0f
+        playerView.translationY = 0f
+        playerView.scaleX = 1f
+        playerView.scaleY = 1f
+        playerView.alpha = 1f
+    }
+
+    private fun detachPlayerFromHost() {
+        resetPlayerViewTransform()
+        (playerView.parent as? ViewGroup)?.removeView(playerView)
+        (videoGestureOverlay.parent as? ViewGroup)?.removeView(videoGestureOverlay)
+    }
+
+    private fun attachPlayerToPosition(position: Int) {
+        val holder = pagerAdapter.videoHolders[position] ?: return
+        detachPlayerFromHost()
+        val matchLp = FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.MATCH_PARENT
+        )
+        holder.container.addView(playerView, matchLp)
+        holder.container.addView(videoGestureOverlay, matchLp)
+    }
+
+    private fun handlePageSelected(position: Int, isInitial: Boolean) {
+        if (position < 0 || position >= items.size) return
+        pendingVideoBindRunnable?.let { mainHandler.removeCallbacks(it) }
+        pendingVideoBindRunnable = null
+
+        val prevItem = items.getOrNull(currentIndex)
+        if (!isInitial && prevItem != null && prevItem.isVideo) {
+            saveResumePosition()
+            player?.pause()
+        }
+
+        currentIndex = position
+        deleteArmedPath = ""
+        deleteArmedUntilMs = 0L
+        val item = items[position]
+        titleView.text = item.name
+        if (::counterPill.isInitialized) {
+            if (items.size > 1) {
+                counterPill.text = "${position + 1} / ${items.size}"
+                counterPill.visibility = View.VISIBLE
+            } else {
+                counterPill.visibility = View.GONE
+            }
+        }
+        if (::filmstripAdapter.isInitialized) {
+            filmstripAdapter.notifyDataSetChanged()
+            filmstripRecycler.post {
+                try { filmstripRecycler.smoothScrollToPosition(position) } catch (_: Exception) {}
+            }
+        }
+        prevBtn.alpha = if (position > 0) 1f else 0.38f
+        nextBtn.alpha = if (position < items.size - 1) 1f else 0.38f
+        rootFrame.setBackgroundColor(Color.parseColor("#0D0F10"))
+        controlsOverlay.alpha = 1f
+        applyModeChrome(item.isVideo)
+        setControlsVisible(true)
+
+        if (item.isVideo) {
+            val delayMs = if (isInitial) 0L else 150L
+            val runnable = Runnable {
+                pendingVideoBindRunnable = null
+                if (currentIndex != position) return@Runnable
+                attachPlayerToPosition(position)
+                loadVideoAt(position)
+            }
+            pendingVideoBindRunnable = runnable
+            if (delayMs == 0L) {
+                viewPager.post(runnable)
+            } else {
+                mainHandler.postDelayed(runnable, delayMs)
+            }
+        } else {
+            detachPlayerFromHost()
+            player?.stop()
+        }
+
+        // Preload adjacent thumbnails (±1)
+        items.getOrNull(position - 1)?.let { MediaPhotoLoader.preloadThumb(this, it, backendOrigin, authToken) }
+        items.getOrNull(position + 1)?.let { MediaPhotoLoader.preloadThumb(this, it, backendOrigin, authToken) }
+    }
+
+    private inner class PhotoViewHolder(
+        val container: FrameLayout,
+        val photoView: ZoomablePhotoView,
+        val spinner: ProgressBar
+    ) : RecyclerView.ViewHolder(container)
+
+    private inner class VideoViewHolder(
+        val container: FrameLayout,
+        val posterView: ImageView
+    ) : RecyclerView.ViewHolder(container)
+
+    private inner class UnifiedMediaPagerAdapter : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
+        val videoHolders = mutableMapOf<Int, VideoViewHolder>()
+
+        override fun getItemCount(): Int = items.size
+
+        override fun getItemViewType(position: Int): Int =
+            if (items[position].isVideo) 1 else 0
+
+        override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): RecyclerView.ViewHolder {
+            val frame = FrameLayout(parent.context).apply {
+                layoutParams = ViewGroup.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT
+                )
+                setBackgroundColor(Color.TRANSPARENT)
+            }
+            return if (viewType == 1) {
+                val poster = ImageView(parent.context).apply {
+                    scaleType = ImageView.ScaleType.FIT_CENTER
+                    setBackgroundColor(Color.BLACK)
+                }
+                frame.addView(
+                    poster,
+                    FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+                )
+                VideoViewHolder(frame, poster)
+            } else {
+                val zoomView = ZoomablePhotoView(parent.context).apply {
+                    setBackgroundColor(Color.TRANSPARENT)
+                }
+                val spinner = ProgressBar(parent.context).apply {
+                    isIndeterminate = true
+                    visibility = View.VISIBLE
+                }
+                frame.addView(
+                    zoomView,
+                    FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+                )
+                frame.addView(spinner, FrameLayout.LayoutParams(dp(40), dp(40), Gravity.CENTER))
+                PhotoViewHolder(frame, zoomView, spinner)
+            }
+        }
+
+        override fun onBindViewHolder(holder: RecyclerView.ViewHolder, position: Int) {
+            val item = items[position]
+            if (holder is VideoViewHolder) {
+                videoHolders[position] = holder
+                MediaPhotoLoader.loadVideoPoster(holder.container.context, holder.posterView, item, backendOrigin, authToken)
+                if (position == currentIndex && pendingVideoBindRunnable == null && playerView.parent == null) {
+                    attachPlayerToPosition(position)
+                }
+            } else if (holder is PhotoViewHolder) {
+                holder.photoView.resetZoom()
+                holder.spinner.visibility = View.VISIBLE
+                holder.photoView.onSingleTap = {
+                    setControlsVisible(!controlsVisible)
+                }
+                holder.photoView.onVerticalDismissDrag = { _, progress ->
+                    val bgAlpha = ((1f - progress * 0.85f) * 255f).toInt().coerceIn(24, 255)
+                    rootFrame.setBackgroundColor(Color.argb(bgAlpha, 13, 15, 16))
+                    controlsOverlay.alpha = (1f - progress * 1.4f).coerceIn(0f, 1f)
+                }
+                holder.photoView.onVerticalDismissCancel = {
+                    rootFrame.setBackgroundColor(Color.parseColor("#0D0F10"))
+                    controlsOverlay.animate().alpha(1f).setDuration(180L).start()
+                }
+                holder.photoView.onVerticalDismissCommit = { dy ->
+                    val dir = if (dy < 0f) -1f else 1f
+                    val flyY = dir * maxOf(rootFrame.height * 0.6f, 360f)
+                    controlsOverlay.animate().alpha(0f).setDuration(160L).start()
+                    holder.photoView.animate()
+                        .translationY(flyY)
+                        .scaleX(0.72f)
+                        .scaleY(0.72f)
+                        .alpha(0f)
+                        .setDuration(200L)
+                        .withEndAction {
+                            finish()
+                            overridePendingTransition(0, 0)
+                        }
+                        .start()
+                }
+                MediaPhotoLoader.loadInto(
+                    context = holder.container.context,
+                    imageView = holder.photoView,
+                    item = item,
+                    backendOrigin = backendOrigin,
+                    authToken = authToken,
+                    sizeHint = 1920,
+                    onFinished = {
+                        holder.spinner.visibility = View.GONE
+                    }
+                )
+            }
+        }
+
+        override fun onViewRecycled(holder: RecyclerView.ViewHolder) {
+            if (holder is VideoViewHolder) {
+                val pos = videoHolders.entries.firstOrNull { it.value === holder }?.key
+                if (pos != null) videoHolders.remove(pos)
+                if (playerView.parent === holder.container) {
+                    detachPlayerFromHost()
+                }
+            } else if (holder is PhotoViewHolder) {
+                holder.photoView.resetZoom()
+                holder.photoView.tag = null
+                holder.photoView.setImageDrawable(null)
+            }
+            super.onViewRecycled(holder)
+        }
+    }
+
+    private fun createVideoGestureOverlay(): View {
         val gestureView = View(this)
         val audioManager = getSystemService(Context.AUDIO_SERVICE) as? AudioManager
         var downX = 0f
         var downY = 0f
         var draggingVertical = false
+        var draggingVertDismiss = false
+        var vertDismissTracker: VelocityTracker? = null
         var startBrightness = 0.5f
         var startVolume = 0
         var maxVolume = audioManager?.getStreamMaxVolume(AudioManager.STREAM_MUSIC) ?: 15
@@ -1114,6 +1463,8 @@ class NativeVideoPlayerActivity : AppCompatActivity() {
                     speedBeforeBoost = currentSpeed
                     p.setPlaybackSpeed(2.0f)
                     speedBoostPill.visibility = View.VISIBLE
+                    syncPagerInputEnabled()
+                    gestureView.parent?.requestDisallowInterceptTouchEvent(true)
                     try {
                         rootFrame.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
                     } catch (_: Exception) {
@@ -1122,26 +1473,58 @@ class NativeVideoPlayerActivity : AppCompatActivity() {
             }
         })
 
-        gestureView.setOnTouchListener { _, ev ->
+        gestureView.setOnTouchListener { v, ev ->
             detector.onTouchEvent(ev)
             when (ev.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     downX = ev.x
                     downY = ev.y
                     draggingVertical = false
+                    draggingVertDismiss = false
+                    vertDismissTracker?.recycle()
+                    vertDismissTracker = VelocityTracker.obtain()
+                    vertDismissTracker?.addMovement(ev)
                     val lp = window.attributes
                     startBrightness = if (lp.screenBrightness in 0f..1f) lp.screenBrightness else 0.5f
                     startVolume = audioManager?.getStreamVolume(AudioManager.STREAM_MUSIC) ?: 0
                     maxVolume = (audioManager?.getStreamMaxVolume(AudioManager.STREAM_MUSIC) ?: 15).coerceAtLeast(1)
                 }
                 MotionEvent.ACTION_MOVE -> {
-                    if (isSpeedBoostActive) return@setOnTouchListener true
+                    vertDismissTracker?.addMovement(ev)
+                    if (isSpeedBoostActive) {
+                        v.parent?.requestDisallowInterceptTouchEvent(true)
+                        return@setOnTouchListener true
+                    }
+                    val rawDy = ev.y - downY
                     val dy = downY - ev.y
                     val dx = ev.x - downX
-                    if (!draggingVertical && abs(dy) > dp(24) && abs(dy) > abs(dx) * 1.4f) {
-                        draggingVertical = true
+                    if (!draggingVertical && !draggingVertDismiss) {
+                        if (abs(dx) > abs(rawDy) * 1.35f && abs(dx) > dp(14)) {
+                            // Let ViewPager2 take horizontal swipe cleanly
+                            v.parent?.requestDisallowInterceptTouchEvent(false)
+                            return@setOnTouchListener false
+                        } else if (abs(rawDy) > dp(24) && abs(rawDy) > abs(dx) * 1.25f) {
+                            // YouTube-style: swipe up/down to exit ONLY when HUD controls are visible
+                            if (controlsVisible && !moreMenuVisible && !subtitleSheetVisible) {
+                                draggingVertDismiss = true
+                            } else {
+                                draggingVertical = true
+                            }
+                            v.parent?.requestDisallowInterceptTouchEvent(true)
+                        }
                     }
-                    if (draggingVertical && rootFrame.height > 0) {
+                    if (draggingVertDismiss) {
+                        playerView.translationX = dx * 0.2f
+                        playerView.translationY = rawDy
+                        val absDy = abs(rawDy)
+                        val s = (1f - absDy / 900f).coerceAtLeast(0.76f)
+                        playerView.scaleX = s
+                        playerView.scaleY = s
+                        val progress = (absDy / 340f).coerceIn(0f, 1f)
+                        val bgAlpha = ((1f - progress * 0.85f) * 255f).toInt().coerceIn(24, 255)
+                        rootFrame.setBackgroundColor(Color.argb(bgAlpha, 13, 15, 16))
+                        controlsOverlay.alpha = (1f - progress * 1.4f).coerceIn(0f, 1f)
+                    } else if (draggingVertical && rootFrame.height > 0) {
                         val deltaRatio = dy / (rootFrame.height * 0.65f)
                         if (downX < rootFrame.width / 2f) {
                             val nextB = (startBrightness + deltaRatio).coerceIn(0.05f, 1.0f)
@@ -1155,20 +1538,60 @@ class NativeVideoPlayerActivity : AppCompatActivity() {
                     }
                 }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    val vy = vertDismissTracker?.let {
+                        it.computeCurrentVelocity(1000)
+                        it.yVelocity
+                    } ?: 0f
+                    vertDismissTracker?.recycle()
+                    vertDismissTracker = null
+
+                    if (draggingVertDismiss) {
+                        val finalDy = playerView.translationY
+                        draggingVertDismiss = false
+                        v.parent?.requestDisallowInterceptTouchEvent(false)
+                        if (ev.actionMasked == MotionEvent.ACTION_UP &&
+                            (abs(finalDy) >= dp(96) || abs(vy) >= 900f)
+                        ) {
+                            val dir = if (finalDy < 0f) -1f else 1f
+                            val flyY = dir * maxOf(rootFrame.height * 0.6f, 360f)
+                            controlsOverlay.animate().alpha(0f).setDuration(160L).start()
+                            playerView.animate()
+                                .translationY(flyY)
+                                .scaleX(0.72f)
+                                .scaleY(0.72f)
+                                .alpha(0f)
+                                .setDuration(200L)
+                                .withEndAction {
+                                    finish()
+                                    overridePendingTransition(0, 0)
+                                }
+                                .start()
+                        } else {
+                            playerView.animate()
+                                .translationX(0f)
+                                .translationY(0f)
+                                .scaleX(1f)
+                                .scaleY(1f)
+                                .setDuration(220L)
+                                .start()
+                            rootFrame.setBackgroundColor(Color.parseColor("#0D0F10"))
+                            controlsOverlay.animate().alpha(1f).setDuration(180L).start()
+                        }
+                        return@setOnTouchListener true
+                    }
                     draggingVertical = false
+                    v.parent?.requestDisallowInterceptTouchEvent(false)
                     if (isSpeedBoostActive) {
                         isSpeedBoostActive = false
                         player?.setPlaybackSpeed(speedBeforeBoost)
                         speedBoostPill.visibility = View.GONE
+                        syncPagerInputEnabled()
                     }
                 }
             }
             true
         }
-        rootFrame.addView(
-            gestureView,
-            FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
-        )
+        return gestureView
     }
 
     private fun showHud(msg: String) {
@@ -1247,7 +1670,13 @@ class NativeVideoPlayerActivity : AppCompatActivity() {
             .setConstantBitrateSeekingEnabled(true)
             .setConstantBitrateSeekingAlwaysEnabled(true)
 
+        val audioAttrs = AudioAttributes.Builder()
+            .setUsage(C.USAGE_MEDIA)
+            .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
+            .build()
+
         val exo = ExoPlayer.Builder(this)
+            .setAudioAttributes(audioAttrs, true)
             .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory, extractorsFactory))
             .build()
         exo.repeatMode = if (isLoopEnabled) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
@@ -1261,6 +1690,7 @@ class NativeVideoPlayerActivity : AppCompatActivity() {
 
         exo.addListener(object : Player.Listener {
             override fun onPlaybackStateChanged(state: Int) {
+                if (items.getOrNull(currentIndex)?.isVideo != true) return
                 loadingSpinner.visibility = if (state == Player.STATE_BUFFERING) View.VISIBLE else View.GONE
                 if (state == Player.STATE_READY) {
                     if (seekTargetMs >= 0L && abs(exo.currentPosition - seekTargetMs) < 3000L) {
@@ -1274,7 +1704,7 @@ class NativeVideoPlayerActivity : AppCompatActivity() {
                     if (subtitleSheetVisible) populateSubtitleSheet()
                     scheduleControlsAutoHide()
                 } else if (state == Player.STATE_ENDED) {
-                    clearResumePosition(playlist[currentIndex].relativePath)
+                    items.getOrNull(currentIndex)?.let { clearResumePosition(it.relativePath) }
                     updatePlayPauseButton()
                     setControlsVisible(true)
                 }
@@ -1324,7 +1754,7 @@ class NativeVideoPlayerActivity : AppCompatActivity() {
     }
 
     private fun loadVideoAt(index: Int) {
-        currentIndex = index.coerceIn(0, playlist.size - 1)
+        currentIndex = index.coerceIn(0, (items.size - 1).coerceAtLeast(0))
         resumedOnceForTrack = false
         autoSelectedTrackOnceForVideo = false
         autoAttachedSidecarOnceForVideo = false
@@ -1335,12 +1765,14 @@ class NativeVideoPlayerActivity : AppCompatActivity() {
         pendingSelectExternalSubtitle = false
         folderSubtitleEntries.clear()
 
-        val item = playlist[currentIndex]
+        val item = items.getOrNull(currentIndex) ?: return
+        if (!item.isVideo) return
         titleView.text = item.name
         prevBtn.alpha = if (currentIndex > 0) 1f else 0.38f
-        nextBtn.alpha = if (currentIndex < playlist.size - 1) 1f else 0.38f
+        nextBtn.alpha = if (currentIndex < items.size - 1) 1f else 0.38f
 
-        val isLocalFile = item.relativePath.startsWith("/") || item.relativePath.startsWith("file://")
+        val isLocalFile = isLocalMediaPath(item.relativePath)
+        desktopMenuRow.visibility = if (isLocalFile) View.GONE else View.VISIBLE
         currentStreamUrl = if (isLocalFile) {
             if (item.relativePath.startsWith("file://")) item.relativePath
             else Uri.fromFile(java.io.File(item.relativePath)).toString()
@@ -1459,7 +1891,8 @@ class NativeVideoPlayerActivity : AppCompatActivity() {
             g.type == C.TRACK_TYPE_TEXT && (0 until g.length).any { g.isTrackSupported(it) }
         }
         if (hasSupportedEmbedded) return
-        val item = playlist.getOrNull(currentIndex) ?: return
+        val item = items.getOrNull(currentIndex) ?: return
+        if (!item.isVideo) return
         val videoBase = item.name.substringBeforeLast('.').lowercase(Locale.ENGLISH)
         val match = folderSubtitleEntries.firstOrNull { entry ->
             val subBase = entry.name.substringBeforeLast('.').lowercase(Locale.ENGLISH)
@@ -1515,9 +1948,13 @@ class NativeVideoPlayerActivity : AppCompatActivity() {
         val playing = player?.isPlaying == true
         playPauseBtn.setImageResource(if (playing) R.drawable.ic_vp_pause else R.drawable.ic_vp_play)
         playPauseBtn.contentDescription = if (playing) "Pause" else "Play"
+        if (::seekBar.isInitialized) {
+            seekBar.isWavePlaying = playing
+        }
     }
 
     private fun updateProgressUi() {
+        if (items.getOrNull(currentIndex)?.isVideo != true) return
         val p = player ?: return
         val dur = p.duration
         val now = System.currentTimeMillis()
@@ -1618,37 +2055,149 @@ class NativeVideoPlayerActivity : AppCompatActivity() {
         }
     }
 
+    private fun isLocalMediaPath(path: String): Boolean =
+        path.startsWith("/") || path.startsWith("file://")
+
+    private fun resumePrefKey(relPath: String): String {
+        if (isLocalMediaPath(relPath)) return "local::$relPath"
+        val scope = backendOrigin.trim().trimEnd('/').lowercase(Locale.ENGLISH)
+        return if (scope.isNotEmpty()) "$scope::$relPath" else relPath
+    }
+
+    private fun syncResumeToBackendAsync(relPath: String, positionMs: Long, durationMs: Long) {
+        if (isLocalMediaPath(relPath) || backendOrigin.isEmpty() || authToken.isEmpty()) return
+        val posSec = (positionMs / 1000.0).coerceAtLeast(0.0)
+        val durSec = (durationMs / 1000.0).coerceAtLeast(0.0)
+        Thread {
+            var conn: HttpURLConnection? = null
+            try {
+                val payload = JSONObject().apply {
+                    put("path", relPath)
+                    put("position_sec", posSec)
+                    put("duration_sec", durSec)
+                }.toString()
+                conn = (URL("$backendOrigin/api/v1/video/progress").openConnection() as HttpURLConnection).apply {
+                    requestMethod = "PUT"
+                    connectTimeout = 5000
+                    readTimeout = 5000
+                    doOutput = true
+                    setRequestProperty("Authorization", "Bearer $authToken")
+                    setRequestProperty("Content-Type", "application/json")
+                }
+                conn.outputStream.use { it.write(payload.toByteArray(Charsets.UTF_8)) }
+                conn.responseCode
+            } catch (_: Exception) {
+            } finally {
+                try { conn?.disconnect() } catch (_: Exception) {}
+            }
+        }.apply { isDaemon = true }.start()
+    }
+
+    private fun clearResumeOnBackendAsync(relPath: String) {
+        if (isLocalMediaPath(relPath) || backendOrigin.isEmpty() || authToken.isEmpty()) return
+        Thread {
+            var conn: HttpURLConnection? = null
+            try {
+                val encPath = URLEncoder.encode(relPath, "UTF-8")
+                conn = (URL("$backendOrigin/api/v1/video/progress?path=$encPath").openConnection() as HttpURLConnection).apply {
+                    requestMethod = "DELETE"
+                    connectTimeout = 5000
+                    readTimeout = 5000
+                    setRequestProperty("Authorization", "Bearer $authToken")
+                }
+                conn.responseCode
+            } catch (_: Exception) {
+            } finally {
+                try { conn?.disconnect() } catch (_: Exception) {}
+            }
+        }.apply { isDaemon = true }.start()
+    }
+
     private fun saveResumePosition() {
+        val curItem = items.getOrNull(currentIndex) ?: return
+        if (!curItem.isVideo) return
         val p = player ?: return
         val dur = p.duration
         val pos = p.currentPosition
-        val rel = playlist.getOrNull(currentIndex)?.relativePath ?: return
+        val rel = curItem.relativePath
         if (dur <= 120_000L || dur == C.TIME_UNSET) return
+        val key = resumePrefKey(rel)
         val prefs = getSharedPreferences(RESUME_PREFS, MODE_PRIVATE)
+        val editor = prefs.edit()
+        if (key != rel) editor.remove(rel)
         if (pos in 5_000L..(dur * 95L / 100L)) {
-            prefs.edit().putLong(rel, pos).apply()
+            editor.putLong(key, pos)
         } else {
-            prefs.edit().remove(rel).apply()
+            editor.remove(key)
         }
+        editor.apply()
+        syncResumeToBackendAsync(rel, pos, dur)
     }
 
     private fun clearResumePosition(relPath: String) {
-        getSharedPreferences(RESUME_PREFS, MODE_PRIVATE).edit().remove(relPath).apply()
+        val key = resumePrefKey(relPath)
+        val editor = getSharedPreferences(RESUME_PREFS, MODE_PRIVATE).edit().remove(key)
+        if (key != relPath) editor.remove(relPath)
+        editor.apply()
+        clearResumeOnBackendAsync(relPath)
     }
 
     private fun maybeRestoreResumePosition() {
         if (resumedOnceForTrack) return
+        val curItem = items.getOrNull(currentIndex) ?: return
+        if (!curItem.isVideo) return
         resumedOnceForTrack = true
         val p = player ?: return
         val dur = p.duration
-        val rel = playlist.getOrNull(currentIndex)?.relativePath ?: return
+        val rel = curItem.relativePath
         if (dur <= 120_000L || dur == C.TIME_UNSET) return
-        val saved = getSharedPreferences(RESUME_PREFS, MODE_PRIVATE).getLong(rel, 0L)
+        val prefs = getSharedPreferences(RESUME_PREFS, MODE_PRIVATE)
+        val key = resumePrefKey(rel)
+        val scopedSaved = prefs.getLong(key, -1L)
+        val saved = if (scopedSaved >= 0L) scopedSaved else prefs.getLong(rel, 0L)
         if (saved in 5_000L..(dur * 95L / 100L)) {
             seekTargetMs = saved
             seekGuardUntilMs = System.currentTimeMillis() + 1400L
             p.seekTo(saved)
             Toast.makeText(applicationContext, "Resumed at ${formatMs(saved)}", Toast.LENGTH_SHORT).show()
+        }
+        if (!isLocalMediaPath(rel) && backendOrigin.isNotEmpty() && authToken.isNotEmpty()) {
+            val expectedPath = rel
+            Thread {
+                var conn: HttpURLConnection? = null
+                try {
+                    val encPath = URLEncoder.encode(expectedPath, "UTF-8")
+                    conn = (URL("$backendOrigin/api/v1/video/progress?path=$encPath").openConnection() as HttpURLConnection).apply {
+                        requestMethod = "GET"
+                        connectTimeout = 5000
+                        readTimeout = 5000
+                        setRequestProperty("Authorization", "Bearer $authToken")
+                    }
+                    if (conn.responseCode in 200..299) {
+                        val body = BufferedReader(InputStreamReader(conn.inputStream)).use { it.readText() }
+                        val prog = JSONObject(body).optJSONObject("progress") ?: return@Thread
+                        if (prog.optBoolean("completed", false)) return@Thread
+                        val remoteMs = (prog.optDouble("position_sec", 0.0) * 1000.0).toLong()
+                        if (remoteMs in 5_000L..(dur * 95L / 100L) && abs(remoteMs - saved) >= 5_000L) {
+                            runOnUiThread {
+                                val curEntry = items.getOrNull(currentIndex) ?: return@runOnUiThread
+                                val pl = player ?: return@runOnUiThread
+                                if (curEntry.relativePath != expectedPath) return@runOnUiThread
+                                val curPos = pl.currentPosition
+                                if (curPos < 15_000L || abs(curPos - saved) < 4_000L) {
+                                    seekTargetMs = remoteMs
+                                    seekGuardUntilMs = System.currentTimeMillis() + 1400L
+                                    pl.seekTo(remoteMs)
+                                    Toast.makeText(applicationContext, "Resumed at ${formatMs(remoteMs)}", Toast.LENGTH_SHORT).show()
+                                }
+                            }
+                        }
+                    }
+                } catch (_: Exception) {
+                } finally {
+                    try { conn?.disconnect() } catch (_: Exception) {}
+                }
+            }.apply { isDaemon = true }.start()
         }
     }
 
@@ -1903,7 +2452,8 @@ class NativeVideoPlayerActivity : AppCompatActivity() {
     }
 
     private fun discoverFolderSubtitlesForCurrentVideo(forceRefresh: Boolean) {
-        val item = playlist.getOrNull(currentIndex) ?: return
+        val item = items.getOrNull(currentIndex) ?: return
+        if (!item.isVideo) return
         val parentDir = if (item.relativePath.contains('/')) {
             item.relativePath.substringBeforeLast('/')
         } else {
@@ -1926,9 +2476,9 @@ class NativeVideoPlayerActivity : AppCompatActivity() {
                 if (conn.responseCode in 200..299) {
                     val body = BufferedReader(InputStreamReader(conn.inputStream)).use { it.readText() }
                     val rootObj = JSONObject(body)
-                    val items = rootObj.optJSONArray("items") ?: JSONArray()
-                    for (i in 0 until items.length()) {
-                        val o = items.optJSONObject(i) ?: continue
+                    val jsonItems = rootObj.optJSONArray("items") ?: JSONArray()
+                    for (i in 0 until jsonItems.length()) {
+                        val o = jsonItems.optJSONObject(i) ?: continue
                         if (o.optBoolean("is_dir", false)) continue
                         val name = o.optString("name", "").trim()
                         val rel = o.optString("relative_path", "").trim()
@@ -1953,7 +2503,7 @@ class NativeVideoPlayerActivity : AppCompatActivity() {
                 }
             }
             runOnUiThread {
-                if (playlist.getOrNull(currentIndex)?.relativePath != item.relativePath) return@runOnUiThread
+                if (items.getOrNull(currentIndex)?.relativePath != item.relativePath) return@runOnUiThread
                 folderSubtitlesLoading = false
                 folderSubtitleEntries.clear()
                 folderSubtitleEntries.addAll(found)
@@ -2012,6 +2562,10 @@ class NativeVideoPlayerActivity : AppCompatActivity() {
 
     @Suppress("DEPRECATION")
     override fun onBackPressed() {
+        if (infoSheetVisible) {
+            setInfoSheetVisible(false)
+            return
+        }
         if (subtitleSheetVisible) {
             setSubtitleSheetVisible(false)
             return
@@ -2023,6 +2577,480 @@ class NativeVideoPlayerActivity : AppCompatActivity() {
         super.onBackPressed()
     }
 
+    private fun buildPhotoBottomBar() {
+        photoBottomBar = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            isClickable = true
+            isFocusable = false
+            setPadding(dp(16), dp(12), dp(16), dp(22))
+            background = GradientDrawable(
+                GradientDrawable.Orientation.BOTTOM_TOP,
+                intArrayOf(Color.argb(232, 13, 15, 16), Color.TRANSPARENT)
+            )
+            visibility = View.GONE
+        }
+
+        filmstripAdapter = FilmstripAdapter()
+        filmstripRecycler = RecyclerView(this).apply {
+            layoutManager = LinearLayoutManager(this@NativeVideoPlayerActivity, LinearLayoutManager.HORIZONTAL, false)
+            adapter = filmstripAdapter
+            clipToPadding = false
+            setPadding(dp(4), dp(2), dp(4), dp(10))
+            visibility = if (items.size > 1) View.VISIBLE else View.GONE
+        }
+        photoBottomBar.addView(
+            filmstripRecycler,
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(66))
+        )
+
+        photoActionDock = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(10), dp(6), dp(10), dp(6))
+            background = GradientDrawable().apply {
+                setColor(Color.argb(228, 22, 25, 27))
+                cornerRadius = dp(999).toFloat()
+                setStroke(dp(1), Color.argb(22, 255, 255, 255))
+            }
+        }
+
+        val btnLp = LinearLayout.LayoutParams(dp(46), dp(46)).apply {
+            marginStart = dp(4)
+            marginEnd = dp(4)
+        }
+        photoShareBtn = makeIconButton(R.drawable.ic_vp_share, "Share", sizeDp = 46, padDp = 11, bgColor = Color.TRANSPARENT) {
+            shareActivePhoto()
+        }
+        photoDownloadBtn = makeIconButton(R.drawable.ic_vp_download, "Save to Device", sizeDp = 46, padDp = 11, bgColor = Color.TRANSPARENT) {
+            downloadActivePhotoToDevice()
+        }
+        photoInfoBtn = makeIconButton(R.drawable.ic_vp_info, "Info / EXIF", sizeDp = 46, padDp = 11, bgColor = Color.TRANSPARENT) {
+            setInfoSheetVisible(true)
+        }
+        photoDesktopBtn = makeIconButton(R.drawable.ic_vp_desktop, "Open on Desktop", sizeDp = 46, padDp = 11, bgColor = Color.TRANSPARENT) {
+            triggerContinueOnDesktop()
+        }
+        photoDeleteBtn = makeIconButton(R.drawable.ic_vp_trash, "Delete", sizeDp = 46, padDp = 11, bgColor = Color.TRANSPARENT, iconTint = Color.parseColor("#FCA5A5")) {
+            handlePhotoDeleteTap()
+        }
+
+        photoActionDock.addView(photoShareBtn, btnLp)
+        photoActionDock.addView(photoDownloadBtn, btnLp)
+        photoActionDock.addView(photoInfoBtn, btnLp)
+        photoActionDock.addView(photoDesktopBtn, btnLp)
+        photoActionDock.addView(photoDeleteBtn, btnLp)
+
+        photoBottomBar.addView(
+            photoActionDock,
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        )
+
+        controlsOverlay.addView(
+            photoBottomBar,
+            FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM)
+        )
+    }
+
+    private inner class FilmstripThumbHolder(
+        val box: FrameLayout,
+        val img: ImageView,
+        val badge: ImageView
+    ) : RecyclerView.ViewHolder(box)
+
+    private inner class FilmstripAdapter : RecyclerView.Adapter<FilmstripThumbHolder>() {
+        override fun getItemCount(): Int = items.size
+
+        override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): FilmstripThumbHolder {
+            val box = FrameLayout(parent.context).apply {
+                layoutParams = RecyclerView.LayoutParams(dp(52), dp(52)).apply {
+                    marginEnd = dp(8)
+                }
+                setPadding(dp(2), dp(2), dp(2), dp(2))
+            }
+            val img = ImageView(parent.context).apply {
+                scaleType = ImageView.ScaleType.CENTER_CROP
+                clipToOutline = true
+                background = GradientDrawable().apply {
+                    setColor(Color.parseColor("#1F2326"))
+                    cornerRadius = dp(9).toFloat()
+                }
+            }
+            val badge = ImageView(parent.context).apply {
+                setImageResource(R.drawable.ic_vp_play)
+                imageTintList = ColorStateList.valueOf(Color.WHITE)
+                setPadding(dp(3), dp(3), dp(3), dp(3))
+                background = GradientDrawable().apply {
+                    shape = GradientDrawable.OVAL
+                    setColor(Color.argb(170, 13, 15, 16))
+                }
+                visibility = View.GONE
+            }
+            box.addView(img, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+            box.addView(badge, FrameLayout.LayoutParams(dp(18), dp(18), Gravity.CENTER))
+            return FilmstripThumbHolder(box, img, badge)
+        }
+
+        override fun onBindViewHolder(holder: FilmstripThumbHolder, position: Int) {
+            val item = items[position]
+            val active = position == currentIndex
+            holder.box.background = GradientDrawable().apply {
+                setColor(Color.parseColor("#16191B"))
+                cornerRadius = dp(11).toFloat()
+                setStroke(dp(if (active) 2 else 0), if (active) Color.parseColor("#A6D957") else Color.TRANSPARENT)
+            }
+            holder.badge.visibility = if (item.isVideo) View.VISIBLE else View.GONE
+            MediaPhotoLoader.loadInto(holder.box.context, holder.img, item, backendOrigin, authToken, sizeHint = 256, onFinished = null)
+            holder.box.setOnClickListener {
+                val idx = holder.bindingAdapterPosition
+                if (idx in items.indices && idx != currentIndex) {
+                    viewPager.setCurrentItem(idx, true)
+                }
+            }
+        }
+    }
+
+    private fun buildInfoSheetUi() {
+        infoSheetBackdrop = FrameLayout(this).apply {
+            setBackgroundColor(Color.argb(150, 0, 0, 0))
+            visibility = View.GONE
+            setOnClickListener { setInfoSheetVisible(false) }
+        }
+        infoSheetCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            isClickable = true
+            setPadding(dp(18), dp(12), dp(18), dp(24))
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#0D0F10"))
+                cornerRadii = floatArrayOf(
+                    dp(28).toFloat(), dp(28).toFloat(),
+                    dp(28).toFloat(), dp(28).toFloat(),
+                    0f, 0f, 0f, 0f
+                )
+            }
+        }
+        val handle = View(this).apply {
+            background = GradientDrawable().apply {
+                setColor(Color.argb(60, 255, 255, 255))
+                cornerRadius = dp(999).toFloat()
+            }
+        }
+        infoSheetCard.addView(handle, LinearLayout.LayoutParams(dp(40), dp(4)).apply {
+            gravity = Gravity.CENTER_HORIZONTAL
+            bottomMargin = dp(14)
+        })
+        val header = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, 0, 0, dp(12))
+        }
+        val heading = TextView(this).apply {
+            text = "Media Info & EXIF"
+            setTextColor(Color.parseColor("#F4F6F8"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 19f)
+            typeface = Typeface.DEFAULT_BOLD
+        }
+        val closeBtn = makeIconButton(R.drawable.ic_mp_close, "Close", sizeDp = 38, padDp = 9) {
+            setInfoSheetVisible(false)
+        }
+        header.addView(heading, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        header.addView(closeBtn)
+        infoSheetCard.addView(header)
+
+        val scroll = ScrollView(this)
+        infoSheetBody = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        scroll.addView(infoSheetBody)
+        infoSheetCard.addView(scroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+
+        infoSheetBackdrop.addView(
+            infoSheetCard,
+            FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM)
+        )
+        rootFrame.addView(
+            infoSheetBackdrop,
+            FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+        )
+    }
+
+    private fun addInfoRow(container: LinearLayout, key: String, value: String) {
+        if (value.isBlank()) return
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(14), dp(11), dp(14), dp(11))
+        }
+        val kView = TextView(this).apply {
+            text = key
+            setTextColor(Color.argb(150, 244, 246, 248))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+        }
+        val vView = TextView(this).apply {
+            text = value
+            setTextColor(Color.parseColor("#F4F6F8"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.END
+            maxLines = 2
+            ellipsize = TextUtils.TruncateAt.END
+        }
+        row.addView(kView, LinearLayout.LayoutParams(dp(100), ViewGroup.LayoutParams.WRAP_CONTENT))
+        row.addView(vView, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        container.addView(row)
+    }
+
+    private fun formatFileSizeReadable(bytes: Long): String {
+        if (bytes <= 0L) return "0 B"
+        val kb = bytes / 1024.0
+        val mb = kb / 1024.0
+        val gb = mb / 1024.0
+        return when {
+            gb >= 1.0 -> String.format(Locale.US, "%.2f GB", gb)
+            mb >= 1.0 -> String.format(Locale.US, "%.2f MB", mb)
+            kb >= 1.0 -> String.format(Locale.US, "%.1f KB", kb)
+            else -> "$bytes B"
+        }
+    }
+
+    private fun populateInfoSheet(item: MediaViewerItem) {
+        infoSheetBody.removeAllViews()
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#16191B"))
+                cornerRadius = dp(20).toFloat()
+                setStroke(dp(1), Color.argb(18, 255, 255, 255))
+            }
+        }
+        addInfoRow(card, "Name", item.name)
+        addInfoRow(card, "Size", formatFileSizeReadable(item.size))
+        addInfoRow(card, "Path", item.relativePath)
+        infoSheetBody.addView(card)
+
+        val isLocal = item.isLocal || isLocalMediaPath(item.relativePath)
+        if (isLocal) {
+            Thread {
+                val f = if (item.relativePath.startsWith("file://")) java.io.File(Uri.parse(item.relativePath).path ?: "") else java.io.File(item.relativePath)
+                if (!f.exists()) return@Thread
+                val exifRows = mutableListOf<Pair<String, String>>()
+                try {
+                    val exif = ExifInterface(f.absolutePath)
+                    val w = exif.getAttributeInt(ExifInterface.TAG_IMAGE_WIDTH, 0)
+                    val h = exif.getAttributeInt(ExifInterface.TAG_IMAGE_LENGTH, 0)
+                    if (w > 0 && h > 0) exifRows.add("Dimensions" to "${w} x ${h}")
+                    val make = exif.getAttribute(ExifInterface.TAG_MAKE) ?: ""
+                    val model = exif.getAttribute(ExifInterface.TAG_MODEL) ?: ""
+                    val cam = "$make $model".trim()
+                    if (cam.isNotEmpty()) exifRows.add("Camera" to cam)
+                    exif.getAttribute(ExifInterface.TAG_DATETIME_ORIGINAL)?.let { exifRows.add("Taken" to it) }
+                    exif.getAttribute(ExifInterface.TAG_ISO_SPEED_RATINGS)?.let { exifRows.add("ISO" to it) }
+                    exif.getAttribute(ExifInterface.TAG_F_NUMBER)?.let { exifRows.add("Aperture" to "f/$it") }
+                } catch (_: Exception) {}
+                runOnUiThread {
+                    if (!infoSheetVisible) return@runOnUiThread
+                    exifRows.forEach { (k, v) -> addInfoRow(card, k, v) }
+                }
+            }.start()
+            return
+        }
+
+        Thread {
+            var conn: HttpURLConnection? = null
+            try {
+                val enc = URLEncoder.encode(item.relativePath, "UTF-8")
+                conn = (URL("$backendOrigin/api/v1/storage/info?path=$enc").openConnection() as HttpURLConnection).apply {
+                    connectTimeout = 8000
+                    readTimeout = 8000
+                    requestMethod = "GET"
+                    if (authToken.isNotEmpty()) setRequestProperty("Authorization", "Bearer $authToken")
+                }
+                if (conn.responseCode !in 200..299) return@Thread
+                val body = BufferedReader(InputStreamReader(conn.inputStream)).use { it.readText() }
+                val info = JSONObject(body)
+                val extra = mutableListOf<Pair<String, String>>()
+                val w = info.optInt("width", 0)
+                val h = info.optInt("height", 0)
+                if (w > 0 && h > 0) extra.add("Dimensions" to "$w x $h")
+                info.optString("mime_type", "").takeIf { it.isNotBlank() }?.let { extra.add("Type" to it) }
+                info.optString("taken_at", "").takeIf { it.isNotBlank() }?.let { extra.add("Taken" to it) }
+                info.optString("location_name", "").takeIf { it.isNotBlank() }?.let { extra.add("Location" to it) }
+                val cam = "${info.optString("camera_make", "")} ${info.optString("camera_model", "")}".trim()
+                if (cam.isNotEmpty()) extra.add("Camera" to cam)
+                info.optString("lens_model", "").takeIf { it.isNotBlank() }?.let { extra.add("Lens" to it) }
+                val expParts = mutableListOf<String>()
+                if (!info.isNull("f_number")) expParts.add("f/${info.opt("f_number")}")
+                if (!info.isNull("exposure_time")) expParts.add("${info.optString("exposure_time")}s")
+                if (!info.isNull("iso")) expParts.add("ISO ${info.opt("iso")}")
+                if (!info.isNull("focal_length")) expParts.add("${info.opt("focal_length")}mm")
+                if (expParts.isNotEmpty()) extra.add("EXIF" to expParts.joinToString(" · "))
+                runOnUiThread {
+                    if (!infoSheetVisible || items.getOrNull(currentIndex)?.relativePath != item.relativePath) return@runOnUiThread
+                    extra.forEach { (k, v) -> addInfoRow(card, k, v) }
+                }
+            } catch (_: Exception) {
+            } finally {
+                try { conn?.disconnect() } catch (_: Exception) {}
+            }
+        }.start()
+    }
+
+    private fun downloadActivePhotoToDevice() {
+        val item = items.getOrNull(currentIndex) ?: return
+        if (item.isLocal || isLocalMediaPath(item.relativePath)) return
+        showHud("Saving ${item.name}...")
+        Thread {
+            var conn: HttpURLConnection? = null
+            try {
+                val enc = URLEncoder.encode(item.relativePath, "UTF-8")
+                conn = (URL("$backendOrigin/api/v1/storage/download?path=$enc").openConnection() as HttpURLConnection).apply {
+                    connectTimeout = 10000
+                    readTimeout = 30000
+                    requestMethod = "GET"
+                    if (authToken.isNotEmpty()) setRequestProperty("Authorization", "Bearer $authToken")
+                }
+                if (conn.responseCode !in 200..299) {
+                    runOnUiThread { Toast.makeText(applicationContext, "Download failed", Toast.LENGTH_SHORT).show() }
+                    return@Thread
+                }
+                val bytes = conn.inputStream.use { it.readBytes() }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    val values = ContentValues().apply {
+                        put(MediaStore.Images.Media.DISPLAY_NAME, item.name)
+                        put(MediaStore.Images.Media.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/My-Server")
+                    }
+                    val uri = contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+                    if (uri != null) {
+                        contentResolver.openOutputStream(uri)?.use { it.write(bytes) }
+                    }
+                } else {
+                    val dir = java.io.File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES), "My-Server")
+                    if (!dir.exists()) dir.mkdirs()
+                    java.io.File(dir, item.name).writeBytes(bytes)
+                }
+                runOnUiThread { showHud("Saved to Pictures/My-Server") }
+            } catch (_: Exception) {
+                runOnUiThread { Toast.makeText(applicationContext, "Save failed", Toast.LENGTH_SHORT).show() }
+            } finally {
+                try { conn?.disconnect() } catch (_: Exception) {}
+            }
+        }.start()
+    }
+
+    private fun shareActivePhoto() {
+        val item = items.getOrNull(currentIndex) ?: return
+        val isLocal = item.isLocal || isLocalMediaPath(item.relativePath)
+        Thread {
+            try {
+                val shareFile: java.io.File = if (isLocal) {
+                    val p = if (item.relativePath.startsWith("file://")) Uri.parse(item.relativePath).path ?: "" else item.relativePath
+                    java.io.File(p)
+                } else {
+                    val dir = java.io.File(cacheDir, "media_viewer_share")
+                    if (!dir.exists()) dir.mkdirs()
+                    val out = java.io.File(dir, item.name.replace(Regex("[^a-zA-Z0-9._-]"), "_"))
+                    val enc = URLEncoder.encode(item.relativePath, "UTF-8")
+                    val conn = (URL("$backendOrigin/api/v1/storage/download?path=$enc").openConnection() as HttpURLConnection).apply {
+                        connectTimeout = 10000
+                        readTimeout = 30000
+                        requestMethod = "GET"
+                        if (authToken.isNotEmpty()) setRequestProperty("Authorization", "Bearer $authToken")
+                    }
+                    try {
+                        if (conn.responseCode !in 200..299) {
+                            runOnUiThread { Toast.makeText(applicationContext, "Could not prepare share", Toast.LENGTH_SHORT).show() }
+                            return@Thread
+                        }
+                        conn.inputStream.use { input -> java.io.FileOutputStream(out).use { input.copyTo(it) } }
+                    } finally {
+                        conn.disconnect()
+                    }
+                    out
+                }
+                if (!shareFile.exists()) return@Thread
+                val uri = FileProvider.getUriForFile(this, "${packageName}.myserverfileprovider", shareFile)
+                val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                    type = if (item.isVideo) "video/*" else "image/*"
+                    putExtra(Intent.EXTRA_STREAM, uri)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+                runOnUiThread {
+                    startActivity(Intent.createChooser(sendIntent, "Share ${item.name}"))
+                }
+            } catch (_: Exception) {
+                runOnUiThread { Toast.makeText(applicationContext, "Share failed", Toast.LENGTH_SHORT).show() }
+            }
+        }.start()
+    }
+
+    private fun handlePhotoDeleteTap() {
+        val item = items.getOrNull(currentIndex) ?: return
+        val now = System.currentTimeMillis()
+        if (deleteArmedPath != item.relativePath || now > deleteArmedUntilMs) {
+            deleteArmedPath = item.relativePath
+            deleteArmedUntilMs = now + 3000L
+            showHud("Tap Delete again to confirm")
+            return
+        }
+        deleteArmedPath = ""
+        deleteArmedUntilMs = 0L
+        val targetPath = item.relativePath
+        val targetIdx = currentIndex
+        val isLocal = item.isLocal || isLocalMediaPath(targetPath)
+        Thread {
+            var ok = false
+            if (isLocal) {
+                try {
+                    val p = if (targetPath.startsWith("file://")) Uri.parse(targetPath).path ?: "" else targetPath
+                    ok = java.io.File(p).delete()
+                } catch (_: Exception) {}
+            } else {
+                var conn: HttpURLConnection? = null
+                try {
+                    val payload = JSONObject().apply {
+                        put("path", targetPath)
+                        put("permanent", false)
+                    }.toString().toByteArray(Charsets.UTF_8)
+                    conn = (URL("$backendOrigin/api/v1/storage/delete").openConnection() as HttpURLConnection).apply {
+                        connectTimeout = 10000
+                        readTimeout = 15000
+                        requestMethod = "POST"
+                        doOutput = true
+                        setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                        if (authToken.isNotEmpty()) setRequestProperty("Authorization", "Bearer $authToken")
+                        setFixedLengthStreamingMode(payload.size)
+                        outputStream.use { it.write(payload) }
+                    }
+                    ok = conn.responseCode in 200..299
+                } catch (_: Exception) {
+                } finally {
+                    try { conn?.disconnect() } catch (_: Exception) {}
+                }
+            }
+            runOnUiThread {
+                if (!ok) {
+                    Toast.makeText(applicationContext, "Delete failed", Toast.LENGTH_SHORT).show()
+                    return@runOnUiThread
+                }
+                val remIdx = items.indexOfFirst { it.relativePath == targetPath }
+                if (remIdx >= 0) {
+                    items.removeAt(remIdx)
+                    pagerAdapter.notifyDataSetChanged()
+                    if (::filmstripAdapter.isInitialized) filmstripAdapter.notifyDataSetChanged()
+                }
+                try { MediaViewerSessionStore.onItemDeletedListener?.invoke(targetPath) } catch (_: Exception) {}
+                showHud("Moved to Trash")
+                if (items.isEmpty()) {
+                    finish()
+                } else {
+                    val nextIdx = targetIdx.coerceIn(0, items.size - 1)
+                    viewPager.setCurrentItem(nextIdx, false)
+                    handlePageSelected(nextIdx, isInitial = true)
+                }
+            }
+        }.start()
+    }
+
     private data class DesktopTargetEntry(
         val deviceId: String,
         val deviceName: String,
@@ -2031,11 +3059,14 @@ class NativeVideoPlayerActivity : AppCompatActivity() {
     )
 
     private fun triggerContinueOnDesktop() {
-        val item = playlist.getOrNull(currentIndex) ?: return
-        val startSec = ((player?.currentPosition ?: 0L) / 1000L).coerceAtLeast(0L)
-        player?.pause()
-        updatePlayPauseButton()
-        saveResumePosition()
+        val item = items.getOrNull(currentIndex) ?: return
+        if (isLocalMediaPath(item.relativePath)) return
+        val startSec = if (item.isVideo) ((player?.currentPosition ?: 0L) / 1000L).coerceAtLeast(0L) else 0L
+        if (item.isVideo) {
+            player?.pause()
+            updatePlayPauseButton()
+            saveResumePosition()
+        }
 
         Thread {
             var conn: HttpURLConnection? = null
@@ -2230,8 +3261,30 @@ class NativeVideoPlayerActivity : AppCompatActivity() {
         }
     }
 
+    private fun notifyViewerClosedOnce() {
+        if (closedNotified) return
+        closedNotified = true
+        val lastPath = items.getOrNull(currentIndex)?.relativePath ?: ""
+        if (sessionId.isNotEmpty()) {
+            MediaViewerSessionStore.removeSession(sessionId)
+        }
+        try {
+            MediaViewerSessionStore.onViewerClosedListener?.invoke(lastPath, currentIndex)
+        } catch (_: Exception) {
+        }
+    }
+
+    override fun finish() {
+        notifyViewerClosedOnce()
+        super.finish()
+    }
+
     override fun onDestroy() {
+        pendingVideoBindRunnable?.let { mainHandler.removeCallbacks(it) }
+        pendingVideoBindRunnable = null
         saveResumePosition()
+        notifyViewerClosedOnce()
+        detachPlayerFromHost()
         mainHandler.removeCallbacksAndMessages(null)
         player?.release()
         player = null
