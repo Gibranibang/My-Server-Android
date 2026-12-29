@@ -1037,6 +1037,7 @@ struct ActiveClientRtc {
     telemetry_cid: ChannelId,
     input_open: bool,
     connected: bool,
+    pending_pli: bool,
     last_keyframe_req_ms: u64,
     next_deadline: Instant,
     started_at: Instant,
@@ -1101,6 +1102,7 @@ impl ActiveClientRtc {
                 telemetry_cid,
                 input_open: false,
                 connected: false,
+                pending_pli: false,
                 last_keyframe_req_ms: 0,
                 next_deadline: now + Duration::from_millis(20),
                 started_at: now,
@@ -1130,6 +1132,9 @@ impl ActiveClientRtc {
     }
 
     async fn drain_outputs_only_tx(&mut self) -> Result<(), String> {
+        if self.pending_offer.is_some() {
+            return Ok(());
+        }
         let _ = self.rtc.handle_input(Input::Timeout(Instant::now()));
         loop {
             match self.rtc.poll_output() {
@@ -1153,6 +1158,9 @@ impl ActiveClientRtc {
         audio_ring: &Arc<MediaRingBuffer>,
         state: &Arc<Mutex<ClientSessionSnapshot>>,
     ) -> Result<(), String> {
+        if self.pending_offer.is_some() {
+            return Ok(());
+        }
         let _ = self.rtc.handle_input(Input::Timeout(Instant::now()));
         loop {
             match self.rtc.poll_output() {
@@ -1171,6 +1179,28 @@ impl ActiveClientRtc {
                 }
             }
         }
+        if self.pending_pli {
+            self.pending_pli = false;
+            if self.maybe_request_keyframe(KeyframeRequestKind::Pli, now_unix_ms(), false) {
+                loop {
+                    match self.rtc.poll_output() {
+                        Ok(Output::Timeout(deadline)) => {
+                            self.next_deadline = deadline;
+                            break;
+                        }
+                        Ok(Output::Transmit(tx)) => {
+                            let _ = self.udp.send_to(&tx.contents, tx.destination).await;
+                        }
+                        Ok(Output::Event(ev)) => {
+                            self.handle_event(ev, video_ring, audio_ring, state);
+                        }
+                        Err(e) => {
+                            return Err(format!("str0m poll_output error: {e}"));
+                        }
+                    }
+                }
+            }
+        }
         Ok(())
     }
 
@@ -1183,6 +1213,15 @@ impl ActiveClientRtc {
     ) {
         let now_ms = now_unix_ms();
         match event {
+            Event::Connected => {
+                self.connected = true;
+                self.pending_pli = true;
+                if let Ok(mut s) = state.lock() {
+                    s.state = "streaming".to_string();
+                    s.last_error = None;
+                    s.updated_at_ms = now_ms;
+                }
+            }
             Event::IceConnectionStateChange(ice_state) => match ice_state {
                 IceConnectionState::Connected | IceConnectionState::Completed => {
                     self.connected = true;
@@ -1191,7 +1230,7 @@ impl ActiveClientRtc {
                         s.last_error = None;
                         s.updated_at_ms = now_ms;
                     }
-                    self.maybe_request_keyframe(KeyframeRequestKind::Pli, now_ms, true);
+                    self.pending_pli = true;
                 }
                 IceConnectionState::Disconnected => {
                     self.connected = false;
@@ -1255,15 +1294,7 @@ impl ActiveClientRtc {
                     video_ring.push(packed);
                     let ring_needs_kf = video_ring.take_needs_keyframe();
                     if !data.contiguous || ring_needs_kf {
-                        if let Some(mut writer) = self.rtc.writer(data.mid) {
-                            if writer.is_request_keyframe_possible(KeyframeRequestKind::Pli)
-                                && now_ms.saturating_sub(self.last_keyframe_req_ms)
-                                    >= KEYFRAME_COOLDOWN_MS
-                            {
-                                let _ = writer.request_keyframe(data.rid, KeyframeRequestKind::Pli);
-                                self.last_keyframe_req_ms = now_ms;
-                            }
-                        }
+                        self.pending_pli = true;
                     }
                 } else if data.mid == self.audio_mid {
                     let packed = pack_audio_chunk(pts_us, &data.data);
@@ -1290,16 +1321,20 @@ impl ActiveClientRtc {
         }
     }
 
-    fn maybe_request_keyframe(&mut self, kind: KeyframeRequestKind, now_ms: u64, force: bool) {
+    fn maybe_request_keyframe(&mut self, kind: KeyframeRequestKind, now_ms: u64, force: bool) -> bool {
         if !force && now_ms.saturating_sub(self.last_keyframe_req_ms) < KEYFRAME_COOLDOWN_MS {
-            return;
+            return false;
         }
-        if let Some(mut writer) = self.rtc.writer(self.video_mid) {
+        if let Some(writer) = self.rtc.writer(self.video_mid) {
             if writer.is_request_keyframe_possible(kind) {
-                let _ = writer.request_keyframe(None, kind);
-                self.last_keyframe_req_ms = now_ms;
+                let ok = writer.request_keyframe(None, kind).is_ok();
+                if ok {
+                    self.last_keyframe_req_ms = now_ms;
+                }
+                return ok;
             }
         }
+        false
     }
 }
 
@@ -1327,8 +1362,7 @@ async fn send_offer_for_session(
     audio_ring: &Arc<MediaRingBuffer>,
     state: &Arc<Mutex<ClientSessionSnapshot>>,
 ) -> Result<ActiveClientRtc, String> {
-    let (mut rtc_sess, offer_sdp) = ActiveClientRtc::create(local_ips, ice_servers).await?;
-    rtc_sess.drain_outputs(video_ring, audio_ring, state).await?;
+    let (rtc_sess, offer_sdp) = ActiveClientRtc::create(local_ips, ice_servers).await?;
     let msg = SignalingMessage::SdpOffer {
         session_id: session_id.to_string(),
         sdp: offer_sdp,
@@ -1661,7 +1695,6 @@ async fn run_client_loop(
                                                                 s.last_error = None;
                                                                 s.updated_at_ms = now_unix_ms();
                                                             }
-                                                            let _ = rtc.rtc.handle_input(Input::Timeout(Instant::now()));
                                                             let _ = rtc
                                                                 .drain_outputs(&video_ring, &audio_ring, &state)
                                                                 .await;
@@ -1736,9 +1769,6 @@ async fn run_client_loop(
 
             _ = tick.tick(), if active_rtc.is_some() => {
                 if let Some(rtc) = active_rtc.as_mut() {
-                    if Instant::now() >= rtc.next_deadline {
-                        let _ = rtc.rtc.handle_input(Input::Timeout(Instant::now()));
-                    }
                     let _ = rtc.drain_outputs(&video_ring, &audio_ring, &state).await;
                 }
             }
@@ -2341,7 +2371,9 @@ struct ActiveHostRtc {
     input_cid: Option<ChannelId>,
     privacy_paused: bool,
     connected: bool,
+    dtls_connected: bool,
     needs_keyframe_resend: bool,
+    last_video_sent_at: Instant,
     started_at: Instant,
     next_deadline: Instant,
 }
@@ -2403,7 +2435,9 @@ impl ActiveHostRtc {
                 input_cid: None,
                 privacy_paused: false,
                 connected: false,
+                dtls_connected: false,
                 needs_keyframe_resend: true,
+                last_video_sent_at: now,
                 started_at: now,
                 next_deadline: now + Duration::from_millis(20),
             },
@@ -2427,6 +2461,18 @@ impl ActiveHostRtc {
                     let _ = self.udp.send_to(&tx.contents, tx.destination).await;
                 }
                 Ok(Output::Event(ev)) => match ev {
+                    Event::Connected => {
+                        self.connected = true;
+                        self.dtls_connected = true;
+                        self.needs_keyframe_resend = true;
+                        if let Ok(mut dq) = input_queue.lock() {
+                            dq.push_back("{\"kind\":\"request_keyframe\"}".to_string());
+                        }
+                        if let Ok(mut s) = state.lock() {
+                            s.state = "streaming".to_string();
+                            s.updated_at_ms = now_unix_ms();
+                        }
+                    }
                     Event::IceConnectionStateChange(st) => match st {
                         IceConnectionState::Connected | IceConnectionState::Completed => {
                             self.connected = true;
@@ -2441,6 +2487,7 @@ impl ActiveHostRtc {
                         }
                         IceConnectionState::Disconnected => {
                             self.connected = false;
+                            self.dtls_connected = false;
                             if let Ok(mut dq) = input_queue.lock() {
                                 dq.push_back("{\"kind\":\"release_all\"}".to_string());
                             }
@@ -2652,7 +2699,7 @@ async fn run_host_loop(
                             cached_last_idr = Some(payload.clone());
                         }
                         if let Some(rtc) = active_rtc.as_mut() {
-                            if rtc.connected && !rtc.privacy_paused {
+                            if rtc.dtls_connected && !rtc.privacy_paused {
                                 if let (Some(mid), Some(pt)) = (rtc.video_mid, rtc.video_pt) {
                                     if rtc.needs_keyframe_resend && !is_idr {
                                         if let Some(ref cached) = cached_last_idr {
@@ -2663,6 +2710,8 @@ async fn run_host_loop(
                                                 let _ = writer.write(pt, Instant::now(), mt, cached.clone());
                                             }
                                             rtc.needs_keyframe_resend = false;
+                                            rtc.last_video_sent_at = Instant::now();
+                                            rtc.drain_outputs(&input_queue, &state).await;
                                         }
                                     }
                                     let pts_90k = (rtc.started_at.elapsed().as_micros() as u64)
@@ -2674,6 +2723,7 @@ async fn run_host_loop(
                                     if is_idr {
                                         rtc.needs_keyframe_resend = false;
                                     }
+                                    rtc.last_video_sent_at = Instant::now();
                                     rtc.drain_outputs(&input_queue, &state).await;
                                 }
                             }
@@ -2681,7 +2731,7 @@ async fn run_host_loop(
                     }
                     HostCmd::AudioPacket(data) => {
                         if let Some(rtc) = active_rtc.as_mut() {
-                            if rtc.connected && !rtc.privacy_paused {
+                            if rtc.dtls_connected && !rtc.privacy_paused {
                                 if let (Some(mid), Some(pt)) = (rtc.audio_mid, rtc.audio_pt) {
                                     if is_turbo_engine {
                                         // Turbo mode (`scrcpy-server`): payload is already raw Opus frame
@@ -2784,7 +2834,6 @@ async fn run_host_loop(
                                             }
                                         }
                                     }
-                                    let _ = host_rtc.rtc.handle_input(Input::Timeout(Instant::now()));
                                     host_rtc.drain_outputs(&input_queue, &state).await;
                                     if let Ok(mut s) = state.lock() {
                                         s.session_id = Some(session_id);
@@ -2848,8 +2897,23 @@ async fn run_host_loop(
 
             _ = tick.tick(), if active_rtc.is_some() => {
                 if let Some(rtc) = active_rtc.as_mut() {
-                    if Instant::now() >= rtc.next_deadline {
-                        let _ = rtc.rtc.handle_input(Input::Timeout(Instant::now()));
+                    if rtc.dtls_connected
+                        && !rtc.privacy_paused
+                        && (rtc.needs_keyframe_resend
+                            || rtc.last_video_sent_at.elapsed() >= Duration::from_millis(500))
+                    {
+                        if let (Some(mid), Some(pt)) = (rtc.video_mid, rtc.video_pt) {
+                            if let Some(ref cached) = cached_last_idr {
+                                let pts_90k = (rtc.started_at.elapsed().as_micros() as u64)
+                                    .saturating_mul(90) / 1000;
+                                if let Some(writer) = rtc.rtc.writer(mid) {
+                                    let mt = MediaTime::new(pts_90k, Frequency::NINETY_KHZ);
+                                    let _ = writer.write(pt, Instant::now(), mt, cached.clone());
+                                }
+                                rtc.needs_keyframe_resend = false;
+                                rtc.last_video_sent_at = Instant::now();
+                            }
+                        }
                     }
                     rtc.drain_outputs(&input_queue, &state).await;
                 }
