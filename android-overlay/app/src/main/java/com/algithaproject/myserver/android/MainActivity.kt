@@ -793,6 +793,18 @@ class MainActivity : TauriActivity() {
         }
     }
 
+    private fun notifyScreenHostStatusChanged() {
+        runOnUiThread {
+            try {
+                activeWebView?.evaluateJavascript(
+                    "window.dispatchEvent(new CustomEvent('myserver:screen-host-status-changed'));",
+                    null
+                )
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
     private fun resolveTreeUriToFilePath(uri: Uri): String {
         return try {
             val docId = android.provider.DocumentsContract.getTreeDocumentId(uri) ?: return ""
@@ -5240,18 +5252,6 @@ class MainActivity : TauriActivity() {
                 true
             } catch (_: Throwable) {
                 false
-            }
-        }
-
-        private fun notifyScreenHostStatusChanged() {
-            activity.runOnUiThread {
-                try {
-                    activity.activeWebView?.evaluateJavascript(
-                        "window.dispatchEvent(new CustomEvent('myserver:screen-host-status-changed'));",
-                        null
-                    )
-                } catch (_: Throwable) {
-                }
             }
         }
 
