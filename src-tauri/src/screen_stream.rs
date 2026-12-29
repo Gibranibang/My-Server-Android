@@ -1130,6 +1130,7 @@ impl ActiveClientRtc {
     }
 
     async fn drain_outputs_only_tx(&mut self) -> Result<(), String> {
+        let _ = self.rtc.handle_input(Input::Timeout(Instant::now()));
         loop {
             match self.rtc.poll_output() {
                 Ok(Output::Timeout(deadline)) => {
@@ -1152,6 +1153,7 @@ impl ActiveClientRtc {
         audio_ring: &Arc<MediaRingBuffer>,
         state: &Arc<Mutex<ClientSessionSnapshot>>,
     ) -> Result<(), String> {
+        let _ = self.rtc.handle_input(Input::Timeout(Instant::now()));
         loop {
             match self.rtc.poll_output() {
                 Ok(Output::Timeout(deadline)) => {
@@ -1734,8 +1736,8 @@ async fn run_client_loop(
 
             _ = tick.tick(), if active_rtc.is_some() => {
                 if let Some(rtc) = active_rtc.as_mut() {
-                    if now >= rtc.next_deadline {
-                        let _ = rtc.rtc.handle_input(Input::Timeout(now));
+                    if Instant::now() >= rtc.next_deadline {
+                        let _ = rtc.rtc.handle_input(Input::Timeout(Instant::now()));
                     }
                     let _ = rtc.drain_outputs(&video_ring, &audio_ring, &state).await;
                 }
@@ -1756,7 +1758,7 @@ async fn run_client_loop(
                         }
                     }
                     if let Ok(receive) = Receive::new(Protocol::Udp, src, dst, &udp_buf[..n]) {
-                        let _ = rtc.rtc.handle_input(Input::Receive(now, receive));
+                        let _ = rtc.rtc.handle_input(Input::Receive(Instant::now(), receive));
                         let _ = rtc.drain_outputs(&video_ring, &audio_ring, &state).await;
                     }
                 }
@@ -2414,6 +2416,7 @@ impl ActiveHostRtc {
         input_queue: &Arc<Mutex<VecDeque<String>>>,
         state: &Arc<Mutex<HostSessionSnapshot>>,
     ) {
+        let _ = self.rtc.handle_input(Input::Timeout(Instant::now()));
         loop {
             match self.rtc.poll_output() {
                 Ok(Output::Timeout(deadline)) => {
@@ -2657,7 +2660,7 @@ async fn run_host_loop(
                                                 .saturating_mul(90) / 1000;
                                             if let Some(writer) = rtc.rtc.writer(mid) {
                                                 let mt = MediaTime::new(pts_90k, Frequency::NINETY_KHZ);
-                                                let _ = writer.write(pt, now, mt, cached.clone());
+                                                let _ = writer.write(pt, Instant::now(), mt, cached.clone());
                                             }
                                             rtc.needs_keyframe_resend = false;
                                         }
@@ -2666,7 +2669,7 @@ async fn run_host_loop(
                                         .saturating_mul(90) / 1000;
                                     if let Some(writer) = rtc.rtc.writer(mid) {
                                         let mt = MediaTime::new(pts_90k, Frequency::NINETY_KHZ);
-                                        let _ = writer.write(pt, now, mt, payload);
+                                        let _ = writer.write(pt, Instant::now(), mt, payload);
                                     }
                                     if is_idr {
                                         rtc.needs_keyframe_resend = false;
@@ -2684,7 +2687,7 @@ async fn run_host_loop(
                                         // Turbo mode (`scrcpy-server`): payload is already raw Opus frame
                                         if let Some(writer) = rtc.rtc.writer(mid) {
                                             let mt = MediaTime::new(rtc.audio_pts_48k, Frequency::FORTY_EIGHT_KHZ);
-                                            let _ = writer.write(pt, now, mt, data);
+                                            let _ = writer.write(pt, Instant::now(), mt, data);
                                             rtc.audio_pts_48k = rtc.audio_pts_48k.saturating_add(960);
                                         }
                                         rtc.drain_outputs(&input_queue, &state).await;
@@ -2700,7 +2703,7 @@ async fn run_host_loop(
                                                 if written > 0 {
                                                     if let Some(writer) = rtc.rtc.writer(mid) {
                                                         let mt = MediaTime::new(rtc.audio_pts_48k, Frequency::FORTY_EIGHT_KHZ);
-                                                        let _ = writer.write(pt, now, mt, opus_scratch[..written].to_vec());
+                                                        let _ = writer.write(pt, Instant::now(), mt, opus_scratch[..written].to_vec());
                                                     }
                                                 }
                                                 rtc.audio_pts_48k = rtc.audio_pts_48k.saturating_add(960);
@@ -2845,8 +2848,8 @@ async fn run_host_loop(
 
             _ = tick.tick(), if active_rtc.is_some() => {
                 if let Some(rtc) = active_rtc.as_mut() {
-                    if now >= rtc.next_deadline {
-                        let _ = rtc.rtc.handle_input(Input::Timeout(now));
+                    if Instant::now() >= rtc.next_deadline {
+                        let _ = rtc.rtc.handle_input(Input::Timeout(Instant::now()));
                     }
                     rtc.drain_outputs(&input_queue, &state).await;
                 }
@@ -2861,7 +2864,7 @@ async fn run_host_loop(
                 if let (Ok((n, src)), Some(rtc)) = (udp_res, active_rtc.as_mut()) {
                     let dst = pick_matching_local_addr(&rtc.local_candidate_addrs, src.ip());
                     if let Ok(receive) = Receive::new(Protocol::Udp, src, dst, &udp_buf[..n]) {
-                        let _ = rtc.rtc.handle_input(Input::Receive(now, receive));
+                        let _ = rtc.rtc.handle_input(Input::Receive(Instant::now(), receive));
                         rtc.drain_outputs(&input_queue, &state).await;
                     }
                 }
