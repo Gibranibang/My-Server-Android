@@ -38,6 +38,7 @@ import java.io.InputStreamReader
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
+import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -160,7 +161,18 @@ class ShareToMyServerActivity : Activity() {
         return list?.filterNotNull() ?: emptyList()
     }
 
+    private fun isAllowedExternalContentUri(uri: Uri): Boolean {
+        if (!"content".equals(uri.scheme, ignoreCase = true)) return false
+        val auth = uri.authority?.lowercase(Locale.ROOT).orEmpty()
+        val ownPkg = packageName.lowercase(Locale.ROOT)
+        if (auth.isEmpty() || auth == ownPkg || auth.startsWith("$ownPkg.")) {
+            return false
+        }
+        return true
+    }
+
     private fun resolveUriMeta(uri: Uri, fallbackMime: String?): SharedPayloadItem? {
+        if (!isAllowedExternalContentUri(uri)) return null
         var name = ""
         var size = -1L
         try {

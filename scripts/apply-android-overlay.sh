@@ -112,11 +112,16 @@ existing_features = {
     el.get(attr("name"))
     for el in root.findall("uses-feature")
 }
-if "android.hardware.camera.any" not in existing_features:
-    feat = ET.Element("uses-feature")
-    feat.set(attr("name"), "android.hardware.camera.any")
-    feat.set(attr("required"), "false")
-    root.insert(0, feat)
+for feat_name in (
+    "android.hardware.camera.any",
+    "android.hardware.camera.flash",
+    "android.hardware.camera.autofocus",
+):
+    if feat_name not in existing_features:
+        feat = ET.Element("uses-feature")
+        feat.set(attr("name"), feat_name)
+        feat.set(attr("required"), "false")
+        root.insert(0, feat)
 
 # Allow listing user-launchable apps for Protected Apps picker on Android 11+
 queries_el = root.find("queries")
@@ -294,6 +299,18 @@ if app_el is not None:
             c.set(attr("name"), "android.intent.category.DEFAULT")
             d = ET.SubElement(inf, "data")
             d.set(attr("mimeType"), mime)
+
+    if ".ClipboardSilentReadActivity" not in existing_acts:
+        act = ET.SubElement(app_el, "activity")
+        act.set(attr("name"), ".ClipboardSilentReadActivity")
+        act.set(attr("label"), "Read Clipboard")
+        act.set(attr("exported"), "false")
+        act.set(attr("taskAffinity"), "")
+        act.set(attr("launchMode"), "singleInstance")
+        act.set(attr("noHistory"), "true")
+        act.set(attr("excludeFromRecents"), "true")
+        act.set(attr("windowSoftInputMode"), "stateUnchanged|adjustNothing")
+        act.set(attr("theme"), "@android:style/Theme.Translucent.NoTitleBar")
 
     if ".ShareToMyServerActivity" not in existing_acts:
         act = ET.SubElement(app_el, "activity")

@@ -4,7 +4,7 @@
 //! multi-GB chunked uploads, and media Range requests) directly to the currently
 //! active MyServer Backend profile with DefaultBodyLimit disabled.
 
-use crate::servers::{resolve_server_route, ServerProfile, ServerStore};
+use crate::servers::{is_private_or_local_url, resolve_server_route, ServerProfile, ServerStore};
 use axum::body::Body;
 use axum::extract::{DefaultBodyLimit, State};
 use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, Request, StatusCode, Uri};
@@ -32,8 +32,19 @@ pub struct ProxyState {
     pub servers: Arc<RwLock<ServerStore>>,
     pub route_cache: Arc<RwLock<HashMap<String, CachedRoute>>>,
     pub route_refresh_inflight: Arc<RwLock<HashSet<String>>>,
-    pub client: Client,
+    pub strict_client: Client,
+    pub lan_client: Client,
     pub proxy_port: u16,
+}
+
+impl ProxyState {
+    fn client_for_url(&self, url: &str) -> &Client {
+        if is_private_or_local_url(url) {
+            &self.lan_client
+        } else {
+            &self.strict_client
+        }
+    }
 }
 
 fn spawn_route_refresh(state: &ProxyState, profile: &ServerProfile) {
@@ -125,7 +136,7 @@ async fn build_outgoing_request(
     _base_url: &str,
     headers: &HeaderMap,
 ) -> reqwest::RequestBuilder {
-    let mut outgoing = state.client.request(reqwest_method, target_url);
+    let mut outgoing = state.client_for_url(target_url).request(reqwest_method, target_url);
     for (name, value) in headers.iter() {
         let lower = name.as_str().to_ascii_lowercase();
         if lower == "host" || lower == "connection" || lower == "transfer-encoding" {
@@ -308,7 +319,12 @@ async fn forward_to_active_server(
 
     for (name, value) in upstream.headers().iter() {
         let lower = name.as_str().to_ascii_lowercase();
-        if lower == "transfer-encoding" || lower == "connection" {
+        // Strip hop-by-hop and upstream CORS/Vary headers so CorsLayer emits a single authoritative set.
+        if lower == "transfer-encoding"
+            || lower == "connection"
+            || lower.starts_with("access-control-")
+            || lower == "vary"
+        {
             continue;
         }
         if let (Ok(hn), Ok(hv)) = (
@@ -343,24 +359,39 @@ pub async fn start_local_proxy(
         .map_err(|e| format!("Failed to inspect proxy address: {}", e))?
         .port();
 
-    let client = Client::builder()
+    let strict_client = Client::builder()
         .connect_timeout(Duration::from_millis(2200))
         .pool_max_idle_per_host(8)
         .tcp_nodelay(true)
+        .redirect(reqwest::redirect::Policy::none())
+        .danger_accept_invalid_certs(false)
+        .build()
+        .map_err(|e| format!("Failed to create strict proxy HTTP client: {}", e))?;
+
+    let lan_client = Client::builder()
+        .connect_timeout(Duration::from_millis(2200))
+        .pool_max_idle_per_host(8)
+        .tcp_nodelay(true)
+        .redirect(reqwest::redirect::Policy::none())
         .danger_accept_invalid_certs(true)
         .build()
-        .map_err(|e| format!("Failed to create proxy HTTP client: {}", e))?;
+        .map_err(|e| format!("Failed to create LAN proxy HTTP client: {}", e))?;
 
     let state = ProxyState {
         servers,
         route_cache,
         route_refresh_inflight: Arc::new(RwLock::new(HashSet::new())),
-        client,
+        strict_client,
+        lan_client,
         proxy_port: port,
     };
 
     let cors = CorsLayer::new()
-        .allow_origin(AllowOrigin::mirror_request())
+        .allow_origin(AllowOrigin::list([
+            HeaderValue::from_static("http://tauri.localhost"),
+            HeaderValue::from_static("https://tauri.localhost"),
+            HeaderValue::from_static("tauri://localhost"),
+        ]))
         .allow_credentials(true)
         .allow_methods(AllowMethods::mirror_request())
         .allow_headers(AllowHeaders::mirror_request())

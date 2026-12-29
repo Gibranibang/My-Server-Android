@@ -31,6 +31,26 @@
     return data;
   }
 
+  async function previewBackupFetch(httpMethod, httpPath, body, unavailableFallback) {
+    if (hasTauriInvoke()) {
+      if (unavailableFallback !== undefined) return unavailableFallback;
+      throw new Error('Native Android backup bridge is unavailable');
+    }
+    const opts = {
+      method: httpMethod || 'GET',
+      headers: { 'Content-Type': 'application/json' },
+    };
+    if (body !== undefined && httpMethod !== 'GET') {
+      opts.body = JSON.stringify(body);
+    }
+    const res = await fetch(httpPath, opts);
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(data.error || data.detail || `HTTP ${res.status}`);
+    }
+    return data;
+  }
+
   function stashSessionForServer(serverId, rememberOverride) {
     if (!serverId) return;
     try {
@@ -146,28 +166,28 @@
       if (window.MyServerNativeAndroid && typeof window.MyServerNativeAndroid.getNativeBackupConfig === 'function') {
         return JSON.parse(window.MyServerNativeAndroid.getNativeBackupConfig() || '{}');
       }
-      return invokeOrFetch('_preview_backup_cfg', {}, 'GET', '/_android/backup/config');
+      return previewBackupFetch('GET', '/_android/backup/config', undefined, {});
     },
 
     async backupSaveConfig(cfg) {
       if (window.MyServerNativeAndroid && typeof window.MyServerNativeAndroid.saveNativeBackupConfig === 'function') {
         return JSON.parse(window.MyServerNativeAndroid.saveNativeBackupConfig(JSON.stringify(cfg || {})) || '{}');
       }
-      return invokeOrFetch('_preview_backup_cfg_save', cfg, 'POST', '/_android/backup/config', cfg || {});
+      return previewBackupFetch('POST', '/_android/backup/config', cfg || {});
     },
 
     async backupGetStatus() {
       if (window.MyServerNativeAndroid && typeof window.MyServerNativeAndroid.getNativeBackupStatus === 'function') {
         return JSON.parse(window.MyServerNativeAndroid.getNativeBackupStatus() || '{}');
       }
-      return invokeOrFetch('_preview_backup_status', {}, 'GET', '/_android/backup/status');
+      return previewBackupFetch('GET', '/_android/backup/status', undefined, { state: 'unavailable' });
     },
 
     async backupListLocalFolders() {
       if (window.MyServerNativeAndroid && typeof window.MyServerNativeAndroid.listLocalBackupFolders === 'function') {
         return JSON.parse(window.MyServerNativeAndroid.listLocalBackupFolders() || '[]');
       }
-      return invokeOrFetch('_preview_backup_folders', {}, 'GET', '/_android/backup/folders');
+      return previewBackupFetch('GET', '/_android/backup/folders', undefined, []);
     },
 
     backupRefreshLocalFoldersAsync() {
@@ -212,7 +232,7 @@
           return this.backupGetStatus();
         }
       }
-      return invokeOrFetch('_preview_backup_start', {}, 'POST', '/_android/backup/start', {});
+      return previewBackupFetch('POST', '/_android/backup/start', {});
     },
 
     backupSyncAuth(profileKey, serverUrl, fallbackUrl, authToken) {
@@ -242,7 +262,7 @@
         window.MyServerNativeAndroid.pauseNativeBackup();
         return this.backupGetStatus();
       }
-      return invokeOrFetch('_preview_backup_pause', {}, 'POST', '/_android/backup/pause', {});
+      return previewBackupFetch('POST', '/_android/backup/pause', {});
     },
 
     async backupResume() {
@@ -250,7 +270,7 @@
         window.MyServerNativeAndroid.resumeNativeBackup();
         return this.backupGetStatus();
       }
-      return invokeOrFetch('_preview_backup_resume', {}, 'POST', '/_android/backup/resume', {});
+      return previewBackupFetch('POST', '/_android/backup/resume', {});
     },
 
     async backupStop() {
@@ -258,7 +278,7 @@
         window.MyServerNativeAndroid.stopNativeBackup();
         return this.backupGetStatus();
       }
-      return invokeOrFetch('_preview_backup_stop', {}, 'POST', '/_android/backup/stop', {});
+      return previewBackupFetch('POST', '/_android/backup/stop', {});
     },
 
     async backupRetryFailed(serverUrl, fallbackUrl, authToken, profileKey) {
@@ -272,7 +292,7 @@
           return this.backupGetStatus();
         }
       }
-      return invokeOrFetch('_preview_backup_retry_failed', {}, 'POST', '/_android/backup/retry-failed', {});
+      return previewBackupFetch('POST', '/_android/backup/retry-failed', {});
     },
 
     async backupClearFailed() {
@@ -280,7 +300,7 @@
         window.MyServerNativeAndroid.clearFailedNativeBackup();
         return this.backupGetStatus();
       }
-      return invokeOrFetch('_preview_backup_clear_failed', {}, 'POST', '/_android/backup/clear-failed', {});
+      return previewBackupFetch('POST', '/_android/backup/clear-failed', {});
     },
 
     getStableDeviceId() {

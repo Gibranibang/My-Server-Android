@@ -134,8 +134,11 @@ class MainActivity : TauriActivity() {
         private val sharedLocalThumbCache = LruCache<String, String>(48)
         private val sharedLocalFsExecutor = Executors.newFixedThreadPool(2)
         private val sharedLocalThumbExecutor = Executors.newSingleThreadExecutor()
-        @Volatile private var clipboardTransferCancelRequested: Boolean = false
-        @Volatile private var activeClipboardHttpConn: HttpURLConnection? = null
+        private class TransferSession(
+            val cancelled: AtomicBoolean = AtomicBoolean(false),
+            val activeConn: AtomicReference<HttpURLConnection?> = AtomicReference(null)
+        )
+        private val activeTransferSessions = java.util.Collections.synchronizedSet(LinkedHashSet<TransferSession>())
         @Volatile internal var activeMainRef: java.lang.ref.WeakReference<MainActivity>? = null
         @Volatile private var selfUpdateInFlight: Boolean = false
         @Volatile private var selfUpdateCancelRequested: Boolean = false
@@ -1323,6 +1326,11 @@ class MainActivity : TauriActivity() {
             val url = request?.url
             if (url != null) {
                 val host = (url.host ?: "").lowercase(Locale.ROOT)
+                val localMediaPort = LocalMediaHttpServer.getBoundPort()
+                val isLocalMediaHttpServer = host == "127.0.0.1" && localMediaPort > 0 && url.port == localMediaPort
+                if (isLocalMediaHttpServer) {
+                    return super.shouldInterceptRequest(view, request)
+                }
                 val isLocalHost = host == "tauri.localhost" || host == "localhost" || host == "127.0.0.1" || host == "appassets.androidplatform.net"
                 if (isLocalHost && url.path == "/_local_media") {
                     val localResp = this@MainActivity.serveLocalMediaRequest(
@@ -3033,10 +3041,29 @@ class MainActivity : TauriActivity() {
         }
     }
 
+    private fun isAllowedSelfUpdateUrl(urlStr: String): Boolean {
+        val parsed = try {
+            java.net.URL(urlStr)
+        } catch (_: Throwable) {
+            return false
+        }
+        if (!"https".equals(parsed.protocol, ignoreCase = true)) return false
+        val host = parsed.host?.lowercase(Locale.ROOT).orEmpty()
+        return host == "github.com" || host.endsWith(".githubusercontent.com")
+    }
+
     private fun startSelfUpdateDownload(rawUrl: String, filename: String, expectedSha256Raw: String) {
         val cleanUrl = rawUrl.trim()
-        if (!cleanUrl.startsWith("https://", ignoreCase = true)) {
-            SelfUpdateReceiver.emitStateToJs("error", 0, 0L, 0L, "Update URL must use HTTPS")
+        if (!isAllowedSelfUpdateUrl(cleanUrl)) {
+            SelfUpdateReceiver.emitStateToJs("error", 0, 0L, 0L, "Update URL must be an HTTPS GitHub release URL")
+            return
+        }
+        val expectedHash = expectedSha256Raw.trim()
+            .removePrefix("sha256:")
+            .removePrefix("SHA256:")
+            .lowercase(Locale.ROOT)
+        if (!Regex("^[0-9a-f]{64}$").matches(expectedHash)) {
+            SelfUpdateReceiver.emitStateToJs("error", 0, 0L, 0L, "Missing or invalid update SHA-256 checksum")
             return
         }
         if (selfUpdateInFlight) {
@@ -3046,7 +3073,7 @@ class MainActivity : TauriActivity() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val allowed = try { packageManager.canRequestPackageInstalls() } catch (_: Throwable) { false }
             if (!allowed) {
-                pendingSelfUpdateArgs = Triple(cleanUrl, filename, expectedSha256Raw)
+                pendingSelfUpdateArgs = Triple(cleanUrl, filename, expectedHash)
                 pendingSelfUpdateWaitingPerm = true
                 SelfUpdateReceiver.emitStateToJs("needs_permission", 0, 0L, 0L, "Enable 'Install unknown apps' to continue")
                 openInstallUnknownAppsSettings()
@@ -3059,10 +3086,6 @@ class MainActivity : TauriActivity() {
         selfUpdateInFlight = true
         SelfUpdateReceiver.emitStateToJs("starting", 0, 0L, 0L, "Connecting to release server...")
 
-        val expectedHash = expectedSha256Raw.trim()
-            .removePrefix("sha256:")
-            .removePrefix("SHA256:")
-            .lowercase(Locale.ROOT)
         val safeName = filename.replace(Regex("[^a-zA-Z0-9._-]"), "_").ifBlank { "myserver-update.apk" }
             .let { if (it.lowercase(Locale.ROOT).endsWith(".apk")) it else "$it.apk" }
         val appCtx = applicationContext
@@ -3094,8 +3117,8 @@ class MainActivity : TauriActivity() {
                         SelfUpdateReceiver.emitStateToJs("cancelled", 0, 0L, 0L, "Update cancelled")
                         return@Thread
                     }
-                    if (!targetUrl.startsWith("https://", ignoreCase = true)) {
-                        throw java.io.IOException("Redirect blocked: non-HTTPS URL")
+                    if (!isAllowedSelfUpdateUrl(targetUrl)) {
+                        throw java.io.IOException("Redirect blocked: untrusted update host")
                     }
                     val c = (java.net.URL(targetUrl).openConnection() as HttpURLConnection).apply {
                         connectTimeout = 15000
@@ -3184,11 +3207,12 @@ class MainActivity : TauriActivity() {
                 }
 
                 SelfUpdateReceiver.emitStateToJs("verifying", 99, copied, totalBytes, "Verifying package...")
-                if (expectedHash.length == 64) {
-                    val actualHash = md.digest().joinToString("") { "%02x".format(it) }
-                    if (!actualHash.equals(expectedHash, ignoreCase = true)) {
-                        throw java.io.IOException("APK checksum verification failed (SHA-256 mismatch)")
-                    }
+                if (!Regex("^[0-9a-f]{64}$").matches(expectedHash)) {
+                    throw java.io.IOException("Missing or invalid update SHA-256 checksum")
+                }
+                val actualHash = md.digest().joinToString("") { "%02x".format(it) }
+                if (!MessageDigest.isEqual(actualHash.toByteArray(Charsets.UTF_8), expectedHash.toByteArray(Charsets.UTF_8))) {
+                    throw java.io.IOException("APK checksum verification failed (SHA-256 mismatch)")
                 }
 
                 val archInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -3534,33 +3558,7 @@ class MainActivity : TauriActivity() {
                 if (written <= 0L) {
                     throw IllegalStateException("Downloaded file is empty")
                 }
-                val grantFlags = if (isMediaStoreUri) {
-                    Intent.FLAG_GRANT_READ_URI_PERMISSION
-                } else {
-                    Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
-                }
-                val grantUriToResolvers = { targetIntent: Intent ->
-                    if (!isMediaStoreUri) {
-                        try {
-                            val resList = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                                packageManager.queryIntentActivities(
-                                    targetIntent,
-                                    PackageManager.ResolveInfoFlags.of(PackageManager.MATCH_DEFAULT_ONLY.toLong())
-                                )
-                            } else {
-                                @Suppress("DEPRECATION")
-                                packageManager.queryIntentActivities(targetIntent, PackageManager.MATCH_DEFAULT_ONLY)
-                            }
-                            for (ri in resList) {
-                                val pkg = ri.activityInfo?.packageName
-                                if (!pkg.isNullOrBlank()) {
-                                    grantUriPermission(pkg, targetUri, grantFlags)
-                                }
-                            }
-                        } catch (_: Exception) {
-                        }
-                    }
-                }
+                val grantFlags = Intent.FLAG_GRANT_READ_URI_PERMISSION
                 runOnUiThread {
                     try {
                         val viewIntent = Intent(Intent.ACTION_VIEW).apply {
@@ -3568,7 +3566,6 @@ class MainActivity : TauriActivity() {
                             clipData = ClipData.newRawUri(safeName, targetUri)
                             addFlags(grantFlags or Intent.FLAG_ACTIVITY_NEW_TASK)
                         }
-                        grantUriToResolvers(viewIntent)
                         val chooser = Intent.createChooser(viewIntent, "Open with").apply {
                             clipData = ClipData.newRawUri(safeName, targetUri)
                             addFlags(grantFlags or Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -3581,7 +3578,6 @@ class MainActivity : TauriActivity() {
                                 clipData = ClipData.newRawUri(safeName, targetUri)
                                 addFlags(grantFlags or Intent.FLAG_ACTIVITY_NEW_TASK)
                             }
-                            grantUriToResolvers(fallback)
                             val fallbackChooser = Intent.createChooser(fallback, "Open with").apply {
                                 clipData = ClipData.newRawUri(safeName, targetUri)
                                 addFlags(grantFlags or Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -3846,6 +3842,16 @@ class MainActivity : TauriActivity() {
         }
     }
 
+    private fun isAllowedExternalContentUri(uri: Uri): Boolean {
+        if (!"content".equals(uri.scheme, ignoreCase = true)) return false
+        val auth = uri.authority?.lowercase(Locale.ROOT).orEmpty()
+        val ownPkg = packageName.lowercase(Locale.ROOT)
+        if (auth.isEmpty() || auth == ownPkg || auth.startsWith("$ownPkg.")) {
+            return false
+        }
+        return true
+    }
+
     private fun handleIncomingShareIntent(inIntent: Intent?) {
         if (inIntent == null || inIntent.action != Intent.ACTION_SEND) return
         val type = inIntent.type ?: return
@@ -3860,7 +3866,7 @@ class MainActivity : TauriActivity() {
                 } else {
                     inIntent.getParcelableExtra(Intent.EXTRA_STREAM)
                 }
-                if (uri != null) {
+                if (uri != null && isAllowedExternalContentUri(uri)) {
                     ClipboardSyncClient.pushClipboardImageUriAsync(applicationContext, uri, force = true)
                 }
             }
@@ -4925,9 +4931,6 @@ class MainActivity : TauriActivity() {
                         clipData = ClipData.newRawUri(apkFile.name, apkUri)
                         addFlags(grantFlags or Intent.FLAG_ACTIVITY_NEW_TASK)
                     }
-                    if (!isMediaStore) {
-                        grantUriToResolvedActivities(viewIntent, apkUri, grantFlags)
-                    }
                     activity.startActivity(chooser)
                 } catch (ex: Throwable) {
                     android.util.Log.e("MyServerAPK", "ACTION_VIEW chooser APK failed", ex)
@@ -5267,18 +5270,10 @@ class MainActivity : TauriActivity() {
                             clipData = clip
                             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                         }
-                        grantUriToResolvedActivities(sendIntent, uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
                         val chooser = Intent.createChooser(sendIntent, "Share Crash Log").apply {
                             clipData = clip
                             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                         }
-                        val chooserPkg = chooser.resolveActivity(activity.packageManager)?.packageName
-                        if (!chooserPkg.isNullOrBlank()) {
-                            try {
-                                activity.grantUriPermission(chooserPkg, uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                            } catch (_: Throwable) {}
-                        }
-                        grantUriToResolvedActivities(chooser, uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
                         activity.startActivity(chooser)
                     } catch (_: Throwable) {
                         Toast.makeText(activity, "Unable to share crash log", Toast.LENGTH_SHORT).show()
@@ -6118,28 +6113,6 @@ class MainActivity : TauriActivity() {
             }
         }
 
-        private fun grantUriToResolvedActivities(targetIntent: Intent, targetUri: Uri, grantFlags: Int) {
-            try {
-                val resList = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                    activity.packageManager.queryIntentActivities(
-                        targetIntent,
-                        PackageManager.ResolveInfoFlags.of(PackageManager.MATCH_DEFAULT_ONLY.toLong())
-                    )
-                } else {
-                    @Suppress("DEPRECATION")
-                    activity.packageManager.queryIntentActivities(targetIntent, PackageManager.MATCH_DEFAULT_ONLY)
-                }
-                for (ri in resList) {
-                    val pkg = ri.activityInfo?.packageName
-                    if (!pkg.isNullOrBlank()) {
-                        try {
-                            activity.grantUriPermission(pkg, targetUri, grantFlags)
-                        } catch (_: Throwable) {}
-                    }
-                }
-            } catch (_: Throwable) {}
-        }
-
         @JavascriptInterface
         fun openLocalFile(filePath: String): String {
             if (!hasLocalFileManagerPermission()) {
@@ -6161,17 +6134,12 @@ class MainActivity : TauriActivity() {
                     return JSONObject().put("ok", true).toString()
                 }
                 val mediaUri = resolveMediaStoreContentUri(file, mime)
-                val isMediaStoreUri = mediaUri != null
                 val targetUri = mediaUri ?: FileProvider.getUriForFile(
                     activity,
                     "${activity.packageName}.myserverfileprovider",
                     file
                 )
-                val grantFlags = if (isMediaStoreUri) {
-                    Intent.FLAG_GRANT_READ_URI_PERMISSION
-                } else {
-                    Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
-                }
+                val grantFlags = Intent.FLAG_GRANT_READ_URI_PERMISSION
                 activity.runOnUiThread {
                     try {
                         val viewIntent = Intent(Intent.ACTION_VIEW).apply {
@@ -6179,7 +6147,6 @@ class MainActivity : TauriActivity() {
                             clipData = ClipData.newRawUri(file.name, targetUri)
                             addFlags(grantFlags)
                         }
-                        if (!isMediaStoreUri) grantUriToResolvedActivities(viewIntent, targetUri, grantFlags)
                         val chooser = Intent.createChooser(viewIntent, "Open with").apply {
                             clipData = ClipData.newRawUri(file.name, targetUri)
                             addFlags(grantFlags)
@@ -6192,7 +6159,6 @@ class MainActivity : TauriActivity() {
                                 clipData = ClipData.newRawUri(file.name, targetUri)
                                 addFlags(grantFlags)
                             }
-                            if (!isMediaStoreUri) grantUriToResolvedActivities(fallback, targetUri, grantFlags)
                             val fallbackChooser = Intent.createChooser(fallback, "Open with").apply {
                                 clipData = ClipData.newRawUri(file.name, targetUri)
                                 addFlags(grantFlags)
@@ -6231,7 +6197,6 @@ class MainActivity : TauriActivity() {
                             clipData = ClipData.newRawUri(file.name, uri)
                             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                         }
-                        grantUriToResolvedActivities(sendIntent, uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
                         val chooser = Intent.createChooser(sendIntent, file.name).apply {
                             clipData = ClipData.newRawUri(file.name, uri)
                             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
@@ -6710,12 +6675,15 @@ class MainActivity : TauriActivity() {
 
         @JavascriptInterface
         fun cancelClipboardTransfer(): String {
-            clipboardTransferCancelRequested = true
-            val conn = activeClipboardHttpConn
-            if (conn != null) {
-                Thread {
-                    try { conn.disconnect() } catch (_: Throwable) {}
-                }.start()
+            val snapshot = synchronized(activeTransferSessions) { activeTransferSessions.toList() }
+            for (session in snapshot) {
+                session.cancelled.set(true)
+                val conn = session.activeConn.get()
+                if (conn != null) {
+                    Thread {
+                        try { conn.disconnect() } catch (_: Throwable) {}
+                    }.start()
+                }
             }
             return JSONObject().put("ok", true).put("cancelling", true).toString()
         }
@@ -6731,7 +6699,8 @@ class MainActivity : TauriActivity() {
             if (!targetDir.isDirectory) {
                 return JSONObject().put("ok", false).put("error", "Destination is not a folder").toString()
             }
-            clipboardTransferCancelRequested = false
+            val session = TransferSession()
+            activeTransferSessions.add(session)
             sharedLocalFsExecutor.execute {
                 var done = 0
                 var failed = 0
@@ -6778,7 +6747,7 @@ class MainActivity : TauriActivity() {
                     }
                     postClipboardProgress(0, "$verb 0% (Phone)...", false, true)
                     for ((src, _, itemBytes) in entries) {
-                        if (clipboardTransferCancelRequested) {
+                        if (session.cancelled.get()) {
                             cancelled = true
                             break
                         }
@@ -6791,8 +6760,8 @@ class MainActivity : TauriActivity() {
                                     copyFileOrDirRecursive(src, dest, { delta ->
                                         copiedBytes += delta
                                         emitProgress(false)
-                                    }, { clipboardTransferCancelRequested })
-                                    if (clipboardTransferCancelRequested) {
+                                    }, { session.cancelled.get() })
+                                    if (session.cancelled.get()) {
                                         try { if (dest.isDirectory) dest.deleteRecursively() else dest.delete() } catch (_: Throwable) {}
                                         cancelled = true
                                         break
@@ -6803,7 +6772,7 @@ class MainActivity : TauriActivity() {
                                 copyFileOrDirRecursive(src, dest, { delta ->
                                     copiedBytes += delta
                                     emitProgress(false)
-                                }, { clipboardTransferCancelRequested })
+                                }, { session.cancelled.get() })
                             }
                             done++
                         } catch (_: InterruptedException) {
@@ -6811,7 +6780,7 @@ class MainActivity : TauriActivity() {
                             cancelled = true
                             break
                         } catch (_: Throwable) {
-                            if (clipboardTransferCancelRequested) {
+                            if (session.cancelled.get()) {
                                 try { if (dest.isDirectory) dest.deleteRecursively() else dest.delete() } catch (_: Throwable) {}
                                 cancelled = true
                                 break
@@ -6821,7 +6790,9 @@ class MainActivity : TauriActivity() {
                         emitProgress(true)
                     }
                 } catch (_: Throwable) {
-                    if (clipboardTransferCancelRequested) cancelled = true else failed++
+                    if (session.cancelled.get()) cancelled = true else failed++
+                } finally {
+                    activeTransferSessions.remove(session)
                 }
                 val ok = !cancelled && done > 0 && failed == 0
                 val label = when {
@@ -7097,6 +7068,7 @@ class MainActivity : TauriActivity() {
             token: String,
             endpointPath: String,
             file: File,
+            session: TransferSession,
             destPath: String = "",
             onBytesSent: ((Long) -> Unit)? = null
         ): Pair<Boolean, String> {
@@ -7115,7 +7087,7 @@ class MainActivity : TauriActivity() {
                     setRequestProperty("Content-Type", "multipart/form-data; boundary=$boundary")
                 }
                 conn = activeConn
-                activeClipboardHttpConn = activeConn
+                session.activeConn.set(activeConn)
                 val safeName = file.name.replace("\"", "_")
                 val mime = resolveMimeTypeForFile(file).let { if (it == "*/*") "application/octet-stream" else it }
                 val head = buildString {
@@ -7135,7 +7107,7 @@ class MainActivity : TauriActivity() {
                     FileInputStream(file).use { fis ->
                         val buf = ByteArray(65536)
                         while (true) {
-                            if (clipboardTransferCancelRequested) {
+                            if (session.cancelled.get()) {
                                 try { activeConn.disconnect() } catch (_: Exception) {}
                                 return false to "Cancelled"
                             }
@@ -7155,9 +7127,9 @@ class MainActivity : TauriActivity() {
                 } catch (_: Exception) { "{}" }
                 (code in 200..299) to body
             } catch (ex: Exception) {
-                false to (if (clipboardTransferCancelRequested) "Cancelled" else (ex.message ?: "Upload failed"))
+                false to (if (session.cancelled.get()) "Cancelled" else (ex.message ?: "Upload failed"))
             } finally {
-                if (activeClipboardHttpConn === conn) activeClipboardHttpConn = null
+                session.activeConn.compareAndSet(conn, null)
                 try { conn?.disconnect() } catch (_: Exception) {}
             }
         }
@@ -7167,25 +7139,28 @@ class MainActivity : TauriActivity() {
             token: String,
             dir: File,
             serverDest: String,
+            session: TransferSession,
             onBytesSent: ((Long) -> Unit)? = null
         ): Pair<Int, Int> {
             val cleanDest = serverDest.trim().replace('\\', '/').trim('/')
             val targetRel = if (cleanDest.isEmpty()) dir.name else "$cleanDest/${dir.name}"
-            httpServerMkdir(baseUrl, token, targetRel)
+            if (!httpServerMkdir(baseUrl, token, targetRel)) {
+                return 0 to 1
+            }
             var okCount = 0
             var errCount = 0
-            val children = dir.listFiles() ?: return 0 to 0
+            val children = dir.listFiles() ?: return 0 to 1
             for (child in children) {
-                if (clipboardTransferCancelRequested) {
+                if (session.cancelled.get()) {
                     return okCount to errCount
                 }
                 if (child.isDirectory) {
-                    val (o, e) = uploadDirRecursiveToServer(baseUrl, token, child, targetRel, onBytesSent)
+                    val (o, e) = uploadDirRecursiveToServer(baseUrl, token, child, targetRel, session, onBytesSent)
                     okCount += o; errCount += e
                 } else {
                     val qPath = URLEncoder.encode(targetRel, "UTF-8")
                     val qName = URLEncoder.encode(child.name, "UTF-8")
-                    val (ok, _) = httpStreamUploadSingle(baseUrl, token, "/api/v1/storage/upload?path=$qPath&filename=$qName", child, targetRel, onBytesSent)
+                    val (ok, _) = httpStreamUploadSingle(baseUrl, token, "/api/v1/storage/upload?path=$qPath&filename=$qName", child, session, targetRel, onBytesSent)
                     if (ok) okCount++ else errCount++
                 }
             }
@@ -7209,7 +7184,8 @@ class MainActivity : TauriActivity() {
                 return JSONObject().put("ok", false).put("error", "Missing server connection or auth token").toString()
             }
             val cleanDest = serverDestPath.trim().replace('\\', '/').trim('/')
-            clipboardTransferCancelRequested = false
+            val session = TransferSession()
+            activeTransferSessions.add(session)
             Thread {
                 var okItems = 0
                 var failItems = 0
@@ -7251,27 +7227,27 @@ class MainActivity : TauriActivity() {
                     }
                     postClipboardProgress(0, "$verb 0% to Server...", false, true)
                     for ((src, rootFile) in entries) {
-                        if (clipboardTransferCancelRequested) {
+                        if (session.cancelled.get()) {
                             cancelled = true
                             break
                         }
                         val success: Boolean
                         if (src.isDirectory) {
-                            val (o, e) = uploadDirRecursiveToServer(baseUrl, token, src, cleanDest) { delta ->
+                            val (_, e) = uploadDirRecursiveToServer(baseUrl, token, src, cleanDest, session) { delta ->
                                 sentBytes += delta
                                 emitProgress(false)
                             }
-                            success = !clipboardTransferCancelRequested && (e == 0 && (o > 0 || (src.listFiles()?.isEmpty() == true)))
+                            success = !session.cancelled.get() && e == 0
                         } else {
                             val qPath = URLEncoder.encode(cleanDest, "UTF-8")
                             val qName = URLEncoder.encode(src.name, "UTF-8")
-                            val (ok, _) = httpStreamUploadSingle(baseUrl, token, "/api/v1/storage/upload?path=$qPath&filename=$qName", src, cleanDest) { delta ->
+                            val (ok, _) = httpStreamUploadSingle(baseUrl, token, "/api/v1/storage/upload?path=$qPath&filename=$qName", src, session, cleanDest) { delta ->
                                 sentBytes += delta
                                 emitProgress(false)
                             }
                             success = ok
                         }
-                        if (clipboardTransferCancelRequested) {
+                        if (session.cancelled.get()) {
                             cancelled = true
                             break
                         }
@@ -7287,7 +7263,9 @@ class MainActivity : TauriActivity() {
                         emitProgress(true)
                     }
                 } catch (_: Exception) {
-                    if (clipboardTransferCancelRequested) cancelled = true else failItems++
+                    if (session.cancelled.get()) cancelled = true else failItems++
+                } finally {
+                    activeTransferSessions.remove(session)
                 }
                 val upOk = !cancelled && okItems > 0 && failItems == 0
                 val upLabel = when {
@@ -7345,7 +7323,8 @@ class MainActivity : TauriActivity() {
             if (baseUrl.isEmpty() || token.isEmpty()) {
                 return JSONObject().put("ok", false).put("error", "Missing server connection or auth token").toString()
             }
-            clipboardTransferCancelRequested = false
+            val session = TransferSession()
+            activeTransferSessions.add(session)
             Thread {
                 var okItems = 0
                 var failItems = 0
@@ -7384,7 +7363,7 @@ class MainActivity : TauriActivity() {
                     }
                     postClipboardProgress(0, "Copying 0% to Phone...", false, true)
                     for (i in 0 until arr.length()) {
-                        if (clipboardTransferCancelRequested) {
+                        if (session.cancelled.get()) {
                             cancelled = true
                             break
                         }
@@ -7404,7 +7383,7 @@ class MainActivity : TauriActivity() {
                                 readTimeout = 300000
                                 setRequestProperty("Authorization", "Bearer $token")
                             }
-                            activeClipboardHttpConn = conn
+                            session.activeConn.set(conn)
                             if (conn.responseCode in 200..299) {
                                 if (totalExpectedBytes <= 0L && conn.contentLengthLong > 0L) {
                                     dynamicDenom = maxOf(dynamicDenom, downloadedBytes + conn.contentLengthLong)
@@ -7413,7 +7392,7 @@ class MainActivity : TauriActivity() {
                                     FileOutputStream(tmpFile).use { out ->
                                         val buf = ByteArray(65536)
                                         while (true) {
-                                            if (clipboardTransferCancelRequested) {
+                                            if (session.cancelled.get()) {
                                                 throw InterruptedException("Cancelled")
                                             }
                                             val r = inp.read(buf)
@@ -7424,7 +7403,7 @@ class MainActivity : TauriActivity() {
                                         }
                                     }
                                 }
-                                if (clipboardTransferCancelRequested) {
+                                if (session.cancelled.get()) {
                                     try { tmpFile.delete() } catch (_: Exception) {}
                                     cancelled = true
                                     break
@@ -7445,19 +7424,21 @@ class MainActivity : TauriActivity() {
                             break
                         } catch (_: Exception) {
                             try { tmpFile.delete() } catch (_: Exception) {}
-                            if (clipboardTransferCancelRequested) {
+                            if (session.cancelled.get()) {
                                 cancelled = true
                                 break
                             }
                             failItems++
                         } finally {
-                            if (activeClipboardHttpConn === conn) activeClipboardHttpConn = null
+                            session.activeConn.compareAndSet(conn, null)
                             try { conn?.disconnect() } catch (_: Exception) {}
                         }
                         emitProgress(true)
                     }
                 } catch (_: Exception) {
-                    if (clipboardTransferCancelRequested) cancelled = true else failItems++
+                    if (session.cancelled.get()) cancelled = true else failItems++
+                } finally {
+                    activeTransferSessions.remove(session)
                 }
                 val dlOk = !cancelled && okItems > 0 && failItems == 0
                 val dlLabel = when {

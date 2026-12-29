@@ -162,11 +162,28 @@ object PrivilegedBridge {
                         String::class.java
                     )
                     method.isAccessible = true
-                    proc = method.invoke(null, arrayOf("sh", "-c", cmd), null, null) as? ShizukuRemoteProcess
+                    val p = method.invoke(null, arrayOf("sh", "-c", cmd), null, null) as? ShizukuRemoteProcess
                         ?: return null
-                    val out = BufferedReader(InputStreamReader(proc.inputStream)).use { it.readText() }
-                    proc.waitFor()
-                    out
+                    proc = p
+                    val outRef = java.util.concurrent.atomic.AtomicReference<String?>(null)
+                    val reader = Thread {
+                        try {
+                            outRef.set(BufferedReader(InputStreamReader(p.inputStream)).use { it.readText() })
+                        } catch (_: Throwable) {
+                        }
+                    }.apply {
+                        isDaemon = true
+                        start()
+                    }
+                    val finished = p.waitFor(5000L, TimeUnit.MILLISECONDS)
+                    if (!finished) {
+                        p.destroyForcibly()
+                        reader.interrupt()
+                        null
+                    } else {
+                        reader.join(1000L)
+                        outRef.get()
+                    }
                 } catch (_: Throwable) {
                     null
                 } finally {
@@ -226,8 +243,13 @@ object PrivilegedBridge {
             method.isAccessible = true
             proc = method.invoke(null, arrayOf("sh", "-c", cmd), null, null) as? ShizukuRemoteProcess
             if (proc == null) return false
-            val exitCode = proc.waitFor()
-            exitCode == 0
+            val finished = proc.waitFor(5000L, TimeUnit.MILLISECONDS)
+            if (!finished) {
+                proc.destroyForcibly()
+                false
+            } else {
+                proc.exitValue() == 0
+            }
         } catch (t: Throwable) {
             ClipboardSyncClient.logDebug("PRIV", "shizuku_cmd_err:${t.javaClass.simpleName}")
             false

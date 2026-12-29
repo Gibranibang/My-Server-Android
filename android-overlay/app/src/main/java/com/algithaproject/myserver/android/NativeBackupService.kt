@@ -1026,6 +1026,205 @@ class NativeBackupService : Service() {
             if (SKIP_NAMES.contains(lower)) return true
             return lower.endsWith(".tmp") || lower.endsWith(".part")
         }
+
+        private val activeRunIsJob = AtomicBoolean(false)
+
+        private interface RunNotifier {
+            fun startForeground(text: String, progress: Int, max: Int)
+            fun stopForeground(detachOnly: Boolean)
+            fun updateNotification(
+                title: String,
+                text: String,
+                isPaused: Boolean,
+                progress: Int = 0,
+                max: Int = 0,
+                showControls: Boolean = true,
+                ongoing: Boolean = runActive.get()
+            )
+            fun cancelNotification()
+        }
+
+        private fun ensureChannel(ctx: Context, nm: NotificationManager?) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val mgr = nm ?: (ctx.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager) ?: return
+                val ch = NotificationChannel(
+                    CHANNEL_ID,
+                    "MyServer Native Backup",
+                    NotificationManager.IMPORTANCE_LOW
+                ).apply {
+                    description = "Background media and file backup progress"
+                    setShowBadge(false)
+                }
+                mgr.createNotificationChannel(ch)
+            }
+        }
+
+        private fun buildBackupNotification(
+            ctx: Context,
+            title: String,
+            text: String,
+            progress: Int,
+            max: Int,
+            isPaused: Boolean,
+            showControls: Boolean = true,
+            ongoing: Boolean = runActive.get()
+        ): Notification {
+            val openIntent = Intent(ctx, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            }
+            val piFlags = PendingIntent.FLAG_UPDATE_CURRENT or if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) PendingIntent.FLAG_IMMUTABLE else 0
+            val openPi = PendingIntent.getActivity(ctx, 10, openIntent, piFlags)
+
+            val builder = NotificationCompat.Builder(ctx, CHANNEL_ID)
+                .setSmallIcon(android.R.drawable.stat_sys_upload)
+                .setContentTitle(title)
+                .setContentText(text)
+                .setContentIntent(openPi)
+                .setOngoing(ongoing)
+                .setAutoCancel(!ongoing)
+                .setOnlyAlertOnce(true)
+
+            if (showControls) {
+                val toggleIntent = Intent(ctx, NativeBackupService::class.java).apply {
+                    action = if (isPaused) ACTION_RESUME else ACTION_PAUSE
+                }
+                val togglePi = PendingIntent.getService(ctx, 11, toggleIntent, piFlags)
+
+                val stopIntent = Intent(ctx, NativeBackupService::class.java).apply {
+                    action = ACTION_STOP
+                }
+                val stopPi = PendingIntent.getService(ctx, 12, stopIntent, piFlags)
+
+                builder
+                    .addAction(0, if (isPaused) "Resume" else "Pause", togglePi)
+                    .addAction(0, "Stop", stopPi)
+
+                if (max > 0) {
+                    builder.setProgress(max, progress.coerceIn(0, max), false)
+                } else if (runActive.get() && !isPaused) {
+                    builder.setProgress(0, 0, true)
+                }
+            }
+            return builder.build()
+        }
+
+        private fun isLanHost(baseUrl: String): Boolean {
+            return try {
+                val host = (URL(baseUrl).host ?: "").lowercase(Locale.ROOT)
+                if (host.isEmpty()) return false
+                if (host == "localhost" || host.endsWith(".local") || host.startsWith("127.")) return true
+                if (host.startsWith("192.168.") || host.startsWith("10.")) return true
+                val parts = host.split('.')
+                if (parts.size == 4) {
+                    val a = parts[0].toIntOrNull() ?: return false
+                    val b = parts[1].toIntOrNull() ?: return false
+                    if (a == 172 && b in 16..31) return true
+                    if (a == 100 && b in 64..127) return true
+                }
+                false
+            } catch (_: Exception) {
+                false
+            }
+        }
+
+        @Suppress("DEPRECATION")
+        fun runScheduledFromJob(context: Context, isJobStopped: () -> Boolean): Boolean {
+            val appCtx = context.applicationContext
+            if (!shouldStartScheduledRun(appCtx)) return false
+            if (!runActive.compareAndSet(false, true)) return false
+            activeRunIsJob.set(true)
+            stopRequested.set(false)
+            pauseRequested.set(false)
+            val nm = appCtx.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+            ensureChannel(appCtx, nm)
+            val jobNotifier = object : RunNotifier {
+                override fun startForeground(text: String, progress: Int, max: Int) {
+                    try {
+                        nm?.notify(
+                            NOTIF_ID,
+                            buildBackupNotification(
+                                appCtx, "My-Server Backup", text, progress, max,
+                                pauseRequested.get(), showControls = false, ongoing = false
+                            )
+                        )
+                    } catch (_: Throwable) {}
+                }
+
+                override fun stopForeground(detachOnly: Boolean) {
+                    // JobService runs never call startForeground() from background.
+                }
+
+                override fun updateNotification(
+                    title: String,
+                    text: String,
+                    isPaused: Boolean,
+                    progress: Int,
+                    max: Int,
+                    showControls: Boolean,
+                    ongoing: Boolean
+                ) {
+                    try {
+                        nm?.notify(
+                            NOTIF_ID,
+                            buildBackupNotification(
+                                appCtx, title, text, progress, max,
+                                isPaused, showControls = false, ongoing = false
+                            )
+                        )
+                    } catch (_: Throwable) {}
+                }
+
+                override fun cancelNotification() {
+                    try { nm?.cancel(NOTIF_ID) } catch (_: Exception) {}
+                }
+            }
+            var wakeLock: PowerManager.WakeLock? = null
+            var wifiLock: WifiManager.WifiLock? = null
+            return try {
+                wakeLock = try {
+                    val pm = appCtx.getSystemService(Context.POWER_SERVICE) as? PowerManager
+                    pm?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "myserver:NativeBackupWakeLock")?.apply {
+                        setReferenceCounted(false)
+                        acquire(60 * 60 * 1000L)
+                    }
+                } catch (_: Exception) { null }
+                wifiLock = try {
+                    val wm = appCtx.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+                    val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+                    } else {
+                        WifiManager.WIFI_MODE_FULL_HIGH_PERF
+                    }
+                    wm?.createWifiLock(mode, "myserver:NativeBackupWifiLock")?.apply {
+                        setReferenceCounted(false)
+                        acquire()
+                    }
+                } catch (_: Exception) { null }
+                if (!isJobStopped()) {
+                    val runner = BackupCycleRunner(appCtx, jobNotifier, AtomicReference(""))
+                    runner.executeBackupCycle(manual = false, retryOnlyFailed = false)
+                }
+                isJobStopped()
+            } finally {
+                try { if (wifiLock?.isHeld == true) wifiLock.release() } catch (_: Exception) {}
+                try { if (wakeLock?.isHeld == true) wakeLock.release() } catch (_: Exception) {}
+                activeRunIsJob.set(false)
+                runActive.set(false)
+                val keepNotice = synchronized(statusLock) {
+                    currentState in setOf("partial", "error", "auth_required")
+                }
+                if (!keepNotice) {
+                    jobNotifier.cancelNotification()
+                }
+            }
+        }
+
+        fun requestStopFromJob() {
+            if (activeRunIsJob.get()) {
+                stopRequested.set(true)
+                pauseRequested.set(false)
+            }
+        }
     }
 
     private val workerExecutor = Executors.newSingleThreadExecutor()
@@ -1034,7 +1233,6 @@ class NativeBackupService : Service() {
     private var scheduledFuture: ScheduledFuture<*>? = null
     private val notifMgr by lazy { getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager }
     private val activeRouteRef = AtomicReference<String>("")
-    @Volatile private var lastProgressSentAt: Long = 0L
     @Volatile private var isInForeground: Boolean = false
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -1244,19 +1442,7 @@ class NativeBackupService : Service() {
         }
     }
 
-    private fun ensureChannel() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val ch = NotificationChannel(
-                CHANNEL_ID,
-                "MyServer Native Backup",
-                NotificationManager.IMPORTANCE_LOW
-            ).apply {
-                description = "Background media and file backup progress"
-                setShowBadge(false)
-            }
-            notifMgr.createNotificationChannel(ch)
-        }
-    }
+    private fun ensureChannel() = ensureChannel(this, notifMgr)
 
     private fun startForegroundCompat(text: String, progress: Int, max: Int): Boolean {
         return try {
@@ -1305,44 +1491,30 @@ class NativeBackupService : Service() {
         isPaused: Boolean,
         showControls: Boolean = true,
         ongoing: Boolean = runActive.get()
-    ): Notification {
-        val openIntent = Intent(this, MainActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+    ): Notification = buildBackupNotification(this, title, text, progress, max, isPaused, showControls, ongoing)
+
+    private fun reportLiveProgressAsync(force: Boolean = false, overrideState: String? = null) {
+        try {
+            progressExecutor.execute {
+                val noopNotifier = object : RunNotifier {
+                    override fun startForeground(text: String, progress: Int, max: Int) {}
+                    override fun stopForeground(detachOnly: Boolean) {}
+                    override fun updateNotification(
+                        title: String,
+                        text: String,
+                        isPaused: Boolean,
+                        progress: Int,
+                        max: Int,
+                        showControls: Boolean,
+                        ongoing: Boolean
+                    ) {}
+                    override fun cancelNotification() {}
+                }
+                BackupCycleRunner(applicationContext, noopNotifier, activeRouteRef)
+                    .reportLiveProgress(force = force, overrideState = overrideState)
+            }
+        } catch (_: Exception) {
         }
-        val piFlags = PendingIntent.FLAG_UPDATE_CURRENT or if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) PendingIntent.FLAG_IMMUTABLE else 0
-        val openPi = PendingIntent.getActivity(this, 10, openIntent, piFlags)
-
-        val builder = NotificationCompat.Builder(this, CHANNEL_ID)
-            .setSmallIcon(android.R.drawable.stat_sys_upload)
-            .setContentTitle(title)
-            .setContentText(text)
-            .setContentIntent(openPi)
-            .setOngoing(ongoing)
-            .setAutoCancel(!ongoing)
-            .setOnlyAlertOnce(true)
-
-        if (showControls) {
-            val toggleIntent = Intent(this, NativeBackupService::class.java).apply {
-                action = if (isPaused) ACTION_RESUME else ACTION_PAUSE
-            }
-            val togglePi = PendingIntent.getService(this, 11, toggleIntent, piFlags)
-
-            val stopIntent = Intent(this, NativeBackupService::class.java).apply {
-                action = ACTION_STOP
-            }
-            val stopPi = PendingIntent.getService(this, 12, stopIntent, piFlags)
-
-            builder
-                .addAction(0, if (isPaused) "Resume" else "Pause", togglePi)
-                .addAction(0, "Stop", stopPi)
-
-            if (max > 0) {
-                builder.setProgress(max, progress.coerceIn(0, max), false)
-            } else if (runActive.get() && !isPaused) {
-                builder.setProgress(0, 0, true)
-            }
-        }
-        return builder.build()
     }
 
     private fun updateNotification(
@@ -1367,25 +1539,6 @@ class NativeBackupService : Service() {
         } catch (_: Exception) {
         }
         syncPeriodicJobScheduler(this)
-    }
-
-    private fun isLanHost(baseUrl: String): Boolean {
-        return try {
-            val host = (URL(baseUrl).host ?: "").lowercase(Locale.ROOT)
-            if (host.isEmpty()) return false
-            if (host == "localhost" || host.endsWith(".local") || host.startsWith("127.")) return true
-            if (host.startsWith("192.168.") || host.startsWith("10.")) return true
-            val parts = host.split('.')
-            if (parts.size == 4) {
-                val a = parts[0].toIntOrNull() ?: return false
-                val b = parts[1].toIntOrNull() ?: return false
-                if (a == 172 && b in 16..31) return true
-                if (a == 100 && b in 64..127) return true
-            }
-            false
-        } catch (_: Exception) {
-            false
-        }
     }
 
     @Suppress("DEPRECATION")
@@ -1416,7 +1569,34 @@ class NativeBackupService : Service() {
                     }
                 } catch (_: Exception) {
                 }
-                executeBackupCycle(manual, retryOnlyFailed)
+                activeRunIsJob.set(false)
+                val serviceNotifier = object : RunNotifier {
+                    override fun startForeground(text: String, progress: Int, max: Int) {
+                        startForegroundCompat(text, progress, max)
+                    }
+
+                    override fun stopForeground(detachOnly: Boolean) {
+                        stopForegroundSafe(detachOnly)
+                    }
+
+                    override fun updateNotification(
+                        title: String,
+                        text: String,
+                        isPaused: Boolean,
+                        progress: Int,
+                        max: Int,
+                        showControls: Boolean,
+                        ongoing: Boolean
+                    ) {
+                        this@NativeBackupService.updateNotification(title, text, isPaused, progress, max, showControls, ongoing)
+                    }
+
+                    override fun cancelNotification() {
+                        cancelBackupNotification()
+                    }
+                }
+                BackupCycleRunner(applicationContext, serviceNotifier, activeRouteRef)
+                    .executeBackupCycle(manual, retryOnlyFailed)
             } finally {
                 try {
                     if (wifiLock?.isHeld == true) wifiLock.release()
@@ -1443,956 +1623,980 @@ class NativeBackupService : Service() {
         }
     }
 
-    private fun isOnWifi(): Boolean {
-        return try {
-            val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return false
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                val net = cm.activeNetwork ?: return false
-                val caps = cm.getNetworkCapabilities(net) ?: return false
-                caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
-                    caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
-            } else {
-                @Suppress("DEPRECATION")
-                val info = cm.activeNetworkInfo
-                @Suppress("DEPRECATION")
-                info != null && info.isConnected && info.type == ConnectivityManager.TYPE_WIFI
-            }
-        } catch (_: Exception) {
-            false
-        }
-    }
+    private class BackupCycleRunner(
+        private val ctx: Context,
+        private val notifier: RunNotifier,
+        private val activeRouteRef: AtomicReference<String>
+    ) {
+        @Volatile private var lastProgressSentAt: Long = 0L
 
-    private fun isCharging(): Boolean {
-        return try {
-            val intent = registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
-            val plugged = intent?.getIntExtra(BatteryManager.EXTRA_PLUGGED, -1) ?: -1
-            plugged == BatteryManager.BATTERY_PLUGGED_AC ||
-                plugged == BatteryManager.BATTERY_PLUGGED_USB ||
-                plugged == BatteryManager.BATTERY_PLUGGED_WIRELESS
-        } catch (_: Exception) {
-            false
-        }
-    }
-
-    private data class ScanItem(
-        val file: File,
-        val relativePath: String,
-        val fileSize: Long,
-        val mtimeSec: Long,
-        var sha256: String = ""
-    )
-
-    private fun isProfileMismatch(runProfileKey: String): Boolean {
-        return runProfileKey.isBlank() || getActiveProfileKey(this) != runProfileKey
-    }
-
-    private fun executeBackupCycle(manual: Boolean, retryOnlyFailed: Boolean = false) {
-        val runProfileKey = getActiveProfileKey(this)
-        if (runProfileKey.isBlank()) {
-            cancelBackupNotification()
-            return
-        }
-        val prefs = getProfilePrefs(this, runProfileKey)
-        val cfg = getConfigJson(this)
-        val serverUrl = cfg.optString("serverUrl", "").trim().trimEnd('/')
-        val fallbackUrl = cfg.optString("fallbackServerUrl", "").trim().trimEnd('/')
-        val token = loadDecryptedToken(this, runProfileKey)
-
-        if (serverUrl.isEmpty() || token.isEmpty()) {
-            synchronized(statusLock) {
-                currentState = "auth_required"
-                lastError = "Sign in to a MyServer backend first."
-            }
-            appendLog("Skipped: missing server URL or session token")
-            cancelBackupNotification()
-            return
-        }
-
-        if (cfg.optBoolean("wifiOnly", true) && !isOnWifi()) {
-            synchronized(statusLock) {
-                currentState = "waiting_wifi"
-                lastError = "Waiting for Wi-Fi connection (Wi-Fi only enabled)."
-            }
-            appendLog("Waiting for Wi-Fi network...")
-            if (manual) {
-                stopForegroundSafe()
-                updateNotification("My-Server Backup", "Waiting for Wi-Fi...", false, 0, 0, showControls = false, ongoing = false)
-            } else {
-                cancelBackupNotification()
-            }
-            return
-        }
-
-        if (cfg.optBoolean("chargingOnly", false) && !isCharging()) {
-            synchronized(statusLock) {
-                currentState = "waiting_charging"
-                lastError = "Waiting for device charger (Charging only enabled)."
-            }
-            appendLog("Waiting for charger...")
-            if (manual) {
-                stopForegroundSafe()
-                updateNotification("My-Server Backup", "Waiting for charger...", false, 0, 0, showControls = false, ongoing = false)
-            } else {
-                cancelBackupNotification()
-            }
-            return
-        }
-
-        val sourcesArr = cfg.optJSONArray("sourceFolders") ?: JSONArray()
-        val sourceDirs = mutableListOf<File>()
-        for (i in 0 until sourcesArr.length()) {
-            val p = sourcesArr.optString(i, "").trim()
-            if (p.isNotEmpty()) {
-                val f = File(p)
-                if (f.exists() && f.isDirectory) sourceDirs.add(f)
+        private fun isOnWifi(): Boolean {
+            return try {
+                val cm = ctx.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return false
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                    val net = cm.activeNetwork ?: return false
+                    val caps = cm.getNetworkCapabilities(net) ?: return false
+                    caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
+                        caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
+                } else {
+                    @Suppress("DEPRECATION")
+                    val info = cm.activeNetworkInfo
+                    @Suppress("DEPRECATION")
+                    info != null && info.isConnected && info.type == ConnectivityManager.TYPE_WIFI
+                }
+            } catch (_: Exception) {
+                false
             }
         }
-        if (!retryOnlyFailed && sourceDirs.isEmpty()) {
-            synchronized(statusLock) {
-                currentState = "error"
-                lastError = "Select at least one valid phone folder."
+
+        private fun isCharging(): Boolean {
+            return try {
+                val intent = ctx.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+                val plugged = intent?.getIntExtra(BatteryManager.EXTRA_PLUGGED, -1) ?: -1
+                plugged == BatteryManager.BATTERY_PLUGGED_AC ||
+                    plugged == BatteryManager.BATTERY_PLUGGED_USB ||
+                    plugged == BatteryManager.BATTERY_PLUGGED_WIRELESS
+            } catch (_: Exception) {
+                false
             }
-            appendLog("Error: no readable source folders configured")
-            cancelBackupNotification()
-            return
         }
 
-        val nowMs = System.currentTimeMillis()
-        lastRunAt = nowMs
-        prefs.edit().putLong("lastRunAt", nowMs).apply()
-
-        synchronized(statusLock) {
-            currentState = "scanning"
-            currentFile = ""
-            filesScanned = 0
-            filesTotal = 0
-            filesUploaded = 0
-            filesSkipped = 0
-            filesFailed = 0
-            bytesUploaded.set(0L)
-            bytesTotal.set(0L)
-            speedBps.set(0L)
-            lastError = ""
-        }
-        activeWorkerFiles.clear()
-        startForegroundCompat(
-            if (retryOnlyFailed) "Preparing failed files..." else "Scanning selected folders...",
-            0,
-            0
-        )
-        appendLog(
-            if (retryOnlyFailed) "Retrying failed backup queue..."
-            else "Starting scan across ${sourceDirs.size} folder(s)"
+        private data class ScanItem(
+            val file: File,
+            val relativePath: String,
+            val fileSize: Long,
+            val mtimeSec: Long,
+            var sha256: String = ""
         )
 
-        val initialRoute = resolveReachableBase(serverUrl, fallbackUrl, token)
-        activeRouteRef.set(initialRoute)
-        appendLog("Using route: $initialRoute")
-
-        val preserveStructure = cfg.optBoolean("preserveStructure", true)
-        val includeVideos = cfg.optBoolean("includeVideos", true)
-        val targetFolder = cfg.optString("targetFolder", defaultTargetFolder()).ifEmpty { defaultTargetFolder() }
-        val deviceId = cfg.optString("deviceId", getOrCreateDeviceId(this))
-        val savedCanonicalTaskId = prefs.getString("lastCanonicalTaskId", "")?.trim().orEmpty()
-        val devPart = deviceId.replace(Regex("[^A-Za-z0-9_-]"), "").take(16).ifEmpty { "android" }
-        val profPart = sanitizeProfileHash(runProfileKey).take(8)
-        var taskId = savedCanonicalTaskId.ifEmpty { "android_backup_${devPart}" }
-        val fallbackTaskId = "android_backup_${devPart}_${profPart}"
-        appendLog("Identity: deviceId=$deviceId, taskId=$taskId, target=$targetFolder", this, runProfileKey)
-        livePrimaryUrl = serverUrl
-        liveFallbackUrl = fallbackUrl
-        liveToken = token
-        liveDeviceId = deviceId
-        liveTaskId = taskId
-        reportLiveProgress(force = true)
-
-        val scanned = if (retryOnlyFailed) {
-            buildRetryQueueFromFailedItems(runProfileKey)
-        } else {
-            scanLocalFiles(sourceDirs, preserveStructure, includeVideos)
+        private fun isProfileMismatch(runProfileKey: String): Boolean {
+            return runProfileKey.isBlank() || getActiveProfileKey(ctx) != runProfileKey
         }
-        if (stopRequested.get() || isProfileMismatch(runProfileKey)) {
-            if (!isProfileMismatch(runProfileKey)) {
-                synchronized(statusLock) { currentState = "idle" }
-                reportLiveProgress(force = true, overrideState = "idle")
+
+        fun executeBackupCycle(manual: Boolean, retryOnlyFailed: Boolean = false) {
+            val runProfileKey = getActiveProfileKey(ctx)
+            if (runProfileKey.isBlank()) {
+                notifier.cancelNotification()
+                return
             }
-            cancelBackupNotification()
-            return
-        }
+            val prefs = getProfilePrefs(ctx, runProfileKey)
+            val cfg = getConfigJson(ctx)
+            val serverUrl = cfg.optString("serverUrl", "").trim().trimEnd('/')
+            val fallbackUrl = cfg.optString("fallbackServerUrl", "").trim().trimEnd('/')
+            val token = loadDecryptedToken(ctx, runProfileKey)
 
-        synchronized(statusLock) {
-            filesTotal = scanned.size
-            bytesTotal.set(scanned.sumOf { it.fileSize })
-        }
-        appendLog("Found ${scanned.size} file(s) to verify")
-        if (scanned.isEmpty()) {
-            markRunComplete(prefs, runProfileKey)
-            return
-        }
+            if (serverUrl.isEmpty() || token.isEmpty()) {
+                synchronized(statusLock) {
+                    currentState = "auth_required"
+                    lastError = "Sign in to a MyServer backend first."
+                }
+                appendLog("Skipped: missing server URL or session token")
+                notifier.cancelNotification()
+                return
+            }
 
-        val (canonicalDeviceId, effectiveTaskId) = try {
-            registerDeviceAndTask(serverUrl, fallbackUrl, token, deviceId, taskId, fallbackTaskId, targetFolder)
-        } catch (e: Exception) {
-            val friendly = friendlyMessageFromException(e)
-            val isAuth = e is BackupHttpException && e.httpCode == 401
+            if (cfg.optBoolean("wifiOnly", true) && !isOnWifi()) {
+                synchronized(statusLock) {
+                    currentState = "waiting_wifi"
+                    lastError = "Waiting for Wi-Fi connection (Wi-Fi only enabled)."
+                }
+                appendLog("Waiting for Wi-Fi network...")
+                if (manual) {
+                    notifier.stopForeground(detachOnly = false)
+                    notifier.updateNotification("My-Server Backup", "Waiting for Wi-Fi...", false, 0, 0, showControls = false, ongoing = false)
+                } else {
+                    notifier.cancelNotification()
+                }
+                return
+            }
+
+            if (cfg.optBoolean("chargingOnly", false) && !isCharging()) {
+                synchronized(statusLock) {
+                    currentState = "waiting_charging"
+                    lastError = "Waiting for device charger (Charging only enabled)."
+                }
+                appendLog("Waiting for charger...")
+                if (manual) {
+                    notifier.stopForeground(detachOnly = false)
+                    notifier.updateNotification("My-Server Backup", "Waiting for charger...", false, 0, 0, showControls = false, ongoing = false)
+                } else {
+                    notifier.cancelNotification()
+                }
+                return
+            }
+
+            val sourcesArr = cfg.optJSONArray("sourceFolders") ?: JSONArray()
+            val sourceDirs = mutableListOf<File>()
+            for (i in 0 until sourcesArr.length()) {
+                val p = sourcesArr.optString(i, "").trim()
+                if (p.isNotEmpty()) {
+                    val f = File(p)
+                    if (f.exists() && f.isDirectory) sourceDirs.add(f)
+                }
+            }
+            if (!retryOnlyFailed && sourceDirs.isEmpty()) {
+                synchronized(statusLock) {
+                    currentState = "error"
+                    lastError = "Select at least one valid phone folder."
+                }
+                appendLog("Error: no readable source folders configured")
+                notifier.cancelNotification()
+                return
+            }
+
+            val nowMs = System.currentTimeMillis()
+            lastRunAt = nowMs
+            prefs.edit().putLong("lastRunAt", nowMs).apply()
+
             synchronized(statusLock) {
-                currentState = if (isAuth) "auth_required" else "error"
-                lastError = friendly
+                currentState = "scanning"
+                currentFile = ""
+                filesScanned = 0
+                filesTotal = 0
+                filesUploaded = 0
+                filesSkipped = 0
+                filesFailed = 0
+                bytesUploaded.set(0L)
+                bytesTotal.set(0L)
+                speedBps.set(0L)
+                lastError = ""
             }
-            appendLog("Task setup failed: $friendly")
+            activeWorkerFiles.clear()
+            notifier.startForeground(
+                if (retryOnlyFailed) "Preparing failed files..." else "Scanning selected folders...",
+                0,
+                0
+            )
+            appendLog(
+                if (retryOnlyFailed) "Retrying failed backup queue..."
+                else "Starting scan across ${sourceDirs.size} folder(s)"
+            )
+
+            val initialRoute = resolveReachableBase(serverUrl, fallbackUrl, token)
+            activeRouteRef.set(initialRoute)
+            appendLog("Using route: $initialRoute")
+
+            val preserveStructure = cfg.optBoolean("preserveStructure", true)
+            val includeVideos = cfg.optBoolean("includeVideos", true)
+            val targetFolder = cfg.optString("targetFolder", defaultTargetFolder()).ifEmpty { defaultTargetFolder() }
+            val deviceId = cfg.optString("deviceId", getOrCreateDeviceId(ctx))
+            val savedCanonicalTaskId = prefs.getString("lastCanonicalTaskId", "")?.trim().orEmpty()
+            val devPart = deviceId.replace(Regex("[^A-Za-z0-9_-]"), "").take(16).ifEmpty { "android" }
+            val profPart = sanitizeProfileHash(runProfileKey).take(8)
+            var taskId = savedCanonicalTaskId.ifEmpty { "android_backup_${devPart}" }
+            val fallbackTaskId = "android_backup_${devPart}_${profPart}"
+            appendLog("Identity: deviceId=$deviceId, taskId=$taskId, target=$targetFolder", ctx, runProfileKey)
+            livePrimaryUrl = serverUrl
+            liveFallbackUrl = fallbackUrl
+            liveToken = token
+            liveDeviceId = deviceId
+            liveTaskId = taskId
             reportLiveProgress(force = true)
-            return
-        }
-        taskId = effectiveTaskId
-        liveDeviceId = canonicalDeviceId
-        liveTaskId = taskId
-        prefs.edit().putString("lastCanonicalTaskId", taskId).apply()
-        appendLog("Registered: canonicalDeviceId=$canonicalDeviceId, taskId=$taskId", this, runProfileKey)
-        reportLiveProgress(force = true)
 
-        // Hash & deduplicate in batches using persistent local SHA-256 cache
-        val uploadQueue = mutableListOf<ScanItem>()
-        synchronized(statusLock) { currentState = "hashing" }
-        var cacheHits = 0
-        var hashCacheDirty = false
-        var idx = 0
-        while (idx < scanned.size) {
+            val scanned = if (retryOnlyFailed) {
+                buildRetryQueueFromFailedItems(runProfileKey)
+            } else {
+                scanLocalFiles(sourceDirs, preserveStructure, includeVideos)
+            }
             if (stopRequested.get() || isProfileMismatch(runProfileKey)) {
-                if (hashCacheDirty) saveHashCache(this)
                 if (!isProfileMismatch(runProfileKey)) {
                     synchronized(statusLock) { currentState = "idle" }
                     reportLiveProgress(force = true, overrideState = "idle")
                 }
-                cancelBackupNotification()
+                notifier.cancelNotification()
                 return
             }
-            waitWhilePaused()
-            if (stopRequested.get() || isProfileMismatch(runProfileKey)) {
-                if (hashCacheDirty) saveHashCache(this)
-                if (!isProfileMismatch(runProfileKey)) {
-                    synchronized(statusLock) { currentState = "idle" }
-                    reportLiveProgress(force = true, overrideState = "idle")
+
+            synchronized(statusLock) {
+                filesTotal = scanned.size
+                bytesTotal.set(scanned.sumOf { it.fileSize })
+            }
+            appendLog("Found ${scanned.size} file(s) to verify")
+            if (scanned.isEmpty()) {
+                markRunComplete(prefs, runProfileKey)
+                return
+            }
+
+            val (canonicalDeviceId, effectiveTaskId) = try {
+                registerDeviceAndTask(serverUrl, fallbackUrl, token, deviceId, taskId, fallbackTaskId, targetFolder)
+            } catch (e: Exception) {
+                val friendly = friendlyMessageFromException(e)
+                val isAuth = e is BackupHttpException && e.httpCode == 401
+                synchronized(statusLock) {
+                    currentState = if (isAuth) "auth_required" else "error"
+                    lastError = friendly
                 }
-                cancelBackupNotification()
+                appendLog("Task setup failed: $friendly")
+                reportLiveProgress(force = true)
                 return
             }
-            val end = minOf(idx + HASH_BATCH_SIZE, scanned.size)
-            val batch = scanned.subList(idx, end)
-            for (item in batch) {
+            taskId = effectiveTaskId
+            liveDeviceId = canonicalDeviceId
+            liveTaskId = taskId
+            prefs.edit().putString("lastCanonicalTaskId", taskId).apply()
+            appendLog("Registered: canonicalDeviceId=$canonicalDeviceId, taskId=$taskId", ctx, runProfileKey)
+            reportLiveProgress(force = true)
+
+            // Hash & deduplicate in batches using persistent local SHA-256 cache
+            val uploadQueue = mutableListOf<ScanItem>()
+            synchronized(statusLock) { currentState = "hashing" }
+            var cacheHits = 0
+            var hashCacheDirty = false
+            var idx = 0
+            while (idx < scanned.size) {
                 if (stopRequested.get() || isProfileMismatch(runProfileKey)) {
-                    if (hashCacheDirty) saveHashCache(this)
-                    cancelBackupNotification()
+                    if (hashCacheDirty) saveHashCache(ctx)
+                    if (!isProfileMismatch(runProfileKey)) {
+                        synchronized(statusLock) { currentState = "idle" }
+                        reportLiveProgress(force = true, overrideState = "idle")
+                    }
+                    notifier.cancelNotification()
                     return
                 }
-                synchronized(statusLock) { currentFile = item.file.name }
-                reportLiveProgress(force = false)
-                try {
-                    val cached = getCachedSha256(this, item.file)
-                    if (cached != null) {
-                        item.sha256 = cached
-                        cacheHits++
-                    } else {
-                        val computed = sha256File(item.file)
-                        item.sha256 = computed
-                        putCachedSha256(this, item.file, computed)
-                        hashCacheDirty = true
+                waitWhilePaused()
+                if (stopRequested.get() || isProfileMismatch(runProfileKey)) {
+                    if (hashCacheDirty) saveHashCache(ctx)
+                    if (!isProfileMismatch(runProfileKey)) {
+                        synchronized(statusLock) { currentState = "idle" }
+                        reportLiveProgress(force = true, overrideState = "idle")
                     }
-                } catch (e: Exception) {
-                    val reason = friendlyMessageFromException(e)
-                    synchronized(statusLock) {
-                        filesFailed++
-                        lastError = reason
-                    }
-                    recordFailedItem(this, item.file, item.relativePath, reason, runProfileKey)
-                    appendLog("Hash error (${item.file.name}): $reason")
-                }
-            }
-            val validBatch = batch.filter { it.sha256.isNotEmpty() }
-            if (validBatch.isNotEmpty()) {
-                try {
-                    val missingSet = checkHashesOnServer(serverUrl, fallbackUrl, token, taskId, validBatch)
-                    for (item in validBatch) {
-                        if (missingSet.contains(item.relativePath)) {
-                            uploadQueue.add(item)
-                        } else {
-                            removeFailedItem(this, item.file.absolutePath, runProfileKey)
-                            synchronized(statusLock) {
-                                filesSkipped++
-                                bytesUploaded.addAndGet(item.fileSize)
-                            }
-                        }
-                    }
-                } catch (e: BackupHttpException) {
-                    if (hashCacheDirty) saveHashCache(this)
-                    val msg = friendlyMessageFromException(e)
-                    val isAuth = e.httpCode == 401
-                    synchronized(statusLock) {
-                        currentState = if (isAuth) "auth_required" else "error"
-                        lastError = if (isAuth || e.httpCode == 403) msg else "Deduplication check failed; stopped safely to prevent duplicate uploads ($msg)."
-                        persistSummaryLocked(prefs)
-                    }
-                    appendLog(
-                        if (isAuth) "Authentication required: $msg"
-                        else if (e.httpCode == 403) "Access denied: $msg"
-                        else "Dedup check failed (aborted safely, no re-upload): $msg",
-                        this,
-                        runProfileKey
-                    )
-                    reportLiveProgress(force = true)
-                    cancelBackupNotification()
-                    return
-                } catch (e: Exception) {
-                    if (hashCacheDirty) saveHashCache(this)
-                    val msg = friendlyMessageFromException(e)
-                    synchronized(statusLock) {
-                        currentState = "error"
-                        lastError = "Deduplication check failed; stopped safely to prevent duplicate uploads ($msg)."
-                        persistSummaryLocked(prefs)
-                    }
-                    appendLog("Dedup check failed (aborted safely, no re-upload): $msg", this, runProfileKey)
-                    reportLiveProgress(force = true)
-                    cancelBackupNotification()
+                    notifier.cancelNotification()
                     return
                 }
-            }
-            reportLiveProgress(force = false)
-            idx = end
-        }
-        if (hashCacheDirty) {
-            saveHashCache(this)
-        }
-        if (cacheHits > 0) {
-            appendLog("Hash cache hit for $cacheHits file(s)")
-        }
-
-        appendLog("${filesSkipped} unchanged file(s) skipped, ${uploadQueue.size} queued for upload", this, runProfileKey)
-        if (uploadQueue.isEmpty()) {
-            markRunComplete(prefs, runProfileKey)
-            return
-        }
-
-        synchronized(statusLock) { currentState = "uploading" }
-        reportLiveProgress(force = true)
-        val totalUploadItems = scanned.size
-        val activeChunkBytes = if (isLanHost(activeRouteRef.get())) CHUNK_SIZE_LAN_BYTES else CHUNK_SIZE_WAN_BYTES
-        appendLog("Transfer mode: ${if (activeChunkBytes == CHUNK_SIZE_LAN_BYTES) "4 MB LAN" else "2 MB WAN"}, ${if (uploadQueue.size > 1) MAX_UPLOAD_WORKERS else 1}x worker(s)")
-
-        val queue = ConcurrentLinkedQueue(uploadQueue)
-        val workerCount = if (uploadQueue.size <= 1) 1 else MAX_UPLOAD_WORKERS
-        val uploadPool = Executors.newFixedThreadPool(workerCount)
-        val failFastAbort = AtomicBoolean(false)
-        val wifiPausedMidRun = AtomicBoolean(false)
-        val workers = ArrayList<Future<*>>(workerCount)
-
-        for (wIdx in 0 until workerCount) {
-            workers.add(uploadPool.submit {
-                while (!stopRequested.get() && !failFastAbort.get() && !isProfileMismatch(runProfileKey)) {
-                    waitWhilePaused()
-                    if (stopRequested.get() || failFastAbort.get() || isProfileMismatch(runProfileKey)) break
-                    if (cfg.optBoolean("wifiOnly", true) && !isOnWifi()) {
-                        if (wifiPausedMidRun.compareAndSet(false, true)) {
-                            failFastAbort.set(true)
-                            synchronized(statusLock) {
-                                currentState = "waiting_wifi"
-                                lastError = "Wi-Fi lost; backup paused until Wi-Fi reconnects."
-                            }
-                            appendLog("Paused: Wi-Fi disconnected mid-transfer")
-                            reportLiveProgress(force = true)
-                        }
-                        break
+                val end = minOf(idx + HASH_BATCH_SIZE, scanned.size)
+                val batch = scanned.subList(idx, end)
+                for (item in batch) {
+                    if (stopRequested.get() || isProfileMismatch(runProfileKey)) {
+                        if (hashCacheDirty) saveHashCache(ctx)
+                        notifier.cancelNotification()
+                        return
                     }
-                    val item = queue.poll() ?: break
-                    val doneCount = synchronized(statusLock) {
-                        currentFile = item.file.name
-                        filesUploaded + filesSkipped + 1
-                    }
-                    activeWorkerFiles[wIdx] = JSONObject().apply {
-                        put("worker", wIdx)
-                        put("name", item.file.name)
-                        put("pct", 0)
-                        put("state", "uploading")
-                    }
-                    updateNotification(
-                        "Backing up ($doneCount/$totalUploadItems)",
-                        item.file.name,
-                        false,
-                        doneCount,
-                        totalUploadItems
-                    )
+                    synchronized(statusLock) { currentFile = item.file.name }
                     reportLiveProgress(force = false)
                     try {
-                        uploadItemWithRecovery(serverUrl, fallbackUrl, token, taskId, item, activeChunkBytes, wIdx, runProfileKey)
-                        removeFailedItem(this, item.file.absolutePath, runProfileKey)
-                        synchronized(statusLock) { filesUploaded++ }
-                        appendLog("Uploaded: ${item.relativePath}")
-                        reportLiveProgress(force = false)
-                    } catch (e: BackupHttpException) {
-                        if (!isProfileMismatch(runProfileKey)) {
-                            val reason = friendlyMessageFromException(e)
-                            recordFailedItem(this, item.file, item.relativePath, reason, runProfileKey)
-                            if (e.httpCode == 401 || e.httpCode == 403) {
-                                if (failFastAbort.compareAndSet(false, true)) {
-                                    val isAuth = e.httpCode == 401
-                                    synchronized(statusLock) {
-                                        filesFailed++
-                                        currentState = if (isAuth) "auth_required" else "error"
-                                        lastError = reason
-                                        speedBps.set(0L)
-                                    }
-                                    appendLog("Backup paused (${item.file.name}): $reason")
-                                    stopForegroundSafe()
-                                    updateNotification(
-                                        if (isAuth) "My-Server Backup" else "My-Server Backup Error",
-                                        reason,
-                                        false,
-                                        0,
-                                        0,
-                                        showControls = false,
-                                        ongoing = false
-                                    )
-                                    reportLiveProgress(force = true)
-                                }
-                                break
-                            }
-                            if (e.httpCode == 507) {
-                                if (failFastAbort.compareAndSet(false, true)) {
-                                    synchronized(statusLock) {
-                                        filesFailed++
-                                        currentState = "error"
-                                        lastError = reason
-                                        speedBps.set(0L)
-                                    }
-                                    appendLog("Backup stopped (${item.file.name}): $reason")
-                                    stopForegroundSafe()
-                                    updateNotification("My-Server Backup Error", reason, false, 0, 0, showControls = false, ongoing = false)
-                                    reportLiveProgress(force = true)
-                                }
-                                break
-                            }
-                            synchronized(statusLock) {
-                                filesFailed++
-                                lastError = reason
-                            }
-                            appendLog("Failed (${item.file.name}): $reason")
-                            reportLiveProgress(force = false)
+                        val cached = getCachedSha256(ctx, item.file)
+                        if (cached != null) {
+                            item.sha256 = cached
+                            cacheHits++
+                        } else {
+                            val computed = sha256File(item.file)
+                            item.sha256 = computed
+                            putCachedSha256(ctx, item.file, computed)
+                            hashCacheDirty = true
                         }
                     } catch (e: Exception) {
                         val reason = friendlyMessageFromException(e)
-                        if (!stopRequested.get() && !isProfileMismatch(runProfileKey)) {
-                            recordFailedItem(this, item.file, item.relativePath, reason, runProfileKey)
-                            synchronized(statusLock) {
-                                filesFailed++
-                                lastError = reason
+                        synchronized(statusLock) {
+                            filesFailed++
+                            lastError = reason
+                        }
+                        recordFailedItem(ctx, item.file, item.relativePath, reason, runProfileKey)
+                        appendLog("Hash error (${item.file.name}): $reason")
+                    }
+                }
+                val validBatch = batch.filter { it.sha256.isNotEmpty() }
+                if (validBatch.isNotEmpty()) {
+                    try {
+                        val missingSet = checkHashesOnServer(serverUrl, fallbackUrl, token, taskId, validBatch)
+                        for (item in validBatch) {
+                            if (missingSet.contains(item.relativePath)) {
+                                uploadQueue.add(item)
+                            } else {
+                                removeFailedItem(ctx, item.file.absolutePath, runProfileKey)
+                                synchronized(statusLock) {
+                                    filesSkipped++
+                                    bytesUploaded.addAndGet(item.fileSize)
+                                }
                             }
-                            appendLog("Failed (${item.file.name}): $reason")
+                        }
+                    } catch (e: BackupHttpException) {
+                        if (hashCacheDirty) saveHashCache(ctx)
+                        val msg = friendlyMessageFromException(e)
+                        val isAuth = e.httpCode == 401
+                        synchronized(statusLock) {
+                            currentState = if (isAuth) "auth_required" else "error"
+                            lastError = if (isAuth || e.httpCode == 403) msg else "Deduplication check failed; stopped safely to prevent duplicate uploads ($msg)."
+                            persistSummaryLocked(prefs)
+                        }
+                        appendLog(
+                            if (isAuth) "Authentication required: $msg"
+                            else if (e.httpCode == 403) "Access denied: $msg"
+                            else "Dedup check failed (aborted safely, no re-upload): $msg",
+                            ctx,
+                            runProfileKey
+                        )
+                        reportLiveProgress(force = true)
+                        notifier.cancelNotification()
+                        return
+                    } catch (e: Exception) {
+                        if (hashCacheDirty) saveHashCache(ctx)
+                        val msg = friendlyMessageFromException(e)
+                        synchronized(statusLock) {
+                            currentState = "error"
+                            lastError = "Deduplication check failed; stopped safely to prevent duplicate uploads ($msg)."
+                            persistSummaryLocked(prefs)
+                        }
+                        appendLog("Dedup check failed (aborted safely, no re-upload): $msg", ctx, runProfileKey)
+                        reportLiveProgress(force = true)
+                        notifier.cancelNotification()
+                        return
+                    }
+                }
+                reportLiveProgress(force = false)
+                idx = end
+            }
+            if (hashCacheDirty) {
+                saveHashCache(ctx)
+            }
+            if (cacheHits > 0) {
+                appendLog("Hash cache hit for $cacheHits file(s)")
+            }
+
+            appendLog("${filesSkipped} unchanged file(s) skipped, ${uploadQueue.size} queued for upload", ctx, runProfileKey)
+            if (uploadQueue.isEmpty()) {
+                markRunComplete(prefs, runProfileKey)
+                return
+            }
+
+            synchronized(statusLock) { currentState = "uploading" }
+            reportLiveProgress(force = true)
+            val totalUploadItems = scanned.size
+            val activeChunkBytes = if (isLanHost(activeRouteRef.get())) CHUNK_SIZE_LAN_BYTES else CHUNK_SIZE_WAN_BYTES
+            appendLog("Transfer mode: ${if (activeChunkBytes == CHUNK_SIZE_LAN_BYTES) "4 MB LAN" else "2 MB WAN"}, ${if (uploadQueue.size > 1) MAX_UPLOAD_WORKERS else 1}x worker(s)")
+
+            val queue = ConcurrentLinkedQueue(uploadQueue)
+            val workerCount = if (uploadQueue.size <= 1) 1 else MAX_UPLOAD_WORKERS
+            val uploadPool = Executors.newFixedThreadPool(workerCount)
+            val failFastAbort = AtomicBoolean(false)
+            val wifiPausedMidRun = AtomicBoolean(false)
+            val chargingPausedMidRun = AtomicBoolean(false)
+            val workers = ArrayList<Future<*>>(workerCount)
+
+            for (wIdx in 0 until workerCount) {
+                workers.add(uploadPool.submit {
+                    while (!stopRequested.get() && !failFastAbort.get() && !isProfileMismatch(runProfileKey)) {
+                        waitWhilePaused()
+                        if (stopRequested.get() || failFastAbort.get() || isProfileMismatch(runProfileKey)) break
+                        if (cfg.optBoolean("wifiOnly", true) && !isOnWifi()) {
+                            if (wifiPausedMidRun.compareAndSet(false, true)) {
+                                failFastAbort.set(true)
+                                synchronized(statusLock) {
+                                    currentState = "waiting_wifi"
+                                    lastError = "Wi-Fi lost; backup paused until Wi-Fi reconnects."
+                                }
+                                appendLog("Paused: Wi-Fi disconnected mid-transfer")
+                                reportLiveProgress(force = true)
+                            }
+                            break
+                        }
+                        if (cfg.optBoolean("chargingOnly", false) && !isCharging()) {
+                            if (chargingPausedMidRun.compareAndSet(false, true)) {
+                                failFastAbort.set(true)
+                                synchronized(statusLock) {
+                                    currentState = "waiting_charging"
+                                    lastError = "Charger disconnected; backup paused until charging resumes."
+                                }
+                                appendLog("Paused: charger disconnected mid-transfer")
+                                reportLiveProgress(force = true)
+                            }
+                            break
+                        }
+                        val item = queue.poll() ?: break
+                        val doneCount = synchronized(statusLock) {
+                            currentFile = item.file.name
+                            filesUploaded + filesSkipped + 1
+                        }
+                        activeWorkerFiles[wIdx] = JSONObject().apply {
+                            put("worker", wIdx)
+                            put("name", item.file.name)
+                            put("pct", 0)
+                            put("state", "uploading")
+                        }
+                        notifier.updateNotification(
+                            "Backing up ($doneCount/$totalUploadItems)",
+                            item.file.name,
+                            false,
+                            doneCount,
+                            totalUploadItems
+                        )
+                        reportLiveProgress(force = false)
+                        try {
+                            uploadItemWithRecovery(serverUrl, fallbackUrl, token, taskId, item, activeChunkBytes, wIdx, runProfileKey)
+                            removeFailedItem(ctx, item.file.absolutePath, runProfileKey)
+                            synchronized(statusLock) { filesUploaded++ }
+                            appendLog("Uploaded: ${item.relativePath}")
                             reportLiveProgress(force = false)
+                        } catch (e: BackupHttpException) {
+                            if (!isProfileMismatch(runProfileKey)) {
+                                val reason = friendlyMessageFromException(e)
+                                recordFailedItem(ctx, item.file, item.relativePath, reason, runProfileKey)
+                                if (e.httpCode == 401 || e.httpCode == 403) {
+                                    if (failFastAbort.compareAndSet(false, true)) {
+                                        val isAuth = e.httpCode == 401
+                                        synchronized(statusLock) {
+                                            filesFailed++
+                                            currentState = if (isAuth) "auth_required" else "error"
+                                            lastError = reason
+                                            speedBps.set(0L)
+                                        }
+                                        appendLog("Backup paused (${item.file.name}): $reason")
+                                        notifier.stopForeground(detachOnly = false)
+                                        notifier.updateNotification(
+                                            if (isAuth) "My-Server Backup" else "My-Server Backup Error",
+                                            reason,
+                                            false,
+                                            0,
+                                            0,
+                                            showControls = false,
+                                            ongoing = false
+                                        )
+                                        reportLiveProgress(force = true)
+                                    }
+                                    break
+                                }
+                                if (e.httpCode == 507) {
+                                    if (failFastAbort.compareAndSet(false, true)) {
+                                        synchronized(statusLock) {
+                                            filesFailed++
+                                            currentState = "error"
+                                            lastError = reason
+                                            speedBps.set(0L)
+                                        }
+                                        appendLog("Backup stopped (${item.file.name}): $reason")
+                                        notifier.stopForeground(detachOnly = false)
+                                        notifier.updateNotification("My-Server Backup Error", reason, false, 0, 0, showControls = false, ongoing = false)
+                                        reportLiveProgress(force = true)
+                                    }
+                                    break
+                                }
+                                synchronized(statusLock) {
+                                    filesFailed++
+                                    lastError = reason
+                                }
+                                appendLog("Failed (${item.file.name}): $reason")
+                                reportLiveProgress(force = false)
+                            }
+                        } catch (e: Exception) {
+                            val reason = friendlyMessageFromException(e)
+                            if (!stopRequested.get() && !isProfileMismatch(runProfileKey)) {
+                                recordFailedItem(ctx, item.file, item.relativePath, reason, runProfileKey)
+                                synchronized(statusLock) {
+                                    filesFailed++
+                                    lastError = reason
+                                }
+                                appendLog("Failed (${item.file.name}): $reason")
+                                reportLiveProgress(force = false)
+                            }
+                        } finally {
+                            activeWorkerFiles.remove(wIdx)
                         }
-                    } finally {
-                        activeWorkerFiles.remove(wIdx)
+                    }
+                })
+            }
+
+            try {
+                for (f in workers) {
+                    try {
+                        f.get()
+                    } catch (_: Exception) {
                     }
                 }
-            })
-        }
-
-        try {
-            for (f in workers) {
-                try {
-                    f.get()
-                } catch (_: Exception) {
-                }
+            } finally {
+                activeWorkerFiles.clear()
+                uploadPool.shutdownNow()
             }
-        } finally {
-            activeWorkerFiles.clear()
-            uploadPool.shutdownNow()
-        }
 
-        if (isProfileMismatch(runProfileKey)) {
-            cancelBackupNotification()
-            return
-        }
-        if (stopRequested.get()) {
-            synchronized(statusLock) { currentState = "idle" }
-            reportLiveProgress(force = true, overrideState = "idle")
-            cancelBackupNotification()
-            return
-        }
-        if (failFastAbort.get()) {
+            if (isProfileMismatch(runProfileKey)) {
+                notifier.cancelNotification()
+                return
+            }
+            if (stopRequested.get()) {
+                synchronized(statusLock) { currentState = "idle" }
+                reportLiveProgress(force = true, overrideState = "idle")
+                notifier.cancelNotification()
+                return
+            }
+            if (failFastAbort.get()) {
+                speedBps.set(0L)
+                return
+            }
             speedBps.set(0L)
-            return
-        }
-        speedBps.set(0L)
-        markRunComplete(prefs, runProfileKey)
-    }
-
-    private fun buildRetryQueueFromFailedItems(profileKey: String): List<ScanItem> {
-        val arr = loadFailedItemsArray(this, profileKey)
-        val out = mutableListOf<ScanItem>()
-        for (i in 0 until arr.length()) {
-            val obj = arr.optJSONObject(i) ?: continue
-            val abs = obj.optString("path", "").trim()
-            val rel = obj.optString("relativePath", "").trim()
-            if (abs.isEmpty() || rel.isEmpty()) continue
-            val f = File(abs)
-            if (!f.exists() || !f.isFile || f.length() <= 0L) {
-                removeFailedItem(this, abs, profileKey)
-                continue
-            }
-            val mtimeSec = (f.lastModified() / 1000L).coerceAtLeast(0L)
-            out.add(ScanItem(f, rel, f.length(), mtimeSec))
-        }
-        return out
-    }
-
-    private fun uploadItemWithRecovery(
-        primaryBase: String,
-        fallbackBase: String,
-        token: String,
-        taskId: String,
-        item: ScanItem,
-        chunkSizeBytes: Int,
-        workerIdx: Int = -1,
-        runProfileKey: String = ""
-    ) {
-        try {
-            uploadItemChunked(primaryBase, fallbackBase, token, taskId, item, chunkSizeBytes, forceReset = false, workerIdx = workerIdx, runProfileKey = runProfileKey)
-        } catch (e: BackupHttpException) {
-            if (e.httpCode == 400 && !stopRequested.get() && !isProfileMismatch(runProfileKey)) {
-                appendLog("Resetting stale session for ${item.file.name}")
-                val freshHash = sha256File(item.file)
-                item.sha256 = freshHash
-                putCachedSha256(this, item.file, freshHash)
-                saveHashCache(this)
-                uploadItemChunked(primaryBase, fallbackBase, token, taskId, item, chunkSizeBytes, forceReset = true, workerIdx = workerIdx, runProfileKey = runProfileKey)
-            } else {
-                throw e
-            }
-        }
-    }
-
-    private fun markRunComplete(prefs: android.content.SharedPreferences, runProfileKey: String) {
-        if (isProfileMismatch(runProfileKey)) {
-            cancelBackupNotification()
-            return
-        }
-        val now = System.currentTimeMillis()
-        synchronized(statusLock) {
-            if (filesFailed == 0) {
-                lastSuccessAt = now
-                prefs.edit().putLong("lastSuccessAt", now).apply()
-                currentState = "completed"
-                lastError = ""
-            } else if (filesUploaded > 0 || filesSkipped > 0) {
-                lastSuccessAt = now
-                prefs.edit().putLong("lastSuccessAt", now).apply()
-                currentState = "partial"
-                if (lastError.isBlank()) {
-                    lastError = "$filesFailed file(s) failed to back up."
-                }
-            } else {
-                currentState = "error"
-            }
-            currentFile = ""
-            speedBps.set(0L)
-            persistSummaryLocked(prefs)
-        }
-        val summary = "$filesUploaded uploaded, $filesSkipped skipped" + if (filesFailed > 0) ", $filesFailed failed" else ""
-        appendLog("Backup finished: $summary", this, runProfileKey)
-        if (filesFailed > 0) {
-            stopForegroundSafe(detachOnly = true)
-            updateNotification(
-                "My-Server Backup Needs Attention",
-                "$filesFailed file(s) failed to back up.",
-                isPaused = false,
-                progress = 0,
-                max = 0,
-                showControls = false,
-                ongoing = false
-            )
-        } else {
-            cancelBackupNotification()
-        }
-        reportLiveProgress(force = true)
-    }
-
-    private fun reportLiveProgressAsync(force: Boolean = false, overrideState: String? = null) {
-        try {
-            progressExecutor.execute {
-                reportLiveProgress(force = force, overrideState = overrideState)
-            }
-        } catch (_: Exception) {
-        }
-    }
-
-    private fun reportLiveProgress(force: Boolean = false, overrideState: String? = null) {
-        val primary = livePrimaryUrl.trim()
-        val fallback = liveFallbackUrl.trim()
-        val token = liveToken.trim()
-        val devId = liveDeviceId.trim()
-        if (primary.isEmpty() || token.isEmpty() || devId.isEmpty()) return
-        val now = System.currentTimeMillis()
-        if (!force && (now - lastProgressSentAt) < 2000L) return
-        lastProgressSentAt = now
-
-        val payload = synchronized(statusLock) {
-            val totalB = bytesTotal.get()
-            val upB = bytesUploaded.get()
-            val pct = if (totalB > 0L) ((upB * 100L) / totalB).toInt().coerceIn(0, 100)
-            else if (filesTotal > 0) (((filesUploaded + filesSkipped) * 100) / filesTotal).coerceIn(0, 100)
-            else 0
-            val st = overrideState ?: currentState
-            val devName = (Build.MODEL ?: "Android Phone").trim().ifEmpty { "Android Phone" }
-            JSONObject().apply {
-                put("device_id", devId)
-                put("device_name", devName)
-                put("task_id", liveTaskId)
-                put("state", st)
-                put("progress_pct", pct)
-                put("files_uploaded", filesUploaded)
-                put("files_skipped", filesSkipped)
-                put("files_failed", filesFailed)
-                put("files_total", filesTotal)
-                put("bytes_uploaded", upB)
-                put("bytes_total", totalB)
-                put("speed_bps", speedBps.get())
-                put("current_file", currentFile)
-            }
-        }
-        try {
-            executeJsonRequest(primary, fallback, token, "POST", "/api/v1/backup/progress", payload)
-        } catch (_: Exception) {
-        }
-    }
-
-    private fun waitWhilePaused() {
-        while (pauseRequested.get() && !stopRequested.get()) {
-            try {
-                Thread.sleep(500)
-            } catch (_: InterruptedException) {
-                break
-            }
-        }
-    }
-
-    private fun scanLocalFiles(sourceDirs: List<File>, preserveStructure: Boolean, includeVideos: Boolean): List<ScanItem> {
-        val extRoot = Environment.getExternalStorageDirectory().absolutePath.trimEnd('/')
-        val results = mutableListOf<ScanItem>()
-        val seenPaths = HashSet<String>()
-        val nowScanMs = System.currentTimeMillis()
-
-        fun walk(dir: File, rootBase: File) {
-            if (stopRequested.get()) return
-            val children = dir.listFiles() ?: return
-            for (f in children) {
-                if (stopRequested.get()) return
-                val name = f.name
-                if (isIgnoredFileName(name)) continue
-                if (f.isDirectory) {
-                    walk(f, rootBase)
-                } else if (f.isFile) {
-                    val abs = f.absolutePath
-                    if (seenPaths.contains(abs) || f.length() <= 0L) continue
-                    val mtimeMs = f.lastModified()
-                    if (mtimeMs > 0L && (nowScanMs - mtimeMs) < STABILIZATION_WINDOW_MS) continue
-                    val ext = name.substringAfterLast('.', "").lowercase(Locale.ROOT)
-                    if (!includeVideos && VIDEO_EXTS.contains(ext)) continue
-                    seenPaths.add(abs)
-                    val rel = if (preserveStructure) {
-                        if (abs.startsWith("$extRoot/")) {
-                            abs.substring(extRoot.length + 1)
-                        } else {
-                            val sub = abs.removePrefix(rootBase.absolutePath).trimStart('/')
-                            "${rootBase.name}/$sub"
-                        }
-                    } else {
-                        name
-                    }.replace('\\', '/').trimStart('/')
-                    if (rel.isEmpty() || rel.contains("..")) continue
-                    val mtimeSec = (mtimeMs / 1000L).coerceAtLeast(0L)
-                    results.add(ScanItem(f, rel, f.length(), mtimeSec))
-                    synchronized(statusLock) { filesScanned = results.size }
-                }
-            }
+            markRunComplete(prefs, runProfileKey)
         }
 
-        for (dir in sourceDirs) {
-            walk(dir, dir)
-        }
-        // Newest media first so recent photos appear in Gallery right away
-        results.sortByDescending { it.mtimeSec }
-        return results
-    }
-
-    private fun sha256File(file: File): String {
-        val md = MessageDigest.getInstance("SHA-256")
-        val buf = ByteArray(65536)
-        FileInputStream(file).use { fis ->
-            var n: Int
-            while (fis.read(buf).also { n = it } != -1) {
-                md.update(buf, 0, n)
-            }
-        }
-        return md.digest().joinToString("") { "%02x".format(it) }
-    }
-
-    private fun sha256Bytes(bytes: ByteArray, len: Int): String {
-        val md = MessageDigest.getInstance("SHA-256")
-        md.update(bytes, 0, len)
-        return md.digest().joinToString("") { "%02x".format(it) }
-    }
-
-    private fun buildOrderedCandidates(primaryBase: String, fallbackBase: String): List<String> {
-        val out = ArrayList<String>(3)
-        val cur = activeRouteRef.get().trim().trimEnd('/')
-        if (cur.isNotEmpty() && (cur == primaryBase || cur == fallbackBase)) {
-            out.add(cur)
-        }
-        if (primaryBase.isNotEmpty() && !out.contains(primaryBase)) out.add(primaryBase)
-        if (fallbackBase.isNotEmpty() && !out.contains(fallbackBase)) out.add(fallbackBase)
-        return out
-    }
-
-    private fun executeJsonRequest(
-        primaryBase: String,
-        fallbackBase: String,
-        token: String,
-        method: String,
-        path: String,
-        bodyJson: JSONObject?,
-        readTimeoutMs: Int = 30000
-    ): JSONObject {
-        val candidates = buildOrderedCandidates(primaryBase, fallbackBase)
-        var lastEx: Exception? = null
-        for (base in candidates) {
-            var conn: HttpURLConnection? = null
-            try {
-                val url = URL("$base$path")
-                conn = (url.openConnection() as HttpURLConnection).apply {
-                    requestMethod = method
-                    connectTimeout = 8000
-                    readTimeout = readTimeoutMs
-                    setRequestProperty("Authorization", "Bearer $token")
-                    setRequestProperty("Accept", "application/json")
-                    if (bodyJson != null) {
-                        doOutput = true
-                        setRequestProperty("Content-Type", "application/json; charset=utf-8")
-                    }
-                }
-                if (bodyJson != null) {
-                    val bytes = bodyJson.toString().toByteArray(Charsets.UTF_8)
-                    conn.outputStream.use { it.write(bytes) }
-                }
-                val code = conn.responseCode
-                val stream = if (code in 200..299) conn.inputStream else conn.errorStream
-                val rawResp = if (stream != null) BufferedReader(InputStreamReader(stream)).use { it.readText() } else ""
-                if (code in listOf(429, 502, 503, 504) && candidates.size > 1) {
-                    lastEx = BackupHttpException(code, rawResp, parseFriendlyError(code, rawResp))
+        private fun buildRetryQueueFromFailedItems(profileKey: String): List<ScanItem> {
+            val arr = loadFailedItemsArray(ctx, profileKey)
+            val out = mutableListOf<ScanItem>()
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val abs = obj.optString("path", "").trim()
+                val rel = obj.optString("relativePath", "").trim()
+                if (abs.isEmpty() || rel.isEmpty()) continue
+                val f = File(abs)
+                if (!f.exists() || !f.isFile || f.length() <= 0L) {
+                    removeFailedItem(ctx, abs, profileKey)
                     continue
                 }
-                if (code !in 200..299) {
-                    throw BackupHttpException(code, rawResp, parseFriendlyError(code, rawResp))
-                }
-                if (activeRouteRef.get() != base) {
-                    activeRouteRef.set(base)
-                    appendLog("Backup route switched to $base")
-                }
-                return if (rawResp.trim().isEmpty()) JSONObject() else JSONObject(rawResp)
-            } catch (e: java.io.IOException) {
-                lastEx = e
-            } catch (e: Exception) {
-                throw e
-            } finally {
-                conn?.disconnect()
+                val mtimeSec = (f.lastModified() / 1000L).coerceAtLeast(0L)
+                out.add(ScanItem(f, rel, f.length(), mtimeSec))
             }
+            return out
         }
-        throw lastEx ?: RuntimeException("Unable to reach server")
-    }
 
-    private fun registerDeviceAndTask(
-        primaryBase: String,
-        fallbackBase: String,
-        token: String,
-        deviceId: String,
-        taskId: String,
-        fallbackTaskId: String,
-        targetFolder: String
-    ): Pair<String, String> {
-        val devName = (Build.MODEL ?: "Android Phone").trim().ifEmpty { "Android Phone" }
-        val appVer = try {
-            packageManager.getPackageInfo(packageName, 0).versionName ?: "1.0.1"
-        } catch (_: Exception) {
-            "1.0.1"
-        }
-        val devPayload = JSONObject().apply {
-            put("device_id", deviceId)
-            put("device_name", devName)
-            put("device_type", "android")
-            put("app_version", appVer)
-            put("channel", "android_backup")
-        }
-        val devResp = executeJsonRequest(primaryBase, fallbackBase, token, "POST", "/api/v1/devices/register", devPayload)
-        val canonicalDeviceId = devResp.optString("device_id", deviceId).trim().ifEmpty { deviceId }
-
-        val taskPayload = JSONObject().apply {
-            put("task_id", taskId)
-            put("device_id", canonicalDeviceId)
-            put("task_name", "$devName Backup")
-            put("target_folder", targetFolder)
-            put("sync_mode", "one_way")
-        }
-        return try {
-            val taskResp = executeJsonRequest(primaryBase, fallbackBase, token, "POST", "/api/v1/tasks", taskPayload)
-            val serverTaskId = taskResp.optString("task_id", taskId).trim().ifEmpty { taskId }
-            canonicalDeviceId to serverTaskId
-        } catch (e: BackupHttpException) {
-            val isFolderAclDenied = e.rawBody.contains("disk atau folder", ignoreCase = true) ||
-                e.rawBody.contains("di luar hak akses", ignoreCase = true)
-            if (e.httpCode == 403 && fallbackTaskId != taskId && !isFolderAclDenied) {
-                val fallbackPayload = JSONObject().apply {
-                    put("task_id", fallbackTaskId)
-                    put("device_id", canonicalDeviceId)
-                    put("task_name", "$devName Backup")
-                    put("target_folder", targetFolder)
-                    put("sync_mode", "one_way")
-                }
-                val fbResp = executeJsonRequest(primaryBase, fallbackBase, token, "POST", "/api/v1/tasks", fallbackPayload)
-                val serverTaskId = fbResp.optString("task_id", fallbackTaskId).trim().ifEmpty { fallbackTaskId }
-                canonicalDeviceId to serverTaskId
-            } else {
-                throw e
-            }
-        }
-    }
-
-    private fun checkHashesOnServer(
-        primaryBase: String,
-        fallbackBase: String,
-        token: String,
-        taskId: String,
-        batch: List<ScanItem>
-    ): Set<String> {
-        val filesArr = JSONArray()
-        for (it in batch) {
-            filesArr.put(JSONObject().apply {
-                put("relative_path", it.relativePath)
-                put("file_size", it.fileSize)
-                put("file_hash", it.sha256)
-                put("modified_time", it.mtimeSec)
-            })
-        }
-        val payload = JSONObject().apply {
-            put("task_id", taskId)
-            put("files", filesArr)
-        }
-        val backoffsMs = longArrayOf(1500L, 3000L, 6000L)
-        var resp: JSONObject? = null
-        var lastErr: Exception? = null
-        for (attempt in 0..2) {
+        private fun uploadItemWithRecovery(
+            primaryBase: String,
+            fallbackBase: String,
+            token: String,
+            taskId: String,
+            item: ScanItem,
+            chunkSizeBytes: Int,
+            workerIdx: Int = -1,
+            runProfileKey: String = ""
+        ) {
             try {
-                resp = executeJsonRequest(
-                    primaryBase,
-                    fallbackBase,
-                    token,
-                    "POST",
-                    "/api/v1/backup/check-hashes",
-                    payload,
-                    readTimeoutMs = 90000
-                )
-                break
+                uploadItemChunked(primaryBase, fallbackBase, token, taskId, item, chunkSizeBytes, forceReset = false, workerIdx = workerIdx, runProfileKey = runProfileKey)
             } catch (e: BackupHttpException) {
-                if (e.httpCode == 401 || e.httpCode == 403 || e.httpCode == 404 || e.httpCode == 400) {
+                if (e.httpCode == 400 && !stopRequested.get() && !isProfileMismatch(runProfileKey)) {
+                    appendLog("Resetting stale session for ${item.file.name}")
+                    val freshHash = sha256File(item.file)
+                    item.sha256 = freshHash
+                    putCachedSha256(ctx, item.file, freshHash)
+                    saveHashCache(ctx)
+                    uploadItemChunked(primaryBase, fallbackBase, token, taskId, item, chunkSizeBytes, forceReset = true, workerIdx = workerIdx, runProfileKey = runProfileKey)
+                } else {
                     throw e
                 }
-                lastErr = e
-            } catch (e: Exception) {
-                lastErr = e
-            }
-            if (attempt < 2 && !stopRequested.get()) {
-                appendLog("check-hashes retry ${attempt + 1}/3: ${lastErr?.message ?: "timeout"}")
-                try { Thread.sleep(backoffsMs[attempt]) } catch (_: InterruptedException) { break }
-            }
-        }
-        val finalResp = resp ?: throw (lastErr ?: RuntimeException("check-hashes failed"))
-        if (!finalResp.has("needed_files") && !finalResp.has("missing_or_modified")) {
-            throw RuntimeException("Invalid deduplication response from server")
-        }
-        if (finalResp.has("total_checked")) {
-            val checkedCount = finalResp.optInt("total_checked", -1)
-            if (checkedCount != batch.size) {
-                throw RuntimeException("Deduplication count mismatch from server ($checkedCount vs ${batch.size})")
-            }
-        }
-        val out = HashSet<String>()
-        val neededArr = finalResp.optJSONArray("needed_files")
-        if (neededArr != null) {
-            for (i in 0 until neededArr.length()) {
-                val obj = neededArr.optJSONObject(i)
-                val rel = obj?.optString("relative_path", "") ?: neededArr.optString(i, "")
-                if (rel.isNotEmpty()) out.add(rel)
-            }
-            return out
-        }
-        val legacyArr = finalResp.optJSONArray("missing_or_modified")
-        if (legacyArr != null) {
-            for (i in 0 until legacyArr.length()) {
-                val rel = legacyArr.optString(i, "")
-                if (rel.isNotEmpty()) out.add(rel)
-            }
-            return out
-        }
-        throw RuntimeException("Invalid deduplication payload from server")
-    }
-
-    private fun uploadItemChunked(
-        primaryBase: String,
-        fallbackBase: String,
-        token: String,
-        taskId: String,
-        item: ScanItem,
-        chunkSizeBytes: Int,
-        forceReset: Boolean = false,
-        workerIdx: Int = -1,
-        runProfileKey: String = ""
-    ) {
-        val totalChunks = ((item.fileSize + chunkSizeBytes - 1L) / chunkSizeBytes).toInt().coerceAtLeast(1)
-        val initPayload = JSONObject().apply {
-            put("task_id", taskId)
-            put("relative_path", item.relativePath)
-            put("file_size", item.fileSize)
-            put("file_hash", item.sha256)
-            put("total_chunks", totalChunks)
-            put("force_reset", forceReset)
-        }
-        val initResp = executeJsonRequest(primaryBase, fallbackBase, token, "POST", "/api/v1/backup/init-upload", initPayload)
-        val uploadId = initResp.optString("upload_id", "").trim()
-        if (uploadId.isEmpty()) throw RuntimeException("Server did not return upload_id")
-
-        val alreadyUploaded = HashSet<Int>()
-        val uploadedArr = initResp.optJSONArray("uploaded_chunks")
-        if (uploadedArr != null) {
-            for (i in 0 until uploadedArr.length()) {
-                alreadyUploaded.add(uploadedArr.optInt(i, -1))
             }
         }
 
-        val buf = ByteArray(chunkSizeBytes)
-        var totalBytesRead = 0L
-        FileInputStream(item.file).use { fis ->
-            for (chunkIdx in 0 until totalChunks) {
-                if (stopRequested.get() || (runProfileKey.isNotEmpty() && isProfileMismatch(runProfileKey))) throw RuntimeException("Backup stopped")
-                waitWhilePaused()
-                if (stopRequested.get() || (runProfileKey.isNotEmpty() && isProfileMismatch(runProfileKey))) throw RuntimeException("Backup stopped")
-
-                var offset = 0
-                while (offset < chunkSizeBytes) {
-                    val read = fis.read(buf, offset, chunkSizeBytes - offset)
-                    if (read <= 0) break
-                    offset += read
+        private fun markRunComplete(prefs: android.content.SharedPreferences, runProfileKey: String) {
+            if (isProfileMismatch(runProfileKey)) {
+                notifier.cancelNotification()
+                return
+            }
+            val now = System.currentTimeMillis()
+            synchronized(statusLock) {
+                if (filesFailed == 0) {
+                    lastSuccessAt = now
+                    prefs.edit().putLong("lastSuccessAt", now).apply()
+                    currentState = "completed"
+                    lastError = ""
+                } else if (filesUploaded > 0 || filesSkipped > 0) {
+                    lastSuccessAt = now
+                    prefs.edit().putLong("lastSuccessAt", now).apply()
+                    currentState = "partial"
+                    if (lastError.isBlank()) {
+                        lastError = "$filesFailed file(s) failed to back up."
+                    }
+                } else {
+                    currentState = "error"
                 }
-                if (offset <= 0) break
-                totalBytesRead += offset.toLong()
+                currentFile = ""
+                speedBps.set(0L)
+                persistSummaryLocked(prefs)
+            }
+            val summary = "$filesUploaded uploaded, $filesSkipped skipped" + if (filesFailed > 0) ", $filesFailed failed" else ""
+            appendLog("Backup finished: $summary", ctx, runProfileKey)
+            if (filesFailed > 0) {
+                notifier.stopForeground(detachOnly = true)
+                notifier.updateNotification(
+                    "My-Server Backup Needs Attention",
+                    "$filesFailed file(s) failed to back up.",
+                    isPaused = false,
+                    progress = 0,
+                    max = 0,
+                    showControls = false,
+                    ongoing = false
+                )
+            } else {
+                notifier.cancelNotification()
+            }
+            reportLiveProgress(force = true)
+        }
 
-                if (alreadyUploaded.contains(chunkIdx)) {
-                    bytesUploaded.addAndGet(offset.toLong())
+        fun reportLiveProgress(force: Boolean = false, overrideState: String? = null) {
+            val primary = livePrimaryUrl.trim()
+            val fallback = liveFallbackUrl.trim()
+            val token = liveToken.trim()
+            val devId = liveDeviceId.trim()
+            if (primary.isEmpty() || token.isEmpty() || devId.isEmpty()) return
+            val now = System.currentTimeMillis()
+            if (!force && (now - lastProgressSentAt) < 2000L) return
+            lastProgressSentAt = now
+
+            val payload = synchronized(statusLock) {
+                val totalB = bytesTotal.get()
+                val upB = bytesUploaded.get()
+                val pct = if (totalB > 0L) ((upB * 100L) / totalB).toInt().coerceIn(0, 100)
+                else if (filesTotal > 0) (((filesUploaded + filesSkipped) * 100) / filesTotal).coerceIn(0, 100)
+                else 0
+                val st = overrideState ?: currentState
+                val devName = (Build.MODEL ?: "Android Phone").trim().ifEmpty { "Android Phone" }
+                JSONObject().apply {
+                    put("device_id", devId)
+                    put("device_name", devName)
+                    put("task_id", liveTaskId)
+                    put("state", st)
+                    put("progress_pct", pct)
+                    put("files_uploaded", filesUploaded)
+                    put("files_skipped", filesSkipped)
+                    put("files_failed", filesFailed)
+                    put("files_total", filesTotal)
+                    put("bytes_uploaded", upB)
+                    put("bytes_total", totalB)
+                    put("speed_bps", speedBps.get())
+                    put("current_file", currentFile)
+                }
+            }
+            try {
+                executeJsonRequest(primary, fallback, token, "POST", "/api/v1/backup/progress", payload)
+            } catch (_: Exception) {
+            }
+        }
+
+        private fun waitWhilePaused() {
+            while (pauseRequested.get() && !stopRequested.get()) {
+                try {
+                    Thread.sleep(500)
+                } catch (_: InterruptedException) {
+                    break
+                }
+            }
+        }
+
+        private fun scanLocalFiles(sourceDirs: List<File>, preserveStructure: Boolean, includeVideos: Boolean): List<ScanItem> {
+            val extRoot = Environment.getExternalStorageDirectory().absolutePath.trimEnd('/')
+            val results = mutableListOf<ScanItem>()
+            val seenPaths = HashSet<String>()
+            val nowScanMs = System.currentTimeMillis()
+
+            fun walk(dir: File, rootBase: File) {
+                if (stopRequested.get()) return
+                val children = dir.listFiles() ?: return
+                for (f in children) {
+                    if (stopRequested.get()) return
+                    val name = f.name
+                    if (isIgnoredFileName(name)) continue
+                    if (f.isDirectory) {
+                        walk(f, rootBase)
+                    } else if (f.isFile) {
+                        val abs = f.absolutePath
+                        if (seenPaths.contains(abs) || f.length() <= 0L) continue
+                        val mtimeMs = f.lastModified()
+                        if (mtimeMs > 0L && (nowScanMs - mtimeMs) < STABILIZATION_WINDOW_MS) continue
+                        val ext = name.substringAfterLast('.', "").lowercase(Locale.ROOT)
+                        if (!includeVideos && VIDEO_EXTS.contains(ext)) continue
+                        seenPaths.add(abs)
+                        val rel = if (preserveStructure) {
+                            if (abs.startsWith("$extRoot/")) {
+                                abs.substring(extRoot.length + 1)
+                            } else {
+                                val sub = abs.removePrefix(rootBase.absolutePath).trimStart('/')
+                                "${rootBase.name}/$sub"
+                            }
+                        } else {
+                            name
+                        }.replace('\\', '/').trimStart('/')
+                        if (rel.isEmpty() || rel.contains("..")) continue
+                        val mtimeSec = (mtimeMs / 1000L).coerceAtLeast(0L)
+                        results.add(ScanItem(f, rel, f.length(), mtimeSec))
+                        synchronized(statusLock) { filesScanned = results.size }
+                    }
+                }
+            }
+
+            for (dir in sourceDirs) {
+                walk(dir, dir)
+            }
+            // Newest media first so recent photos appear in Gallery right away
+            results.sortByDescending { it.mtimeSec }
+            return results
+        }
+
+        private fun sha256File(file: File): String {
+            val md = MessageDigest.getInstance("SHA-256")
+            val buf = ByteArray(65536)
+            FileInputStream(file).use { fis ->
+                var n: Int
+                while (fis.read(buf).also { n = it } != -1) {
+                    md.update(buf, 0, n)
+                }
+            }
+            return md.digest().joinToString("") { "%02x".format(it) }
+        }
+
+        private fun sha256Bytes(bytes: ByteArray, len: Int): String {
+            val md = MessageDigest.getInstance("SHA-256")
+            md.update(bytes, 0, len)
+            return md.digest().joinToString("") { "%02x".format(it) }
+        }
+
+        private fun buildOrderedCandidates(primaryBase: String, fallbackBase: String): List<String> {
+            val out = ArrayList<String>(3)
+            val cur = activeRouteRef.get().trim().trimEnd('/')
+            if (cur.isNotEmpty() && (cur == primaryBase || cur == fallbackBase)) {
+                out.add(cur)
+            }
+            if (primaryBase.isNotEmpty() && !out.contains(primaryBase)) out.add(primaryBase)
+            if (fallbackBase.isNotEmpty() && !out.contains(fallbackBase)) out.add(fallbackBase)
+            return out
+        }
+
+        private fun executeJsonRequest(
+            primaryBase: String,
+            fallbackBase: String,
+            token: String,
+            method: String,
+            path: String,
+            bodyJson: JSONObject?,
+            readTimeoutMs: Int = 30000
+        ): JSONObject {
+            val candidates = buildOrderedCandidates(primaryBase, fallbackBase)
+            var lastEx: Exception? = null
+            for (base in candidates) {
+                var conn: HttpURLConnection? = null
+                try {
+                    val url = URL("$base$path")
+                    conn = (url.openConnection() as HttpURLConnection).apply {
+                        requestMethod = method
+                        connectTimeout = 8000
+                        readTimeout = readTimeoutMs
+                        setRequestProperty("Authorization", "Bearer $token")
+                        setRequestProperty("Accept", "application/json")
+                        if (bodyJson != null) {
+                            doOutput = true
+                            setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                        }
+                    }
+                    if (bodyJson != null) {
+                        val bytes = bodyJson.toString().toByteArray(Charsets.UTF_8)
+                        conn.outputStream.use { it.write(bytes) }
+                    }
+                    val code = conn.responseCode
+                    val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+                    val rawResp = if (stream != null) BufferedReader(InputStreamReader(stream)).use { it.readText() } else ""
+                    if (code in listOf(429, 502, 503, 504) && candidates.size > 1) {
+                        lastEx = BackupHttpException(code, rawResp, parseFriendlyError(code, rawResp))
+                        continue
+                    }
+                    if (code !in 200..299) {
+                        throw BackupHttpException(code, rawResp, parseFriendlyError(code, rawResp))
+                    }
+                    if (activeRouteRef.get() != base) {
+                        activeRouteRef.set(base)
+                        appendLog("Backup route switched to $base")
+                    }
+                    return if (rawResp.trim().isEmpty()) JSONObject() else JSONObject(rawResp)
+                } catch (e: java.io.IOException) {
+                    lastEx = e
+                } catch (e: Exception) {
+                    throw e
+                } finally {
+                    conn?.disconnect()
+                }
+            }
+            throw lastEx ?: RuntimeException("Unable to reach server")
+        }
+
+        private fun registerDeviceAndTask(
+            primaryBase: String,
+            fallbackBase: String,
+            token: String,
+            deviceId: String,
+            taskId: String,
+            fallbackTaskId: String,
+            targetFolder: String
+        ): Pair<String, String> {
+            val devName = (Build.MODEL ?: "Android Phone").trim().ifEmpty { "Android Phone" }
+            val appVer = try {
+                ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName ?: "1.0.1"
+            } catch (_: Exception) {
+                "1.0.1"
+            }
+            val devPayload = JSONObject().apply {
+                put("device_id", deviceId)
+                put("device_name", devName)
+                put("device_type", "android")
+                put("app_version", appVer)
+                put("channel", "android_backup")
+            }
+            val devResp = executeJsonRequest(primaryBase, fallbackBase, token, "POST", "/api/v1/devices/register", devPayload)
+            val canonicalDeviceId = devResp.optString("device_id", deviceId).trim().ifEmpty { deviceId }
+
+            val taskPayload = JSONObject().apply {
+                put("task_id", taskId)
+                put("device_id", canonicalDeviceId)
+                put("task_name", "$devName Backup")
+                put("target_folder", targetFolder)
+                put("sync_mode", "one_way")
+            }
+            return try {
+                val taskResp = executeJsonRequest(primaryBase, fallbackBase, token, "POST", "/api/v1/tasks", taskPayload)
+                val serverTaskId = taskResp.optString("task_id", taskId).trim().ifEmpty { taskId }
+                canonicalDeviceId to serverTaskId
+            } catch (e: BackupHttpException) {
+                val isFolderAclDenied = e.rawBody.contains("disk atau folder", ignoreCase = true) ||
+                    e.rawBody.contains("di luar hak akses", ignoreCase = true)
+                if (e.httpCode == 403 && fallbackTaskId != taskId && !isFolderAclDenied) {
+                    val fallbackPayload = JSONObject().apply {
+                        put("task_id", fallbackTaskId)
+                        put("device_id", canonicalDeviceId)
+                        put("task_name", "$devName Backup")
+                        put("target_folder", targetFolder)
+                        put("sync_mode", "one_way")
+                    }
+                    val fbResp = executeJsonRequest(primaryBase, fallbackBase, token, "POST", "/api/v1/tasks", fallbackPayload)
+                    val serverTaskId = fbResp.optString("task_id", fallbackTaskId).trim().ifEmpty { fallbackTaskId }
+                    canonicalDeviceId to serverTaskId
+                } else {
+                    throw e
+                }
+            }
+        }
+
+        private fun checkHashesOnServer(
+            primaryBase: String,
+            fallbackBase: String,
+            token: String,
+            taskId: String,
+            batch: List<ScanItem>
+        ): Set<String> {
+            val filesArr = JSONArray()
+            for (it in batch) {
+                filesArr.put(JSONObject().apply {
+                    put("relative_path", it.relativePath)
+                    put("file_size", it.fileSize)
+                    put("file_hash", it.sha256)
+                    put("modified_time", it.mtimeSec)
+                })
+            }
+            val payload = JSONObject().apply {
+                put("task_id", taskId)
+                put("files", filesArr)
+            }
+            val backoffsMs = longArrayOf(1500L, 3000L, 6000L)
+            var resp: JSONObject? = null
+            var lastErr: Exception? = null
+            for (attempt in 0..2) {
+                try {
+                    resp = executeJsonRequest(
+                        primaryBase,
+                        fallbackBase,
+                        token,
+                        "POST",
+                        "/api/v1/backup/check-hashes",
+                        payload,
+                        readTimeoutMs = 90000
+                    )
+                    break
+                } catch (e: BackupHttpException) {
+                    if (e.httpCode == 401 || e.httpCode == 403 || e.httpCode == 404 || e.httpCode == 400) {
+                        throw e
+                    }
+                    lastErr = e
+                } catch (e: Exception) {
+                    lastErr = e
+                }
+                if (attempt < 2 && !stopRequested.get()) {
+                    appendLog("check-hashes retry ${attempt + 1}/3: ${lastErr?.message ?: "timeout"}")
+                    try { Thread.sleep(backoffsMs[attempt]) } catch (_: InterruptedException) { break }
+                }
+            }
+            val finalResp = resp ?: throw (lastErr ?: RuntimeException("check-hashes failed"))
+            if (!finalResp.has("needed_files") && !finalResp.has("missing_or_modified")) {
+                throw RuntimeException("Invalid deduplication response from server")
+            }
+            if (finalResp.has("total_checked")) {
+                val checkedCount = finalResp.optInt("total_checked", -1)
+                if (checkedCount != batch.size) {
+                    throw RuntimeException("Deduplication count mismatch from server ($checkedCount vs ${batch.size})")
+                }
+            }
+            val out = HashSet<String>()
+            val neededArr = finalResp.optJSONArray("needed_files")
+            if (neededArr != null) {
+                for (i in 0 until neededArr.length()) {
+                    val obj = neededArr.optJSONObject(i)
+                    val rel = obj?.optString("relative_path", "") ?: neededArr.optString(i, "")
+                    if (rel.isNotEmpty()) out.add(rel)
+                }
+                return out
+            }
+            val legacyArr = finalResp.optJSONArray("missing_or_modified")
+            if (legacyArr != null) {
+                for (i in 0 until legacyArr.length()) {
+                    val rel = legacyArr.optString(i, "")
+                    if (rel.isNotEmpty()) out.add(rel)
+                }
+                return out
+            }
+            throw RuntimeException("Invalid deduplication payload from server")
+        }
+
+        private fun uploadItemChunked(
+            primaryBase: String,
+            fallbackBase: String,
+            token: String,
+            taskId: String,
+            item: ScanItem,
+            chunkSizeBytes: Int,
+            forceReset: Boolean = false,
+            workerIdx: Int = -1,
+            runProfileKey: String = ""
+        ) {
+            val totalChunks = ((item.fileSize + chunkSizeBytes - 1L) / chunkSizeBytes).toInt().coerceAtLeast(1)
+            val initPayload = JSONObject().apply {
+                put("task_id", taskId)
+                put("relative_path", item.relativePath)
+                put("file_size", item.fileSize)
+                put("file_hash", item.sha256)
+                put("total_chunks", totalChunks)
+                put("force_reset", forceReset)
+            }
+            val initResp = executeJsonRequest(primaryBase, fallbackBase, token, "POST", "/api/v1/backup/init-upload", initPayload)
+            val uploadId = initResp.optString("upload_id", "").trim()
+            if (uploadId.isEmpty()) throw RuntimeException("Server did not return upload_id")
+
+            val alreadyUploaded = HashSet<Int>()
+            val uploadedArr = initResp.optJSONArray("uploaded_chunks")
+            if (uploadedArr != null) {
+                for (i in 0 until uploadedArr.length()) {
+                    alreadyUploaded.add(uploadedArr.optInt(i, -1))
+                }
+            }
+
+            val buf = ByteArray(chunkSizeBytes)
+            var totalBytesRead = 0L
+            FileInputStream(item.file).use { fis ->
+                for (chunkIdx in 0 until totalChunks) {
+                    if (stopRequested.get() || (runProfileKey.isNotEmpty() && isProfileMismatch(runProfileKey))) throw RuntimeException("Backup stopped")
+                    waitWhilePaused()
+                    if (stopRequested.get() || (runProfileKey.isNotEmpty() && isProfileMismatch(runProfileKey))) throw RuntimeException("Backup stopped")
+
+                    var offset = 0
+                    while (offset < chunkSizeBytes) {
+                        val read = fis.read(buf, offset, chunkSizeBytes - offset)
+                        if (read <= 0) break
+                        offset += read
+                    }
+                    if (offset <= 0) break
+                    totalBytesRead += offset.toLong()
+
+                    if (alreadyUploaded.contains(chunkIdx)) {
+                        bytesUploaded.addAndGet(offset.toLong())
+                        if (workerIdx >= 0) {
+                            val wPct = ((totalBytesRead * 100L) / item.fileSize.coerceAtLeast(1L)).toInt().coerceIn(0, 100)
+                            activeWorkerFiles[workerIdx] = JSONObject().apply {
+                                put("worker", workerIdx)
+                                put("name", item.file.name)
+                                put("pct", wPct)
+                                put("state", "uploading")
+                            }
+                        }
+                        continue
+                    }
+                    val chunkHash = sha256Bytes(buf, offset)
+                    postChunkWithRetry(primaryBase, fallbackBase, token, uploadId, chunkIdx, chunkHash, buf, offset)
                     if (workerIdx >= 0) {
                         val wPct = ((totalBytesRead * 100L) / item.fileSize.coerceAtLeast(1L)).toInt().coerceIn(0, 100)
                         activeWorkerFiles[workerIdx] = JSONObject().apply {
@@ -2402,166 +2606,154 @@ class NativeBackupService : Service() {
                             put("state", "uploading")
                         }
                     }
-                    continue
+                    reportLiveProgress(force = false)
                 }
-                val chunkHash = sha256Bytes(buf, offset)
-                postChunkWithRetry(primaryBase, fallbackBase, token, uploadId, chunkIdx, chunkHash, buf, offset)
-                if (workerIdx >= 0) {
-                    val wPct = ((totalBytesRead * 100L) / item.fileSize.coerceAtLeast(1L)).toInt().coerceIn(0, 100)
-                    activeWorkerFiles[workerIdx] = JSONObject().apply {
-                        put("worker", workerIdx)
-                        put("name", item.file.name)
-                        put("pct", wPct)
-                        put("state", "uploading")
+            }
+            if (totalBytesRead != item.fileSize) {
+                throw RuntimeException("File changed on device during upload")
+            }
+
+            val commitPayload = JSONObject().apply {
+                put("upload_id", uploadId)
+                put("modified_time", item.mtimeSec)
+            }
+            executeJsonRequest(primaryBase, fallbackBase, token, "POST", "/api/v1/backup/commit-file", commitPayload)
+        }
+
+        private fun postChunkWithRetry(
+            primaryBase: String,
+            fallbackBase: String,
+            token: String,
+            uploadId: String,
+            chunkIndex: Int,
+            chunkHash: String,
+            data: ByteArray,
+            length: Int
+        ) {
+            val backoffsMs = longArrayOf(1000L, 3000L, 7000L)
+            var lastErr: Exception? = null
+            for (attempt in 0..MAX_CHUNK_RETRIES) {
+                if (stopRequested.get()) throw RuntimeException("Backup stopped")
+                waitWhilePaused()
+                if (stopRequested.get()) throw RuntimeException("Backup stopped")
+                try {
+                    val t0 = System.nanoTime()
+                    postChunkMultipart(primaryBase, fallbackBase, token, uploadId, chunkIndex, chunkHash, data, length)
+                    val elapsedSec = ((System.nanoTime() - t0).coerceAtLeast(1_000_000L)) / 1e9
+                    speedBps.set((length / elapsedSec).toLong())
+                    bytesUploaded.addAndGet(length.toLong())
+                    return
+                } catch (e: BackupHttpException) {
+                    val retryable = (e.httpCode == 429 || (e.httpCode in 500..599 && e.httpCode != 507))
+                    if (!retryable || attempt >= MAX_CHUNK_RETRIES) {
+                        throw e
                     }
+                    lastErr = e
+                } catch (e: java.io.IOException) {
+                    if (attempt >= MAX_CHUNK_RETRIES) {
+                        throw e
+                    }
+                    lastErr = e
                 }
-                reportLiveProgress(force = false)
-            }
-        }
-        if (totalBytesRead != item.fileSize) {
-            throw RuntimeException("File changed on device during upload")
-        }
-
-        val commitPayload = JSONObject().apply {
-            put("upload_id", uploadId)
-            put("modified_time", item.mtimeSec)
-        }
-        executeJsonRequest(primaryBase, fallbackBase, token, "POST", "/api/v1/backup/commit-file", commitPayload)
-    }
-
-    private fun postChunkWithRetry(
-        primaryBase: String,
-        fallbackBase: String,
-        token: String,
-        uploadId: String,
-        chunkIndex: Int,
-        chunkHash: String,
-        data: ByteArray,
-        length: Int
-    ) {
-        val backoffsMs = longArrayOf(1000L, 3000L, 7000L)
-        var lastErr: Exception? = null
-        for (attempt in 0..MAX_CHUNK_RETRIES) {
-            if (stopRequested.get()) throw RuntimeException("Backup stopped")
-            waitWhilePaused()
-            if (stopRequested.get()) throw RuntimeException("Backup stopped")
-            try {
-                val t0 = System.nanoTime()
-                postChunkMultipart(primaryBase, fallbackBase, token, uploadId, chunkIndex, chunkHash, data, length)
-                val elapsedSec = ((System.nanoTime() - t0).coerceAtLeast(1_000_000L)) / 1e9
-                speedBps.set((length / elapsedSec).toLong())
-                bytesUploaded.addAndGet(length.toLong())
-                return
-            } catch (e: BackupHttpException) {
-                val retryable = (e.httpCode == 429 || (e.httpCode in 500..599 && e.httpCode != 507))
-                if (!retryable || attempt >= MAX_CHUNK_RETRIES) {
-                    throw e
+                val baseDelay = backoffsMs[attempt.coerceAtMost(backoffsMs.size - 1)]
+                val jitter = (System.nanoTime() and 0xFFL)
+                appendLog("Chunk $chunkIndex retry ${attempt + 1}/$MAX_CHUNK_RETRIES...")
+                try {
+                    Thread.sleep(baseDelay + jitter)
+                } catch (_: InterruptedException) {
+                    break
                 }
-                lastErr = e
-            } catch (e: java.io.IOException) {
-                if (attempt >= MAX_CHUNK_RETRIES) {
-                    throw e
-                }
-                lastErr = e
             }
-            val baseDelay = backoffsMs[attempt.coerceAtMost(backoffsMs.size - 1)]
-            val jitter = (System.nanoTime() and 0xFFL)
-            appendLog("Chunk $chunkIndex retry ${attempt + 1}/$MAX_CHUNK_RETRIES...")
-            try {
-                Thread.sleep(baseDelay + jitter)
-            } catch (_: InterruptedException) {
-                break
-            }
+            throw lastErr ?: RuntimeException("Chunk $chunkIndex upload failed")
         }
-        throw lastErr ?: RuntimeException("Chunk $chunkIndex upload failed")
-    }
 
-    private fun resolveReachableBase(primaryBase: String, fallbackBase: String, token: String): String {
-        if (fallbackBase.isEmpty() || fallbackBase == primaryBase) return primaryBase
-        var conn: HttpURLConnection? = null
-        return try {
-            conn = (URL("$primaryBase/health").openConnection() as HttpURLConnection).apply {
-                requestMethod = "GET"
-                connectTimeout = 2500
-                readTimeout = 2500
-                setRequestProperty("Authorization", "Bearer $token")
-            }
-            if (conn.responseCode in 200..499) primaryBase else fallbackBase
-        } catch (_: Exception) {
-            fallbackBase
-        } finally {
-            conn?.disconnect()
-        }
-    }
-
-    private fun postChunkMultipart(
-        primaryBase: String,
-        fallbackBase: String,
-        token: String,
-        uploadId: String,
-        chunkIndex: Int,
-        chunkHash: String,
-        data: ByteArray,
-        length: Int
-    ) {
-        val boundary = "----MyServerBackupBoundary${UUID.randomUUID().toString().replace("-", "")}"
-        val crlf = "\r\n"
-        val candidates = buildOrderedCandidates(primaryBase, fallbackBase)
-        var lastEx: Exception? = null
-        for (baseUrl in candidates) {
+        private fun resolveReachableBase(primaryBase: String, fallbackBase: String, token: String): String {
+            if (fallbackBase.isEmpty() || fallbackBase == primaryBase) return primaryBase
             var conn: HttpURLConnection? = null
-            try {
-                val url = URL("$baseUrl/api/v1/backup/upload-chunk")
-                conn = (url.openConnection() as HttpURLConnection).apply {
-                    requestMethod = "POST"
-                    doOutput = true
-                    connectTimeout = 10000
-                    readTimeout = 60000
+            return try {
+                conn = (URL("$primaryBase/health").openConnection() as HttpURLConnection).apply {
+                    requestMethod = "GET"
+                    connectTimeout = 2500
+                    readTimeout = 2500
                     setRequestProperty("Authorization", "Bearer $token")
-                    setRequestProperty("Connection", "keep-alive")
-                    setRequestProperty("Content-Type", "multipart/form-data; boundary=$boundary")
-                    setChunkedStreamingMode(65536)
                 }
-                DataOutputStream(conn.outputStream).use { dos ->
-                    fun writeFormField(name: String, value: String) {
-                        dos.writeBytes("--$boundary$crlf")
-                        dos.writeBytes("Content-Disposition: form-data; name=\"$name\"$crlf$crlf")
-                        dos.writeBytes("$value$crlf")
-                    }
-                    writeFormField("upload_id", uploadId)
-                    writeFormField("chunk_index", chunkIndex.toString())
-                    writeFormField("chunk_hash", chunkHash)
-
-                    dos.writeBytes("--$boundary$crlf")
-                    dos.writeBytes("Content-Disposition: form-data; name=\"file\"; filename=\"chunk_${chunkIndex}.part\"$crlf")
-                    dos.writeBytes("Content-Type: application/octet-stream$crlf$crlf")
-                    dos.write(data, 0, length)
-                    dos.writeBytes("$crlf--$boundary--$crlf")
-                    dos.flush()
-                }
-                val code = conn.responseCode
-                val stream = if (code in 200..299) conn.inputStream else conn.errorStream
-                val raw = if (stream != null) BufferedReader(InputStreamReader(stream)).use { it.readText() } else ""
-                if (code in listOf(429, 502, 503, 504) && candidates.size > 1) {
-                    lastEx = BackupHttpException(code, raw, parseFriendlyError(code, raw))
-                    continue
-                }
-                if (code !in 200..299) {
-                    throw BackupHttpException(code, raw, parseFriendlyError(code, raw))
-                }
-                if (activeRouteRef.get() != baseUrl) {
-                    activeRouteRef.set(baseUrl)
-                    appendLog("Chunk upload route switched to $baseUrl")
-                }
-                return
-            } catch (e: java.io.IOException) {
-                lastEx = e
-            } catch (e: Exception) {
-                throw e
+                if (conn.responseCode in 200..299) primaryBase else fallbackBase
+            } catch (_: Exception) {
+                fallbackBase
             } finally {
                 conn?.disconnect()
             }
         }
-        throw lastEx ?: RuntimeException("Chunk $chunkIndex upload failed on all routes")
+
+        private fun postChunkMultipart(
+            primaryBase: String,
+            fallbackBase: String,
+            token: String,
+            uploadId: String,
+            chunkIndex: Int,
+            chunkHash: String,
+            data: ByteArray,
+            length: Int
+        ) {
+            val boundary = "----MyServerBackupBoundary${UUID.randomUUID().toString().replace("-", "")}"
+            val crlf = "\r\n"
+            val candidates = buildOrderedCandidates(primaryBase, fallbackBase)
+            var lastEx: Exception? = null
+            for (baseUrl in candidates) {
+                var conn: HttpURLConnection? = null
+                try {
+                    val url = URL("$baseUrl/api/v1/backup/upload-chunk")
+                    conn = (url.openConnection() as HttpURLConnection).apply {
+                        requestMethod = "POST"
+                        doOutput = true
+                        connectTimeout = 10000
+                        readTimeout = 60000
+                        setRequestProperty("Authorization", "Bearer $token")
+                        setRequestProperty("Connection", "keep-alive")
+                        setRequestProperty("Content-Type", "multipart/form-data; boundary=$boundary")
+                        setChunkedStreamingMode(65536)
+                    }
+                    DataOutputStream(conn.outputStream).use { dos ->
+                        fun writeFormField(name: String, value: String) {
+                            dos.writeBytes("--$boundary$crlf")
+                            dos.writeBytes("Content-Disposition: form-data; name=\"$name\"$crlf$crlf")
+                            dos.writeBytes("$value$crlf")
+                        }
+                        writeFormField("upload_id", uploadId)
+                        writeFormField("chunk_index", chunkIndex.toString())
+                        writeFormField("chunk_hash", chunkHash)
+
+                        dos.writeBytes("--$boundary$crlf")
+                        dos.writeBytes("Content-Disposition: form-data; name=\"file\"; filename=\"chunk_${chunkIndex}.part\"$crlf")
+                        dos.writeBytes("Content-Type: application/octet-stream$crlf$crlf")
+                        dos.write(data, 0, length)
+                        dos.writeBytes("$crlf--$boundary--$crlf")
+                        dos.flush()
+                    }
+                    val code = conn.responseCode
+                    val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+                    val raw = if (stream != null) BufferedReader(InputStreamReader(stream)).use { it.readText() } else ""
+                    if (code in listOf(429, 502, 503, 504) && candidates.size > 1) {
+                        lastEx = BackupHttpException(code, raw, parseFriendlyError(code, raw))
+                        continue
+                    }
+                    if (code !in 200..299) {
+                        throw BackupHttpException(code, raw, parseFriendlyError(code, raw))
+                    }
+                    if (activeRouteRef.get() != baseUrl) {
+                        activeRouteRef.set(baseUrl)
+                        appendLog("Chunk upload route switched to $baseUrl")
+                    }
+                    return
+                } catch (e: java.io.IOException) {
+                    lastEx = e
+                } catch (e: Exception) {
+                    throw e
+                } finally {
+                    conn?.disconnect()
+                }
+            }
+            throw lastEx ?: RuntimeException("Chunk $chunkIndex upload failed on all routes")
+        }
     }
 }

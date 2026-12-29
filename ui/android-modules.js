@@ -11,8 +11,8 @@
     en: {
       navBackup: 'Backup',
       navSettings: 'Settings',
-      settingsAppearanceTitle: 'Appearance & Connection',
-      settingsAppearanceSub: 'Theme, language, and saved servers.',
+      settingsAppearanceTitle: 'Appearance',
+      settingsAppearanceSub: 'Interface & mobile navigation labels',
       settingsClipTitle: 'Clipboard Sync',
       settingsClipSub: 'Sync copied text and screenshots between this phone and your desktop.',
       clipSendText: 'Send copied text',
@@ -71,8 +71,8 @@
     id: {
       navBackup: 'Cadangan',
       navSettings: 'Pengaturan',
-      settingsAppearanceTitle: 'Tampilan & Koneksi',
-      settingsAppearanceSub: 'Tema, bahasa, dan daftar server tersimpan.',
+      settingsAppearanceTitle: 'Tampilan',
+      settingsAppearanceSub: 'Label antarmuka & navigasi seluler',
       settingsClipTitle: 'Sinkronisasi Clipboard',
       settingsClipSub: 'Sinkronkan teks dan screenshot antara HP ini dan desktop.',
       clipSendText: 'Kirim teks yang disalin',
@@ -147,7 +147,8 @@
       .replace(/&/g, '&amp;')
       .replace(/</g, '&lt;')
       .replace(/>/g, '&gt;')
-      .replace(/"/g, '&quot;');
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
   }
 
   function notify(msg, type) {
@@ -1299,6 +1300,17 @@
   function renderLocalBackupFoldersList() {
     const wrap = document.getElementById('backupLocalFoldersList');
     if (!wrap) return;
+    if (!wrap._backupFolderChangeBound) {
+      wrap._backupFolderChangeBound = true;
+      wrap.addEventListener('change', (ev) => {
+        const input = ev.target && ev.target.closest ? ev.target.closest('input[data-backup-folder-path]') : null;
+        if (!input || !wrap.contains(input)) return;
+        const folderPath = input.getAttribute('data-backup-folder-path') || '';
+        if (folderPath) {
+          toggleLocalBackupFolder(folderPath, Boolean(input.checked));
+        }
+      });
+    }
     const cfg = androidState.backupConfig || {};
     const selected = Array.isArray(cfg.sourceFolders) ? cfg.sourceFolders : [];
     const byPath = new Map();
@@ -1326,7 +1338,7 @@
             <span class="truncate">${escapeHtml(f.path)} · ${escapeHtml(countText)}</span>
           </div>
           <label class="toggle-pill-wrap">
-            <input type="checkbox" class="sr-only toggle-pill-input" ${checked ? 'checked' : ''} onchange="window.MyServerAndroidUI.toggleLocalBackupFolder('${escapeHtml(f.path)}', this.checked)">
+            <input type="checkbox" class="sr-only toggle-pill-input" ${checked ? 'checked' : ''} data-backup-folder-path="${escapeHtml(f.path)}">
             <span class="toggle-pill" aria-hidden="true"></span>
           </label>
         </div>
@@ -1521,6 +1533,21 @@
     if (bc) bc.textContent = clean ? `/${clean}` : '/';
     const listEl = document.getElementById('backupDestFolderList');
     if (!listEl) return;
+    if (!listEl._backupDestClickBound) {
+      listEl._backupDestClickBound = true;
+      listEl.addEventListener('click', (ev) => {
+        const btn = ev.target && ev.target.closest ? ev.target.closest('button[data-dest-action]') : null;
+        if (!btn || !listEl.contains(btn)) return;
+        const action = btn.getAttribute('data-dest-action');
+        const path = btn.getAttribute('data-dest-path') || '';
+        if (action === 'open') {
+          loadBackupDestDir(path);
+        } else if (action === 'select') {
+          const inp = document.getElementById('backupDestManualInput');
+          if (inp) inp.value = path;
+        }
+      });
+    }
     listEl.innerHTML = '<div class="t-meta">Loading folders...</div>';
     try {
       const origin = typeof backendOrigin !== 'undefined' ? backendOrigin : '';
@@ -1532,7 +1559,7 @@
       let html = '';
       if (clean) {
         const parent = clean.includes('/') ? clean.slice(0, clean.lastIndexOf('/')) : '';
-        html += `<button type="button" class="server-card" style="width:100%;text-align:left;cursor:pointer;" onclick="window.MyServerAndroidUI.loadBackupDestDir('${escapeHtml(parent)}')"><span class="t-body-strong">.. (Up)</span></button>`;
+        html += `<button type="button" class="server-card" style="width:100%;text-align:left;cursor:pointer;" data-dest-action="open" data-dest-path="${escapeHtml(parent)}"><span class="t-body-strong">.. (Up)</span></button>`;
       }
       if (!dirs.length) {
         html += '<div class="t-meta" style="padding:8px 4px;">No subfolders here. Type a folder path above or tap + Folder.</div>';
@@ -1540,10 +1567,10 @@
         html += dirs.map((d) => {
           const nextP = clean ? `${clean}/${d.name}` : d.name;
           return `<div class="clip-row" style="align-items:center;padding:10px 4px;">
-            <button type="button" style="flex:1;min-width:0;text-align:left;background:none;border:0;color:var(--ink);cursor:pointer;padding:2px 0;" onclick="window.MyServerAndroidUI.loadBackupDestDir('${escapeHtml(nextP)}')">
+            <button type="button" style="flex:1;min-width:0;text-align:left;background:none;border:0;color:var(--ink);cursor:pointer;padding:2px 0;" data-dest-action="open" data-dest-path="${escapeHtml(nextP)}">
               <span class="t-body-strong truncate" style="display:block;">${escapeHtml(d.name)}</span>
             </button>
-            <button type="button" class="btn btn-sec btn-sm" style="flex-shrink:0;" onclick="document.getElementById('backupDestManualInput').value='${escapeHtml(nextP)}'">Select</button>
+            <button type="button" class="btn btn-sec btn-sm" style="flex-shrink:0;" data-dest-action="select" data-dest-path="${escapeHtml(nextP)}">Select</button>
           </div>`;
         }).join('');
       }

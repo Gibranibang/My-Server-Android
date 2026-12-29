@@ -28,12 +28,14 @@ import android.provider.MediaStore
 import android.provider.Settings
 import android.widget.Toast
 import androidx.core.app.NotificationCompat
+import androidx.core.content.FileProvider
 import org.json.JSONObject
 import java.io.BufferedReader
 import java.io.InputStreamReader
 import java.net.HttpURLConnection
 import java.net.URL
 import java.security.MessageDigest
+import java.util.Locale
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -87,6 +89,7 @@ class ClipboardSyncService : Service() {
     private var pollThread: Thread? = null
     private var shizukuClipThread: Thread? = null
     private var autoReenableThread: Thread? = null
+    private val privThreadsLock = Any()
     @Volatile
     private var currentSseConn: HttpURLConnection? = null
     @Volatile
@@ -201,7 +204,7 @@ class ClipboardSyncService : Service() {
 
         if (intent == null) {
             val shouldRestart = ClipboardSyncClient.isAnyBackgroundServiceNeeded(this) &&
-                ClipboardSyncClient.getBackendUrl(this).isNotEmpty() &&
+                ClipboardSyncClient.getCandidateBackendUrls(this).isNotEmpty() &&
                 ClipboardSyncClient.getAuthToken(this).isNotEmpty()
             if (!shouldRestart) {
                 stopEverything()
@@ -231,6 +234,7 @@ class ClipboardSyncService : Service() {
                 ClipboardAccessTileService.requestTileRefresh(this)
             }
             refreshForegroundNotification()
+            ensurePrivilegedThreadsIfNeeded()
             if (!isRunning && isInForeground && activeTransientDownloads.get() <= 0) {
                 stopForegroundAndFlag()
                 stopSelf(startId)
@@ -258,6 +262,7 @@ class ClipboardSyncService : Service() {
                 }
             }
             refreshForegroundNotification()
+            ensurePrivilegedThreadsIfNeeded()
             if (!isRunning && isInForeground && activeTransientDownloads.get() <= 0) {
                 stopForegroundAndFlag()
                 stopSelf(startId)
@@ -267,6 +272,7 @@ class ClipboardSyncService : Service() {
 
         if (action == ACTION_REFRESH_NOTIFICATION) {
             refreshForegroundNotification()
+            ensurePrivilegedThreadsIfNeeded()
             if (!isRunning && isInForeground && activeTransientDownloads.get() <= 0) {
                 stopForegroundAndFlag()
                 stopSelf(startId)
@@ -276,7 +282,8 @@ class ClipboardSyncService : Service() {
 
         if (action == ACTION_DOWNLOAD_MOBILE_SHARE) {
             val rawJson = intent?.getStringExtra(EXTRA_MOBILE_SHARE_JSON).orEmpty()
-            val baseUrl = ClipboardSyncClient.getBackendUrl(this)
+            val candidates = ClipboardSyncClient.getCandidateBackendUrls(this)
+            val baseUrl = candidates.firstOrNull() ?: ""
             val token = ClipboardSyncClient.getAuthToken(this)
             var launchedTransient = false
             if (rawJson.isNotEmpty() && baseUrl.isNotEmpty() && token.isNotEmpty()) {
@@ -318,6 +325,7 @@ class ClipboardSyncService : Service() {
             sseThread?.interrupt()
             pollThread?.interrupt()
             refreshForegroundNotification()
+            ensurePrivilegedThreadsIfNeeded()
             if (!isRunning && isInForeground && activeTransientDownloads.get() <= 0) {
                 stopForegroundAndFlag()
                 stopSelf(startId)
@@ -559,10 +567,11 @@ class ClipboardSyncService : Service() {
         if (!running.compareAndSet(false, true)) return
         sseThread = Thread {
             var backoffMs = 4000L
+            var candidateIdx = 0
             while (running.get()) {
-                val baseUrl = ClipboardSyncClient.getBackendUrl(this)
+                val candidates = ClipboardSyncClient.getCandidateBackendUrls(this)
                 val token = ClipboardSyncClient.getAuthToken(this)
-                if (baseUrl.isEmpty() || token.isEmpty() || !isNetworkAvailable) {
+                if (candidates.isEmpty() || token.isEmpty() || !isNetworkAvailable) {
                     sseConnected.set(false)
                     isSseConnected = false
                     try {
@@ -572,16 +581,22 @@ class ClipboardSyncService : Service() {
                     }
                     continue
                 }
+                val baseUrl = candidates[candidateIdx % candidates.size]
                 var conn: HttpURLConnection? = null
                 try {
                     conn = (URL("$baseUrl/api/v1/events/stream").openConnection() as HttpURLConnection).apply {
                         requestMethod = "GET"
                         connectTimeout = 10000
                         readTimeout = 45000
+                        instanceFollowRedirects = false
                         setRequestProperty("Authorization", "Bearer $token")
                         setRequestProperty("Accept", "text/event-stream")
                     }
                     currentSseConn = conn
+                    val code = conn.responseCode
+                    if (code !in 200..299) {
+                        throw java.io.IOException("SSE HTTP $code")
+                    }
                     BufferedReader(InputStreamReader(conn.inputStream, Charsets.UTF_8)).use { reader ->
                         sseConnected.set(true)
                         isSseConnected = true
@@ -589,7 +604,7 @@ class ClipboardSyncService : Service() {
                         var eventType = ""
                         while (running.get()) {
                             if (ClipboardSyncClient.getAuthToken(this) != token ||
-                                ClipboardSyncClient.getBackendUrl(this) != baseUrl
+                                ClipboardSyncClient.getCandidateBackendUrls(this) != candidates
                             ) {
                                 break
                             }
@@ -641,15 +656,18 @@ class ClipboardSyncService : Service() {
                 } catch (_: Exception) {
                     sseConnected.set(false)
                     isSseConnected = false
+                    candidateIdx++
                     if (!running.get()) break
                     try {
-                        Thread.sleep(backoffMs)
+                        Thread.sleep(if (candidates.size > 1 && candidateIdx % candidates.size != 0) 1000L else backoffMs)
                     } catch (_: InterruptedException) {
                         if (!running.get()) break
                         backoffMs = 4000L
                         continue
                     }
-                    backoffMs = (backoffMs * 2L).coerceAtMost(30000L)
+                    if (candidates.size <= 1 || candidateIdx % candidates.size == 0) {
+                        backoffMs = (backoffMs * 2L).coerceAtMost(30000L)
+                    }
                 } finally {
                     sseConnected.set(false)
                     isSseConnected = false
@@ -695,59 +713,75 @@ class ClipboardSyncService : Service() {
                     ClipboardSyncClient.isReceiveImageEnabled(this)
                 val wantMobShare = ClipboardSyncClient.isMobileShareEnabled(this)
                 if (!wantClipReceive && !wantMobShare) continue
-                val baseUrl = ClipboardSyncClient.getBackendUrl(this)
+                val candidates = ClipboardSyncClient.getCandidateBackendUrls(this)
                 val token = ClipboardSyncClient.getAuthToken(this)
-                if (baseUrl.isEmpty() || token.isEmpty()) continue
+                if (candidates.isEmpty() || token.isEmpty()) continue
                 if (wantClipReceive) {
-                    var conn: HttpURLConnection? = null
-                    try {
-                        conn = (URL("$baseUrl/api/v1/clipboard/latest").openConnection() as HttpURLConnection).apply {
-                            requestMethod = "GET"
-                            connectTimeout = 6000
-                            readTimeout = 6000
-                            setRequestProperty("Authorization", "Bearer $token")
-                        }
-                        if (conn.responseCode in 200..299) {
-                            failStreak = 0
-                            val body = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
-                            val obj = JSONObject(body)
-                            val dataObj = obj.optJSONObject("data")
-                            val item = dataObj?.optJSONObject("item") ?: obj.optJSONObject("item")
-                            if (item != null) {
-                                handleIncomingItem(baseUrl, token, item)
+                    var succeeded = false
+                    for (baseUrl in candidates) {
+                        var conn: HttpURLConnection? = null
+                        try {
+                            conn = (URL("$baseUrl/api/v1/clipboard/latest").openConnection() as HttpURLConnection).apply {
+                                requestMethod = "GET"
+                                connectTimeout = 6000
+                                readTimeout = 6000
+                                instanceFollowRedirects = false
+                                setRequestProperty("Authorization", "Bearer $token")
                             }
-                        } else {
-                            failStreak = (failStreak + 1).coerceAtMost(6)
+                            val code = conn.responseCode
+                            if (code in 200..299) {
+                                succeeded = true
+                                failStreak = 0
+                                val body = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+                                val obj = JSONObject(body)
+                                val dataObj = obj.optJSONObject("data")
+                                val item = dataObj?.optJSONObject("item") ?: obj.optJSONObject("item")
+                                if (item != null) {
+                                    handleIncomingItem(baseUrl, token, item)
+                                }
+                                break
+                            }
+                            if (code == 401 || code == 403) {
+                                break
+                            }
+                        } catch (_: Exception) {
+                        } finally {
+                            conn?.disconnect()
                         }
-                    } catch (_: Exception) {
+                    }
+                    if (!succeeded) {
                         failStreak = (failStreak + 1).coerceAtMost(6)
-                    } finally {
-                        conn?.disconnect()
                     }
                 }
                 if (wantMobShare) {
-                    var msConn: HttpURLConnection? = null
-                    try {
-                        msConn = (URL("$baseUrl/api/v1/mobile-share/inbox").openConnection() as HttpURLConnection).apply {
-                            requestMethod = "GET"
-                            connectTimeout = 6000
-                            readTimeout = 6000
-                            setRequestProperty("Authorization", "Bearer $token")
-                        }
-                        if (msConn.responseCode in 200..299) {
-                            val body = msConn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
-                            val obj = JSONObject(body)
-                            val arr = obj.optJSONArray("items")
-                            if (arr != null && arr.length() > 0) {
-                                val newest = arr.optJSONObject(0)
-                                if (newest != null) {
-                                    handleIncomingMobileFile(baseUrl, token, newest, forceDownload = false)
-                                }
+                    for (baseUrl in candidates) {
+                        var msConn: HttpURLConnection? = null
+                        try {
+                            msConn = (URL("$baseUrl/api/v1/mobile-share/inbox").openConnection() as HttpURLConnection).apply {
+                                requestMethod = "GET"
+                                connectTimeout = 6000
+                                readTimeout = 6000
+                                instanceFollowRedirects = false
+                                setRequestProperty("Authorization", "Bearer $token")
                             }
+                            val code = msConn.responseCode
+                            if (code in 200..299) {
+                                val body = msConn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+                                val obj = JSONObject(body)
+                                val arr = obj.optJSONArray("items")
+                                if (arr != null && arr.length() > 0) {
+                                    val newest = arr.optJSONObject(0)
+                                    if (newest != null) {
+                                        handleIncomingMobileFile(baseUrl, token, newest, forceDownload = false)
+                                    }
+                                }
+                                break
+                            }
+                            if (code == 401 || code == 403) break
+                        } catch (_: Exception) {
+                        } finally {
+                            msConn?.disconnect()
                         }
-                    } catch (_: Exception) {
-                    } finally {
-                        msConn?.disconnect()
                     }
                 }
             }
@@ -757,109 +791,142 @@ class ClipboardSyncService : Service() {
             start()
         }
 
-        shizukuClipThread = Thread {
-            while (running.get()) {
-                try { Thread.sleep(1500L) } catch (_: InterruptedException) { break }
-                if (!running.get()) break
-                val privMode = PrivilegedBridge.getPrivilegedMode(this)
-                if (privMode == PrivilegedBridge.MODE_SHIZUKU) {
-                    if (!PrivilegedBridge.isShizukuAuthorized()) continue
-                    if (!ClipboardSyncClient.isSendTextEnabled(this) ||
-                        ClipboardSyncClient.isSyncPaused(this) ||
-                        ClipboardSyncClient.isProtectedAppActive()
-                    ) {
-                        continue
-                    }
-                    if (System.currentTimeMillis() - ClipboardSyncClient.getLastRemoteWriteMs(this) < 4000L) continue
-                    val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
-                    if (pm != null && !pm.isInteractive) continue
-                    try {
-                        val clip = PrivilegedBridge.readClipboardViaShizuku(this) ?: continue
-                        if (ClipboardSyncClient.isSensitiveClip(clip)) continue
-                        if (clip.itemCount <= 0) continue
-                        val text = clip.getItemAt(0).coerceToText(this)?.toString()?.trim() ?: ""
-                        if (text.isNotEmpty() && !text.startsWith("content://")) {
-                            ClipboardSyncClient.pushTextAsync(this, text, force = false)
+        ensurePrivilegedThreadsIfNeeded()
+    }
+
+    private fun ensurePrivilegedThreadsIfNeeded() {
+        if (!running.get()) return
+        synchronized(privThreadsLock) {
+            val privMode = PrivilegedBridge.getPrivilegedMode(this)
+            val needPrivClip = privMode == PrivilegedBridge.MODE_SHIZUKU || privMode == PrivilegedBridge.MODE_ROOT
+            if (needPrivClip && (shizukuClipThread == null || shizukuClipThread?.isAlive != true)) {
+                shizukuClipThread = Thread {
+                    while (running.get()) {
+                        try { Thread.sleep(1500L) } catch (_: InterruptedException) { break }
+                        if (!running.get()) break
+                        val mode = PrivilegedBridge.getPrivilegedMode(this)
+                        if (mode == PrivilegedBridge.MODE_SHIZUKU) {
+                            if (!PrivilegedBridge.isShizukuAuthorized()) continue
+                            if (!ClipboardSyncClient.isSendTextEnabled(this) ||
+                                ClipboardSyncClient.isSyncPaused(this) ||
+                                ClipboardSyncClient.isProtectedAppActive()
+                            ) {
+                                continue
+                            }
+                            if (System.currentTimeMillis() - ClipboardSyncClient.getLastRemoteWriteMs(this) < 4000L) continue
+                            val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
+                            if (pm != null && !pm.isInteractive) continue
+                            try {
+                                val clip = PrivilegedBridge.readClipboardViaShizuku(this) ?: continue
+                                if (ClipboardSyncClient.isSensitiveClip(clip)) continue
+                                if (clip.itemCount <= 0) continue
+                                val text = clip.getItemAt(0).coerceToText(this)?.toString()?.trim() ?: ""
+                                if (text.isNotEmpty() && !text.startsWith("content://")) {
+                                    ClipboardSyncClient.pushTextAsync(this, text, force = false)
+                                }
+                            } catch (_: Exception) {
+                            }
+                        } else if (mode == PrivilegedBridge.MODE_ROOT) {
+                            if (ClipboardSyncClient.isSyncPaused(this) ||
+                                ClipboardSyncClient.isProtectedAppActive()
+                            ) {
+                                continue
+                            }
+                            val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
+                            if (pm != null && !pm.isInteractive) continue
+                            tryReadAndPushLocalClipboard()
+                        } else {
+                            break
                         }
-                    } catch (_: Exception) {
                     }
-                } else if (privMode == PrivilegedBridge.MODE_ROOT) {
-                    if (ClipboardSyncClient.isSyncPaused(this) ||
-                        ClipboardSyncClient.isProtectedAppActive()
-                    ) {
-                        continue
-                    }
-                    val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
-                    if (pm != null && !pm.isInteractive) continue
-                    tryReadAndPushLocalClipboard()
-                } else {
-                    continue
+                }.apply {
+                    isDaemon = true
+                    name = "myserver-android-shizuku-clip"
+                    start()
                 }
             }
-        }.apply {
-            isDaemon = true
-            name = "myserver-android-shizuku-clip"
-            start()
-        }
 
-        autoReenableThread = Thread {
-            var lastA11yRebindAttemptMs = 0L
-            while (running.get()) {
-                try { Thread.sleep(2500L) } catch (_: InterruptedException) { break }
-                if (!running.get()) break
-                if (!ClipboardSyncClient.isSyncPaused(this) &&
-                    !ClipboardSyncClient.isProtectedAppActive() &&
-                    !ClipboardSyncClient.isAutoReenablePending(this) &&
-                    (ClipboardSyncClient.isSendTextEnabled(this) || ClipboardSyncClient.isSendImageEnabled(this)) &&
-                    PrivilegedBridge.hasWriteSecureSettings(this) &&
-                    ClipboardAccessibilityService.isAccessibilityEnabled(this) &&
-                    ClipboardAccessibilityService.activeInstance == null
-                ) {
-                    val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
-                    val nowMs = System.currentTimeMillis()
-                    if ((pm == null || pm.isInteractive) &&
-                        nowMs - (serviceStartSec * 1000L) >= 10_000L &&
-                        nowMs - lastA11yRebindAttemptMs >= 45_000L
-                    ) {
-                        lastA11yRebindAttemptMs = nowMs
-                        PrivilegedBridge.rebindAccessibilityServiceQuiet(this)
-                    }
-                }
-                if (!ClipboardSyncClient.isAutoReenablePending(this)) continue
-                if (!PrivilegedBridge.hasWriteSecureSettings(this)) continue
-                val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
-                if (pm != null && !pm.isInteractive) continue
-                try {
-                    val fgPkg = PrivilegedBridge.getForegroundPackage(this) ?: continue
-                    val lower = fgPkg.lowercase()
-                    if (fgPkg == "com.android.systemui" ||
-                        lower.contains("inputmethod") ||
-                        lower.contains("keyboard") ||
-                        lower.contains("gboard") ||
-                        lower.contains("swiftkey")
-                    ) {
-                        continue
-                    }
-                    if (ClipboardSyncClient.isProtectedPackage(this, fgPkg)) {
-                        ClipboardSyncClient.setSawProtectedAfterPause(this, true)
-                    } else if (ClipboardSyncClient.hasSawProtectedAfterPause(this)) {
-                        if (PrivilegedBridge.setAccessibilityEnabledDirect(this, true)) {
-                            ClipboardSyncClient.logDebug("PRIV", "auto_reenabled_after_exit fg=$fgPkg")
-                            Handler(Looper.getMainLooper()).post {
-                                try {
-                                    Toast.makeText(applicationContext, "Clipboard access re-enabled", Toast.LENGTH_SHORT).show()
-                                } catch (_: Exception) {
-                                }
+            if (PrivilegedBridge.hasWriteSecureSettings(this) &&
+                (autoReenableThread == null || autoReenableThread?.isAlive != true)
+            ) {
+                autoReenableThread = Thread {
+                    var lastA11yRebindAttemptMs = 0L
+                    while (running.get()) {
+                        try { Thread.sleep(2500L) } catch (_: InterruptedException) { break }
+                        if (!running.get()) break
+                        if (!PrivilegedBridge.hasWriteSecureSettings(this)) break
+                        if (!ClipboardSyncClient.isSyncPaused(this) &&
+                            !ClipboardSyncClient.isProtectedAppActive() &&
+                            !ClipboardSyncClient.isAutoReenablePending(this) &&
+                            (ClipboardSyncClient.isSendTextEnabled(this) || ClipboardSyncClient.isSendImageEnabled(this)) &&
+                            ClipboardAccessibilityService.isAccessibilityEnabled(this) &&
+                            ClipboardAccessibilityService.activeInstance == null
+                        ) {
+                            val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
+                            val nowMs = System.currentTimeMillis()
+                            if ((pm == null || pm.isInteractive) &&
+                                nowMs - (serviceStartSec * 1000L) >= 10_000L &&
+                                nowMs - lastA11yRebindAttemptMs >= 45_000L
+                            ) {
+                                lastA11yRebindAttemptMs = nowMs
+                                PrivilegedBridge.rebindAccessibilityServiceQuiet(this)
                             }
                         }
+                        if (!ClipboardSyncClient.isAutoReenablePending(this)) continue
+                        val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
+                        if (pm != null && !pm.isInteractive) continue
+                        try {
+                            val fgPkg = PrivilegedBridge.getForegroundPackage(this) ?: continue
+                            val lower = fgPkg.lowercase()
+                            if (fgPkg == "com.android.systemui" ||
+                                lower.contains("inputmethod") ||
+                                lower.contains("keyboard") ||
+                                lower.contains("gboard") ||
+                                lower.contains("swiftkey")
+                            ) {
+                                continue
+                            }
+                            if (ClipboardSyncClient.isProtectedPackage(this, fgPkg)) {
+                                ClipboardSyncClient.setSawProtectedAfterPause(this, true)
+                            } else if (ClipboardSyncClient.hasSawProtectedAfterPause(this)) {
+                                if (PrivilegedBridge.setAccessibilityEnabledDirect(this, true)) {
+                                    ClipboardSyncClient.logDebug("PRIV", "auto_reenabled_after_exit fg=$fgPkg")
+                                    Handler(Looper.getMainLooper()).post {
+                                        try {
+                                            Toast.makeText(applicationContext, "Clipboard access re-enabled", Toast.LENGTH_SHORT).show()
+                                        } catch (_: Exception) {
+                                        }
+                                    }
+                                }
+                            }
+                        } catch (_: Exception) {
+                        }
                     }
-                } catch (_: Exception) {
+                }.apply {
+                    isDaemon = true
+                    name = "myserver-android-auto-reenable"
+                    start()
                 }
             }
-        }.apply {
-            isDaemon = true
-            name = "myserver-android-auto-reenable"
-            start()
+        }
+    }
+
+    private fun isSameOrigin(targetUrl: String, baseUrl: String): Boolean {
+        return try {
+            val a = URL(targetUrl)
+            val b = URL(baseUrl)
+            val protoA = a.protocol.lowercase(Locale.ROOT)
+            val protoB = b.protocol.lowercase(Locale.ROOT)
+            if (protoA != protoB) return false
+            if (protoA != "http" && protoA != "https") return false
+            val hostA = a.host.lowercase(Locale.ROOT)
+            val hostB = b.host.lowercase(Locale.ROOT)
+            if (hostA.isEmpty() || hostA != hostB) return false
+            val portA = if (a.port != -1) a.port else if (protoA == "https") 443 else 80
+            val portB = if (b.port != -1) b.port else if (protoB == "https") 443 else 80
+            portA == portB
+        } catch (_: Exception) {
+            false
         }
     }
 
@@ -1032,10 +1099,14 @@ class ClipboardSyncService : Service() {
             var pendingMediaUri: Uri? = null
             var tempZipFile: java.io.File? = null
             try {
+                if (!isSameOrigin(resolvedDlUrl, baseUrl)) {
+                    throw SecurityException("Refusing cross-origin mobile share download")
+                }
                 conn = (URL(resolvedDlUrl).openConnection() as HttpURLConnection).apply {
                     requestMethod = "GET"
                     connectTimeout = 15000
                     readTimeout = 180000
+                    instanceFollowRedirects = false
                     setRequestProperty("Authorization", "Bearer $token")
                 }
                 val code = conn.responseCode
@@ -1138,7 +1209,11 @@ class ClipboardSyncService : Service() {
                     )
                     if (!dir.exists()) dir.mkdirs()
                     val target = java.io.File(dir, fileName)
-                    savedUri = Uri.fromFile(target)
+                    savedUri = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                        FileProvider.getUriForFile(appCtx, "${appCtx.packageName}.myserverfileprovider", target)
+                    } else {
+                        Uri.fromFile(target)
+                    }
                     outStream = java.io.FileOutputStream(target)
                 }
 
@@ -1289,11 +1364,17 @@ class ClipboardSyncService : Service() {
         var savedUri: Uri? = null
         var committed = false
         try {
-            val fullUrl = "${baseUrl.trimEnd('/')}$imageUrl"
+            val fullUrl = when {
+                imageUrl.startsWith("http://") || imageUrl.startsWith("https://") -> imageUrl
+                imageUrl.startsWith("/") && !imageUrl.startsWith("//") -> "${baseUrl.trimEnd('/')}$imageUrl"
+                else -> "${baseUrl.trimEnd('/')}/${imageUrl.trimStart('/')}"
+            }
+            if (!isSameOrigin(fullUrl, baseUrl)) return
             conn = (URL(fullUrl).openConnection() as HttpURLConnection).apply {
                 requestMethod = "GET"
                 connectTimeout = 10000
                 readTimeout = 25000
+                instanceFollowRedirects = false
                 setRequestProperty("Authorization", "Bearer $token")
             }
             if (conn.responseCode !in 200..299) return
@@ -1455,26 +1536,23 @@ class ClipboardSyncService : Service() {
             Intent(this, MainActivity::class.java),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
-        val stopPending = PendingIntent.getService(
+        val stopPending = ClipboardSyncClient.buildServiceActionPendingIntent(
             this,
             2,
-            Intent(this, ClipboardSyncService::class.java).apply { action = ACTION_STOP },
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            ACTION_STOP
         )
 
         if (ClipboardSyncClient.isSyncPaused(this)) {
-            val resumePending = PendingIntent.getService(
+            val resumePending = ClipboardSyncClient.buildServiceActionPendingIntent(
                 this,
                 4,
-                Intent(this, ClipboardSyncService::class.java).apply { action = ACTION_RESUME_SYNC },
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                ACTION_RESUME_SYNC
             )
             val a11yPending = if (PrivilegedBridge.hasWriteSecureSettings(this)) {
-                PendingIntent.getService(
+                ClipboardSyncClient.buildServiceActionPendingIntent(
                     this,
                     5,
-                    Intent(this, ClipboardSyncService::class.java).apply { action = ACTION_REENABLE_ACCESS },
-                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                    ACTION_REENABLE_ACCESS
                 )
             } else {
                 PendingIntent.getActivity(
@@ -1499,16 +1577,15 @@ class ClipboardSyncService : Service() {
         val sendPending = PendingIntent.getActivity(
             this,
             1,
-            Intent(this, ClipboardQuickSendActivity::class.java).apply {
+            Intent(this, ClipboardSilentReadActivity::class.java).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
             },
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
-        val pausePending = PendingIntent.getService(
+        val pausePending = ClipboardSyncClient.buildServiceActionPendingIntent(
             this,
             6,
-            Intent(this, ClipboardSyncService::class.java).apply { action = ACTION_PAUSE_ACCESS },
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            ACTION_PAUSE_ACCESS
         )
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setContentTitle("Clipboard Sync")

@@ -40,6 +40,53 @@ object MediaPhotoLoader {
         memoryCache.evictAll()
     }
 
+    fun pruneDiskCache(
+        context: Context,
+        maxAgeMs: Long = 24L * 60L * 60L * 1000L,
+        maxBytes: Long = 64L * 1024L * 1024L
+    ) {
+        val now = System.currentTimeMillis()
+        val dirs = listOf(
+            File(context.cacheDir, "media_viewer_cache"),
+            File(context.cacheDir, "media_viewer_share")
+        )
+        for (dir in dirs) {
+            if (!dir.exists() || !dir.isDirectory) continue
+            val files = try { dir.listFiles() } catch (_: Exception) { null } ?: continue
+            val survivors = mutableListOf<File>()
+            var totalBytes = 0L
+            for (f in files) {
+                if (!f.isFile) continue
+                val expired = (now - f.lastModified()) > maxAgeMs
+                val staleTmp = f.name.endsWith(".tmp") && (now - f.lastModified()) > 10L * 60L * 1000L
+                if (expired || staleTmp) {
+                    try { f.delete() } catch (_: Exception) {}
+                } else {
+                    survivors.add(f)
+                    totalBytes += f.length()
+                }
+            }
+            if (totalBytes > maxBytes) {
+                survivors.sortBy { it.lastModified() }
+                for (f in survivors) {
+                    if (totalBytes <= maxBytes) break
+                    val sz = f.length()
+                    if (try { f.delete() } catch (_: Exception) { false }) {
+                        totalBytes -= sz
+                    }
+                }
+            }
+        }
+    }
+
+    fun pruneDiskCacheAsync(context: Context) {
+        val appCtx = context.applicationContext
+        if (executor.isShutdown) return
+        executor.execute {
+            try { pruneDiskCache(appCtx) } catch (_: Exception) {}
+        }
+    }
+
     private fun cacheKey(item: MediaViewerItem, size: Int): String {
         return "${item.relativePath}|${item.mtime}|$size"
     }

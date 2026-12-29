@@ -256,7 +256,7 @@ class ClipboardAccessibilityService : AccessibilityService() {
 
     private fun launchQuickClipboardRead(reason: String) {
         val now = System.currentTimeMillis()
-        if (ClipboardQuickSendActivity.isRunning ||
+        if (ClipboardSilentReadActivity.isRunning ||
             now - lastQuickSendFinishedMs < 1500L ||
             ClipboardSyncClient.isSyncPaused(this) ||
             ClipboardSyncClient.isProtectedAppActive()
@@ -265,7 +265,7 @@ class ClipboardAccessibilityService : AccessibilityService() {
         }
         ClipboardSyncClient.logDebug("A11Y", "launch:$reason")
         try {
-            val intent = Intent(applicationContext, ClipboardQuickSendActivity::class.java).apply {
+            val intent = Intent(applicationContext, ClipboardSilentReadActivity::class.java).apply {
                 putExtra("silent", true)
                 addFlags(
                     Intent.FLAG_ACTIVITY_NEW_TASK or

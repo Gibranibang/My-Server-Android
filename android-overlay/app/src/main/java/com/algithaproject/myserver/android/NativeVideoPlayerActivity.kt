@@ -2997,20 +2997,54 @@ class NativeVideoPlayerActivity : AppCompatActivity() {
                     runOnUiThread { Toast.makeText(applicationContext, "Download failed", Toast.LENGTH_SHORT).show() }
                     return@Thread
                 }
-                val bytes = conn.inputStream.use { it.readBytes() }
+                val buf = ByteArray(64 * 1024)
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                     val values = ContentValues().apply {
                         put(MediaStore.Images.Media.DISPLAY_NAME, item.name)
                         put(MediaStore.Images.Media.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/My-Server")
+                        put(MediaStore.Images.Media.IS_PENDING, 1)
                     }
                     val uri = contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
-                    if (uri != null) {
-                        contentResolver.openOutputStream(uri)?.use { it.write(bytes) }
+                    if (uri == null) {
+                        runOnUiThread { Toast.makeText(applicationContext, "Save failed", Toast.LENGTH_SHORT).show() }
+                        return@Thread
+                    }
+                    try {
+                        conn.inputStream.use { inp ->
+                            contentResolver.openOutputStream(uri)?.use { out ->
+                                while (true) {
+                                    val n = inp.read(buf)
+                                    if (n <= 0) break
+                                    out.write(buf, 0, n)
+                                }
+                                out.flush()
+                            } ?: throw java.io.IOException("Could not open output stream")
+                        }
+                        val doneVals = ContentValues().apply { put(MediaStore.Images.Media.IS_PENDING, 0) }
+                        contentResolver.update(uri, doneVals, null, null)
+                    } catch (e: Exception) {
+                        try { contentResolver.delete(uri, null, null) } catch (_: Exception) {}
+                        throw e
                     }
                 } else {
                     val dir = java.io.File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES), "My-Server")
                     if (!dir.exists()) dir.mkdirs()
-                    java.io.File(dir, item.name).writeBytes(bytes)
+                    val outFile = java.io.File(dir, item.name)
+                    try {
+                        conn.inputStream.use { inp ->
+                            java.io.FileOutputStream(outFile).use { out ->
+                                while (true) {
+                                    val n = inp.read(buf)
+                                    if (n <= 0) break
+                                    out.write(buf, 0, n)
+                                }
+                                out.flush()
+                            }
+                        }
+                    } catch (e: Exception) {
+                        try { outFile.delete() } catch (_: Exception) {}
+                        throw e
+                    }
                 }
                 runOnUiThread { showHud("Saved to Pictures/My-Server") }
             } catch (_: Exception) {
@@ -3124,7 +3158,7 @@ class NativeVideoPlayerActivity : AppCompatActivity() {
                     if (::filmstripAdapter.isInitialized) filmstripAdapter.notifyDataSetChanged()
                 }
                 try { MediaViewerSessionStore.onItemDeletedListener?.invoke(targetPath) } catch (_: Exception) {}
-                showHud("Moved to Trash")
+                showHud(if (isLocal) "Deleted permanently" else "Moved to Trash")
                 if (items.isEmpty()) {
                     finish()
                 } else {
@@ -3364,6 +3398,13 @@ class NativeVideoPlayerActivity : AppCompatActivity() {
         super.finish()
     }
 
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
+            MediaPhotoLoader.clearMemoryCache()
+        }
+    }
+
     override fun onDestroy() {
         pendingVideoBindRunnable?.let { mainHandler.removeCallbacks(it) }
         pendingVideoBindRunnable = null
@@ -3373,6 +3414,8 @@ class NativeVideoPlayerActivity : AppCompatActivity() {
         mainHandler.removeCallbacksAndMessages(null)
         player?.release()
         player = null
+        MediaPhotoLoader.clearMemoryCache()
+        MediaPhotoLoader.pruneDiskCacheAsync(applicationContext)
         super.onDestroy()
     }
 }

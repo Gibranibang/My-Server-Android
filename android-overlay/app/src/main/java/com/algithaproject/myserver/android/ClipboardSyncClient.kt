@@ -13,18 +13,26 @@ import android.net.Uri
 import android.os.Build
 import android.provider.MediaStore
 import android.provider.Settings
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
+import android.util.Base64
 import androidx.core.app.NotificationCompat
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.DataOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
+import java.security.KeyStore
 import java.security.MessageDigest
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.Executors
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
 
 /**
  * Direct background HTTP client and SharedPreferences store for multi-device
@@ -35,6 +43,9 @@ object ClipboardSyncClient {
     private const val KEY_BACKEND_URL = "backend_url"
     private const val KEY_SECONDARY_BACKEND_URL = "secondary_backend_url"
     private const val KEY_AUTH_TOKEN = "auth_token"
+    private const val KEY_AUTH_TOKEN_ENC = "auth_token_enc"
+    private const val KEYSTORE_PROVIDER = "AndroidKeyStore"
+    private const val KEYSTORE_ALIAS = "myserver_clip_token_key"
     private const val KEY_ACTIVE_USERNAME = "active_username"
     private const val KEY_DEVICE_ID = "device_id"
     private const val KEY_SEND_TEXT = "send_text"
@@ -68,6 +79,7 @@ object ClipboardSyncClient {
 
     private val ownedLedgerLock = Any()
     private val protectedLock = Any()
+    private val tokenCryptoLock = Any()
     private val debugLock = Any()
     private val debugEvents = ArrayDeque<String>(24)
 
@@ -230,7 +242,7 @@ object ClipboardSyncClient {
         val cleanTok = authToken.trim()
         val cleanUser = username.trim().lowercase()
         val prevUrl = prefs.getString(KEY_BACKEND_URL, "") ?: ""
-        val prevTok = prefs.getString(KEY_AUTH_TOKEN, "") ?: ""
+        val prevTok = getAuthToken(context)
         val prevUser = prefs.getString(KEY_ACTIVE_USERNAME, "") ?: ""
         val identityChanged = prevUrl != cleanUrl || prevTok != cleanTok || (cleanUser.isNotEmpty() && prevUser != cleanUser)
         val changed =
@@ -243,7 +255,6 @@ object ClipboardSyncClient {
         if (changed) {
             val ed = prefs.edit()
                 .putString(KEY_BACKEND_URL, cleanUrl)
-                .putString(KEY_AUTH_TOKEN, cleanTok)
                 .putBoolean(KEY_SEND_TEXT, sendText)
                 .putBoolean(KEY_RECEIVE_TEXT, receiveText)
                 .putBoolean(KEY_SEND_IMAGE, sendImage)
@@ -260,6 +271,7 @@ object ClipboardSyncClient {
                 ed.putString(KEY_LAST_RECEIVED_TEXT, "")
             }
             ed.apply()
+            storeAuthToken(prefs, cleanTok)
         }
         return changed
     }
@@ -269,16 +281,78 @@ object ClipboardSyncClient {
             .getString(KEY_ACTIVE_USERNAME, "") ?: "").trim().lowercase()
 
     fun clearAuthSession(context: Context) {
-        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
-            .remove(KEY_AUTH_TOKEN)
-            .remove(KEY_ACTIVE_USERNAME)
-            .remove(KEY_LAST_CLIP_ID)
-            .remove(KEY_LAST_SENT_TEXT)
-            .remove(KEY_LAST_SENT_TEXT_HASH)
-            .remove(KEY_LAST_RECEIVED_TEXT)
-            .remove(KEY_LAST_SENT_IMAGE_HASH)
-            .remove(KEY_LAST_RECEIVED_IMAGE_HASH)
-            .apply()
+        synchronized(tokenCryptoLock) {
+            context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
+                .remove(KEY_AUTH_TOKEN)
+                .remove(KEY_AUTH_TOKEN_ENC)
+                .remove(KEY_ACTIVE_USERNAME)
+                .remove(KEY_LAST_CLIP_ID)
+                .remove(KEY_LAST_SENT_TEXT)
+                .remove(KEY_LAST_SENT_TEXT_HASH)
+                .remove(KEY_LAST_RECEIVED_TEXT)
+                .remove(KEY_LAST_SENT_IMAGE_HASH)
+                .remove(KEY_LAST_RECEIVED_IMAGE_HASH)
+                .apply()
+        }
+    }
+
+    private fun getOrCreateTokenKey(): SecretKey? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return null
+        return try {
+            val ks = KeyStore.getInstance(KEYSTORE_PROVIDER)
+            ks.load(null)
+            val existing = ks.getKey(KEYSTORE_ALIAS, null) as? SecretKey
+            if (existing != null) return existing
+            val kg = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, KEYSTORE_PROVIDER)
+            val spec = KeyGenParameterSpec.Builder(
+                KEYSTORE_ALIAS,
+                KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
+            )
+                .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                .setKeySize(256)
+                .build()
+            kg.init(spec)
+            kg.generateKey()
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    private fun storeAuthToken(prefs: android.content.SharedPreferences, plainToken: String) {
+        val clean = plainToken.trim()
+        synchronized(tokenCryptoLock) {
+            if (clean.isEmpty()) {
+                prefs.edit()
+                    .remove(KEY_AUTH_TOKEN)
+                    .remove(KEY_AUTH_TOKEN_ENC)
+                    .apply()
+                return
+            }
+            val key = getOrCreateTokenKey()
+            if (key != null) {
+                try {
+                    val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+                    cipher.init(Cipher.ENCRYPT_MODE, key)
+                    val iv = cipher.iv
+                    val encrypted = cipher.doFinal(clean.toByteArray(Charsets.UTF_8))
+                    val combined = ByteArray(iv.size + encrypted.size)
+                    System.arraycopy(iv, 0, combined, 0, iv.size)
+                    System.arraycopy(encrypted, 0, combined, iv.size, encrypted.size)
+                    val b64 = Base64.encodeToString(combined, Base64.NO_WRAP)
+                    prefs.edit()
+                        .putString(KEY_AUTH_TOKEN_ENC, b64)
+                        .remove(KEY_AUTH_TOKEN)
+                        .apply()
+                    return
+                } catch (_: Throwable) {
+                }
+            }
+            prefs.edit()
+                .putString(KEY_AUTH_TOKEN, clean)
+                .remove(KEY_AUTH_TOKEN_ENC)
+                .apply()
+        }
     }
 
     fun getBackendUrl(context: Context): String =
@@ -304,9 +378,35 @@ object ClipboardSyncClient {
         return out.toList()
     }
 
-    fun getAuthToken(context: Context): String =
-        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .getString(KEY_AUTH_TOKEN, "") ?: ""
+    fun getAuthToken(context: Context): String {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        synchronized(tokenCryptoLock) {
+            val enc = prefs.getString(KEY_AUTH_TOKEN_ENC, "")?.trim().orEmpty()
+            if (enc.isNotEmpty()) {
+                try {
+                    val key = getOrCreateTokenKey()
+                    if (key != null) {
+                        val combined = Base64.decode(enc, Base64.NO_WRAP)
+                        if (combined.size > 12) {
+                            val iv = combined.copyOfRange(0, 12)
+                            val cipherText = combined.copyOfRange(12, combined.size)
+                            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+                            cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, iv))
+                            val plain = String(cipher.doFinal(cipherText), Charsets.UTF_8).trim()
+                            if (plain.isNotEmpty()) return plain
+                        }
+                    }
+                } catch (_: Throwable) {
+                }
+            }
+            val legacyPlain = prefs.getString(KEY_AUTH_TOKEN, "")?.trim().orEmpty()
+            if (legacyPlain.isNotEmpty()) {
+                storeAuthToken(prefs, legacyPlain)
+                return legacyPlain
+            }
+            return ""
+        }
+    }
 
     fun isSendTextEnabled(context: Context): Boolean =
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -475,6 +575,21 @@ object ClipboardSyncClient {
         }
     }
 
+    fun buildServiceActionPendingIntent(context: Context, reqCode: Int, action: String): PendingIntent {
+        val intent = Intent(context, ClipboardSyncService::class.java).apply {
+            this.action = action
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                putExtra(ClipboardSyncService.EXTRA_STARTED_AS_FOREGROUND, true)
+            }
+        }
+        val flags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            PendingIntent.getForegroundService(context, reqCode, intent, flags)
+        } else {
+            PendingIntent.getService(context, reqCode, intent, flags)
+        }
+    }
+
     fun showAccessPausedNotification(context: Context) {
         try {
             val nm = context.getSystemService(NotificationManager::class.java) ?: return
@@ -490,13 +605,10 @@ object ClipboardSyncClient {
             }
             val canDirectEnable = PrivilegedBridge.hasWriteSecureSettings(context)
             val a11yPending = if (canDirectEnable) {
-                PendingIntent.getService(
+                buildServiceActionPendingIntent(
                     context,
                     41,
-                    Intent(context, ClipboardSyncService::class.java).apply {
-                        action = ClipboardSyncService.ACTION_REENABLE_ACCESS
-                    },
-                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                    ClipboardSyncService.ACTION_REENABLE_ACCESS
                 )
             } else {
                 PendingIntent.getActivity(
@@ -508,14 +620,10 @@ object ClipboardSyncClient {
                     PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
                 )
             }
-            val resumeIntent = Intent(context, ClipboardSyncService::class.java).apply {
-                action = ClipboardSyncService.ACTION_RESUME_SYNC
-            }
-            val resumePending = PendingIntent.getService(
+            val resumePending = buildServiceActionPendingIntent(
                 context,
                 42,
-                resumeIntent,
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                ClipboardSyncService.ACTION_RESUME_SYNC
             )
             val bodyText = if (canDirectEnable) {
                 "Tap to re-enable background copy access in 1 tap."
@@ -683,10 +791,10 @@ object ClipboardSyncClient {
                 return
             }
         }
-        val baseUrl = getBackendUrl(context)
+        val candidates = getCandidateBackendUrls(context)
         val token = getAuthToken(context)
-        if (baseUrl.isEmpty() || token.isEmpty()) {
-            logDebug("PUSH", "skip:no_auth url=${baseUrl.isNotEmpty()} tok=${token.isNotEmpty()}")
+        if (candidates.isEmpty() || token.isEmpty()) {
+            logDebug("PUSH", "skip:no_auth url=${candidates.isNotEmpty()} tok=${token.isNotEmpty()}")
             onDone?.invoke(false)
             return
         }
@@ -704,37 +812,46 @@ object ClipboardSyncClient {
 
         executor.execute {
             var ok = false
-            var conn: HttpURLConnection? = null
             try {
-                conn = (URL("$baseUrl/api/v1/clipboard/push").openConnection() as HttpURLConnection).apply {
-                    requestMethod = "POST"
-                    connectTimeout = 8000
-                    readTimeout = 8000
-                    doOutput = true
-                    setRequestProperty("Authorization", "Bearer $token")
-                    setRequestProperty("Content-Type", "application/json; charset=utf-8")
-                }
                 val body = JSONObject().apply {
                     put("kind", "text")
                     put("text", bounded)
                     put("device_id", devId)
                     put("device_name", devName)
                 }.toString().toByteArray(Charsets.UTF_8)
-                conn.outputStream.use { it.write(body) }
-                val code = conn.responseCode
-                ok = code in 200..299
-                logDebug("PUSH", "POST text len=${bounded.length} -> HTTP $code")
-                if (ok) {
-                    prefs.edit()
-                        .putString(KEY_LAST_SENT_TEXT, text)
-                        .putString(KEY_LAST_SENT_TEXT_HASH, textHash)
-                        .apply()
+                for (baseUrl in candidates) {
+                    var conn: HttpURLConnection? = null
+                    try {
+                        conn = (URL("$baseUrl/api/v1/clipboard/push").openConnection() as HttpURLConnection).apply {
+                            requestMethod = "POST"
+                            connectTimeout = 8000
+                            readTimeout = 8000
+                            doOutput = true
+                            setRequestProperty("Authorization", "Bearer $token")
+                            setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                        }
+                        conn.outputStream.use { it.write(body) }
+                        val code = conn.responseCode
+                        ok = code in 200..299
+                        logDebug("PUSH", "POST text len=${bounded.length} -> HTTP $code")
+                        if (ok) {
+                            prefs.edit()
+                                .putString(KEY_LAST_SENT_TEXT, text)
+                                .putString(KEY_LAST_SENT_TEXT_HASH, textHash)
+                                .apply()
+                            break
+                        }
+                        if (code in 400..499 && code != 429) {
+                            break
+                        }
+                    } catch (e: Exception) {
+                        logDebug("PUSH", "err:${e.javaClass.simpleName}:${e.message}")
+                    } finally {
+                        conn?.disconnect()
+                    }
                 }
-            } catch (e: Exception) {
-                logDebug("PUSH", "err:${e.javaClass.simpleName}:${e.message}")
             } finally {
                 if (inFlightTextHash == textHash) inFlightTextHash = ""
-                conn?.disconnect()
             }
             onDone?.invoke(ok)
         }
@@ -761,9 +878,9 @@ object ClipboardSyncClient {
             onDone?.invoke(false)
             return
         }
-        val baseUrl = getBackendUrl(context)
+        val candidates = getCandidateBackendUrls(context)
         val token = getAuthToken(context)
-        if (baseUrl.isEmpty() || token.isEmpty()) {
+        if (candidates.isEmpty() || token.isEmpty()) {
             onDone?.invoke(false)
             return
         }
@@ -773,7 +890,6 @@ object ClipboardSyncClient {
 
         executor.execute {
             var ok = false
-            var conn: HttpURLConnection? = null
             try {
                 val resolvedMime = try {
                     appCtx.contentResolver.getType(uri)
@@ -851,49 +967,59 @@ object ClipboardSyncClient {
                 val suffix = "\r\n--$boundary--\r\n".toByteArray(Charsets.UTF_8)
                 val contentLength = prefix.size.toLong() + totalBytes + suffix.size.toLong()
 
-                val opened2 = try {
-                    appCtx.contentResolver.openInputStream(uri)
-                } catch (_: SecurityException) {
-                    null
-                }
-                if (opened2 == null) {
-                    onDone?.invoke(false)
-                    return@execute
-                }
-
-                conn = (URL("$baseUrl/api/v1/clipboard/push").openConnection() as HttpURLConnection).apply {
-                    requestMethod = "POST"
-                    connectTimeout = 10000
-                    readTimeout = 25000
-                    doOutput = true
-                    setFixedLengthStreamingMode(contentLength)
-                    setRequestProperty("Authorization", "Bearer $token")
-                    setRequestProperty("Content-Type", "multipart/form-data; boundary=$boundary")
-                }
-
                 val streamBuf = ByteArray(65536)
-                opened2.use { inp ->
-                    conn.outputStream.use { out ->
-                        out.write(prefix)
-                        var remaining = totalBytes
-                        while (remaining > 0L) {
-                            val toRead = minOf(streamBuf.size.toLong(), remaining).toInt()
-                            val n = inp.read(streamBuf, 0, toRead)
-                            if (n <= 0) break
-                            out.write(streamBuf, 0, n)
-                            remaining -= n
+                for (baseUrl in candidates) {
+                    val opened2 = try {
+                        appCtx.contentResolver.openInputStream(uri)
+                    } catch (_: SecurityException) {
+                        null
+                    }
+                    if (opened2 == null) {
+                        break
+                    }
+                    var conn: HttpURLConnection? = null
+                    try {
+                        val activeConn = (URL("$baseUrl/api/v1/clipboard/push").openConnection() as HttpURLConnection).apply {
+                            requestMethod = "POST"
+                            connectTimeout = 10000
+                            readTimeout = 25000
+                            doOutput = true
+                            setFixedLengthStreamingMode(contentLength)
+                            setRequestProperty("Authorization", "Bearer $token")
+                            setRequestProperty("Content-Type", "multipart/form-data; boundary=$boundary")
                         }
-                        out.write(suffix)
-                        out.flush()
+                        conn = activeConn
+                        opened2.use { inp ->
+                            activeConn.outputStream.use { out ->
+                                out.write(prefix)
+                                var remaining = totalBytes
+                                while (remaining > 0L) {
+                                    val toRead = minOf(streamBuf.size.toLong(), remaining).toInt()
+                                    val n = inp.read(streamBuf, 0, toRead)
+                                    if (n <= 0) break
+                                    out.write(streamBuf, 0, n)
+                                    remaining -= n
+                                }
+                                out.write(suffix)
+                                out.flush()
+                            }
+                        }
+                        val code = activeConn.responseCode
+                        ok = code in 200..299
+                        if (ok) {
+                            prefs.edit().putString(KEY_LAST_SENT_IMAGE_HASH, digest).apply()
+                            break
+                        }
+                        if (code in 400..499 && code != 429) {
+                            break
+                        }
+                    } catch (_: Exception) {
+                        try { opened2.close() } catch (_: Exception) {}
+                    } finally {
+                        conn?.disconnect()
                     }
                 }
-                ok = conn.responseCode in 200..299
-                if (ok) {
-                    prefs.edit().putString(KEY_LAST_SENT_IMAGE_HASH, digest).apply()
-                }
             } catch (_: Exception) {
-            } finally {
-                conn?.disconnect()
             }
             onDone?.invoke(ok)
         }
@@ -925,50 +1051,59 @@ object ClipboardSyncClient {
                 return
             }
         }
-        val baseUrl = getBackendUrl(context)
+        val candidates = getCandidateBackendUrls(context)
         val token = getAuthToken(context)
-        if (baseUrl.isEmpty() || token.isEmpty()) {
+        if (candidates.isEmpty() || token.isEmpty()) {
             onDone?.invoke(false)
             return
-        }
-        if (digest.isNotEmpty()) {
-            prefs.edit().putString(KEY_LAST_SENT_IMAGE_HASH, digest).apply()
         }
         val devId = getDeviceId(context)
         val devName = getDeviceName()
 
         executor.execute {
             var ok = false
-            var conn: HttpURLConnection? = null
-            try {
-                val boundary = "----MyServerBoundary${UUID.randomUUID().toString().replace("-", "")}"
-                conn = (URL("$baseUrl/api/v1/clipboard/push").openConnection() as HttpURLConnection).apply {
-                    requestMethod = "POST"
-                    connectTimeout = 10000
-                    readTimeout = 20000
-                    doOutput = true
-                    setRequestProperty("Authorization", "Bearer $token")
-                    setRequestProperty("Content-Type", "multipart/form-data; boundary=$boundary")
+            for (baseUrl in candidates) {
+                var conn: HttpURLConnection? = null
+                try {
+                    val boundary = "----MyServerBoundary${UUID.randomUUID().toString().replace("-", "")}"
+                    conn = (URL("$baseUrl/api/v1/clipboard/push").openConnection() as HttpURLConnection).apply {
+                        requestMethod = "POST"
+                        connectTimeout = 10000
+                        readTimeout = 20000
+                        doOutput = true
+                        setRequestProperty("Authorization", "Bearer $token")
+                        setRequestProperty("Content-Type", "multipart/form-data; boundary=$boundary")
+                    }
+                    DataOutputStream(conn.outputStream).use { out ->
+                        out.writeBytes("--$boundary\r\n")
+                        out.writeBytes("Content-Disposition: form-data; name=\"device_id\"\r\n\r\n")
+                        out.writeBytes("$devId\r\n")
+                        out.writeBytes("--$boundary\r\n")
+                        out.writeBytes("Content-Disposition: form-data; name=\"device_name\"\r\n\r\n")
+                        out.write(devName.toByteArray(Charsets.UTF_8))
+                        out.writeBytes("\r\n")
+                        out.writeBytes("--$boundary\r\n")
+                        out.writeBytes("Content-Disposition: form-data; name=\"file\"; filename=\"$filename\"\r\n")
+                        out.writeBytes("Content-Type: $mimeType\r\n\r\n")
+                        out.write(bytes)
+                        out.writeBytes("\r\n--$boundary--\r\n")
+                        out.flush()
+                    }
+                    val code = conn.responseCode
+                    ok = code in 200..299
+                    if (ok) {
+                        if (digest.isNotEmpty()) {
+                            prefs.edit().putString(KEY_LAST_SENT_IMAGE_HASH, digest).apply()
+                        }
+                        break
+                    }
+                    if (code in 400..499 && code != 429) {
+                        break
+                    }
+                } catch (_: Exception) {
+                } finally {
+                    conn?.disconnect()
                 }
-                DataOutputStream(conn.outputStream).use { out ->
-                    out.writeBytes("--$boundary\r\n")
-                    out.writeBytes("Content-Disposition: form-data; name=\"device_id\"\r\n\r\n")
-                    out.writeBytes("$devId\r\n")
-                    out.writeBytes("--$boundary\r\n")
-                    out.writeBytes("Content-Disposition: form-data; name=\"device_name\"\r\n\r\n")
-                    out.write(devName.toByteArray(Charsets.UTF_8))
-                    out.writeBytes("\r\n")
-                    out.writeBytes("--$boundary\r\n")
-                    out.writeBytes("Content-Disposition: form-data; name=\"file\"; filename=\"$filename\"\r\n")
-                    out.writeBytes("Content-Type: $mimeType\r\n\r\n")
-                    out.write(bytes)
-                    out.writeBytes("\r\n--$boundary--\r\n")
-                    out.flush()
-                }
-                ok = conn.responseCode in 200..299
-            } catch (_: Exception) {
-            } finally {
-                conn?.disconnect()
             }
             onDone?.invoke(ok)
         }

@@ -428,6 +428,41 @@ impl ServerStore {
     }
 }
 
+/// Returns `true` only for loopback, private RFC1918 (incl. EasyTier/ZeroTier private ranges),
+/// link-local, CGNAT/VPN (`100.64.0.0/10`), mDNS (`*.local`/`*.lan`), and IPv6 ULA/link-local hosts.
+/// Public WAN domains/IPs return `false` so strict TLS certificate verification is enforced.
+pub fn is_private_or_local_url(base_url: &str) -> bool {
+    let Ok(parsed) = Url::parse(base_url.trim()) else {
+        return false;
+    };
+    let Some(host_raw) = parsed.host_str() else {
+        return false;
+    };
+    let host = host_raw
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .to_ascii_lowercase();
+    if host == "localhost" || host.ends_with(".local") || host.ends_with(".lan") {
+        return true;
+    }
+    if let Ok(ip) = host.parse::<IpAddr>() {
+        return match ip {
+            IpAddr::V4(v4) => {
+                let o = v4.octets();
+                v4.is_loopback()
+                    || v4.is_private()
+                    || v4.is_link_local()
+                    || (o[0] == 100 && (64..=127).contains(&o[1]))
+            }
+            IpAddr::V6(v6) => {
+                let seg0 = v6.segments()[0];
+                v6.is_loopback() || (seg0 & 0xfe00) == 0xfc00 || (seg0 & 0xffc0) == 0xfe80
+            }
+        };
+    }
+    false
+}
+
 /// Probes a MyServer Backend instance at `/api/v1/health` and `/api/v1/auth/bootstrap-status`.
 pub async fn probe_server_connection(input: ConnectionTestInput) -> ConnectionTestResult {
     let (normalized_url, _, _) =
@@ -446,28 +481,26 @@ pub async fn probe_server_connection(input: ConnectionTestInput) -> ConnectionTe
             }
         };
 
-    let client = match Client::builder()
-        .timeout(Duration::from_secs(6))
-        .danger_accept_invalid_certs(true)
-        .build()
-    {
-        Ok(c) => c,
-        Err(e) => {
-            return ConnectionTestResult {
-                ok: false,
-                normalized_url,
-                latency_ms: None,
-                server_version: None,
-                hostname: None,
-                needs_bootstrap: None,
-                error: Some(format!("HTTP client init failed: {}", e)),
-            };
-        }
+    let Some(initial_client) = probe_client_for_url(&normalized_url) else {
+        return ConnectionTestResult {
+            ok: false,
+            normalized_url,
+            latency_ms: None,
+            server_version: None,
+            hostname: None,
+            needs_bootstrap: None,
+            error: Some("HTTP client init failed".to_string()),
+        };
     };
 
     let mut active_url = normalized_url.clone();
     let started = Instant::now();
-    let resp = match client.get(format!("{}/api/v1/health", active_url)).send().await {
+    let resp = match initial_client
+        .get(format!("{}/api/v1/health", active_url))
+        .timeout(Duration::from_secs(6))
+        .send()
+        .await
+    {
         Ok(r) => r,
         Err(primary_err) => {
             // If user entered a bare domain without explicit scheme and HTTPS failed, try HTTP fallback.
@@ -479,8 +512,23 @@ pub async fn probe_server_connection(input: ConnectionTestInput) -> ConnectionTe
                 && active_url.starts_with("https://")
             {
                 let fallback_url = active_url.replacen("https://", "http://", 1);
-                match client
+                let Some(fallback_client) = probe_client_for_url(&fallback_url) else {
+                    return ConnectionTestResult {
+                        ok: false,
+                        normalized_url: active_url.clone(),
+                        latency_ms: None,
+                        server_version: None,
+                        hostname: None,
+                        needs_bootstrap: None,
+                        error: Some(format!(
+                            "Connection failed ({}): {}",
+                            active_url, primary_err
+                        )),
+                    };
+                };
+                match fallback_client
                     .get(format!("{}/api/v1/health", fallback_url))
+                    .timeout(Duration::from_secs(6))
                     .send()
                     .await
                 {
@@ -546,13 +594,17 @@ pub async fn probe_server_connection(input: ConnectionTestInput) -> ConnectionTe
         .map(|s| s.to_string());
 
     let bs_url = format!("{}/api/v1/auth/bootstrap-status", normalized_url);
-    let needs_bootstrap = match client.get(&bs_url).send().await {
-        Ok(r) if r.status().is_success() => r
-            .json::<serde_json::Value>()
-            .await
-            .ok()
-            .and_then(|v| v.get("needs_bootstrap").and_then(|b| b.as_bool())),
-        _ => None,
+    let bs_client = probe_client_for_url(&normalized_url);
+    let needs_bootstrap = match bs_client {
+        Some(c) => match c.get(&bs_url).timeout(Duration::from_secs(6)).send().await {
+            Ok(r) if r.status().is_success() => r
+                .json::<serde_json::Value>()
+                .await
+                .ok()
+                .and_then(|v| v.get("needs_bootstrap").and_then(|b| b.as_bool())),
+            _ => None,
+        },
+        None => None,
     };
 
     ConnectionTestResult {
@@ -566,25 +618,40 @@ pub async fn probe_server_connection(input: ConnectionTestInput) -> ConnectionTe
     }
 }
 
-static PROBE_HTTP_CLIENT: OnceLock<Option<Client>> = OnceLock::new();
+static PROBE_STRICT_CLIENT: OnceLock<Option<Client>> = OnceLock::new();
+static PROBE_LAN_CLIENT: OnceLock<Option<Client>> = OnceLock::new();
 
-fn shared_probe_client() -> Option<&'static Client> {
-    PROBE_HTTP_CLIENT
-        .get_or_init(|| {
-            Client::builder()
-                .danger_accept_invalid_certs(true)
-                .pool_max_idle_per_host(2)
-                .build()
-                .ok()
-        })
-        .as_ref()
+fn probe_client_for_url(base_url: &str) -> Option<&'static Client> {
+    if is_private_or_local_url(base_url) {
+        PROBE_LAN_CLIENT
+            .get_or_init(|| {
+                Client::builder()
+                    .redirect(reqwest::redirect::Policy::none())
+                    .danger_accept_invalid_certs(true)
+                    .pool_max_idle_per_host(2)
+                    .build()
+                    .ok()
+            })
+            .as_ref()
+    } else {
+        PROBE_STRICT_CLIENT
+            .get_or_init(|| {
+                Client::builder()
+                    .redirect(reqwest::redirect::Policy::none())
+                    .danger_accept_invalid_certs(false)
+                    .pool_max_idle_per_host(2)
+                    .build()
+                    .ok()
+            })
+            .as_ref()
+    }
 }
 
 async fn probe_route_health(base_url: &str, timeout_ms: u64) -> (bool, Option<u64>) {
-    let Some(client) = shared_probe_client() else {
+    let clean = base_url.trim_end_matches('/');
+    let Some(client) = probe_client_for_url(clean) else {
         return (false, None);
     };
-    let clean = base_url.trim_end_matches('/');
     let started = Instant::now();
     match client
         .get(format!("{}/api/v1/health", clean))
@@ -726,5 +793,23 @@ mod tests {
         assert!(parsed.auto_failover);
         assert_eq!(parsed.route_preference, "auto");
         assert!(parsed.secondary_base_url.is_none());
+    }
+
+    #[test]
+    fn classifies_private_and_wan_urls_for_tls() {
+        assert!(is_private_or_local_url("https://localhost:8080"));
+        assert!(is_private_or_local_url("https://127.0.0.1:8080"));
+        assert!(is_private_or_local_url("https://192.168.1.50:8080"));
+        assert!(is_private_or_local_url("https://10.126.126.5:8080"));
+        assert!(is_private_or_local_url("https://172.16.0.10:8080"));
+        assert!(is_private_or_local_url("https://100.64.0.1:8080"));
+        assert!(is_private_or_local_url("https://nas.local:8080"));
+        assert!(is_private_or_local_url("https://nas.lan:8080"));
+        assert!(is_private_or_local_url("https://[::1]:8080"));
+        assert!(is_private_or_local_url("https://[fd00::1]:8080"));
+        assert!(is_private_or_local_url("https://[fe80::1]:8080"));
+        assert!(!is_private_or_local_url("https://nas.example.com"));
+        assert!(!is_private_or_local_url("https://1.1.1.1"));
+        assert!(!is_private_or_local_url("not-a-url"));
     }
 }

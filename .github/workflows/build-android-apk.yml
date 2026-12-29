@@ -137,25 +137,36 @@ jobs:
           fi
 
           APP_VER="$(node -p "require('./package.json').version")"
+          PROFILE="${{ inputs.build_profile || 'release' }}"
           TARGET="${{ inputs.android_target || 'aarch64' }}"
           OUT_APK="dist-apk/MyServer-Android-v${APP_VER}-${TARGET}.apk"
           ALIGNED_APK="/tmp/myserver-aligned.apk"
+          KEYSTORE_FILE="/tmp/myserver-release.keystore"
+          trap 'rm -f "${KEYSTORE_FILE}" "${ALIGNED_APK}"' EXIT
 
           "${ZIPALIGN}" -f -p 4 "${RAW_APK}" "${ALIGNED_APK}"
 
-          KEYSTORE_FILE="/tmp/myserver-release.keystore"
-          if [ -n "${KEYSTORE_B64}" ]; then
-            echo "${KEYSTORE_B64}" | base64 --decode > "${KEYSTORE_FILE}"
-            KS_PASS="${KEYSTORE_PASS}"
-            K_ALIAS="${KEY_ALIAS}"
-            K_PASS="${KEY_PASS:-${KEYSTORE_PASS}}"
-          else
-            # Reuse persistent project release keystore so every future update installs in-place without uninstalling!
-            cp android-overlay/myserver-android-release.p12 "${KEYSTORE_FILE}"
-            KS_PASS="myserver-android-keystore"
-            K_ALIAS="myserver"
-            K_PASS="myserver-android-keystore"
+          if [ -z "${KEYSTORE_B64}" ] || [ -z "${KEYSTORE_PASS}" ] || [ -z "${KEY_ALIAS}" ] || [ -z "${KEY_PASS}" ]; then
+            if [ "${PROFILE}" = "release" ]; then
+              MISSING=()
+              [ -z "${KEYSTORE_B64}" ] && MISSING+=("ANDROID_KEYSTORE_BASE64")
+              [ -z "${KEYSTORE_PASS}" ] && MISSING+=("ANDROID_KEYSTORE_PASSWORD")
+              [ -z "${KEY_ALIAS}" ] && MISSING+=("ANDROID_KEY_ALIAS")
+              [ -z "${KEY_PASS}" ] && MISSING+=("ANDROID_KEY_PASSWORD")
+              echo "::error title=Missing signing secrets::Release APK build aborted. Unset secrets: ${MISSING[*]}" >&2
+              exit 1
+            fi
+            echo "Debug build without release keystore secrets; keeping Gradle debug-signed APK."
+            cp "${ALIGNED_APK}" "${OUT_APK}"
+            ls -lh "${OUT_APK}"
+            exit 0
           fi
+
+          echo "${KEYSTORE_B64}" | base64 --decode > "${KEYSTORE_FILE}"
+          chmod 600 "${KEYSTORE_FILE}"
+          KS_PASS="${KEYSTORE_PASS}"
+          K_ALIAS="${KEY_ALIAS}"
+          K_PASS="${KEY_PASS}"
 
           "${APKSIGNER}" sign \
             --ks "${KEYSTORE_FILE}" \

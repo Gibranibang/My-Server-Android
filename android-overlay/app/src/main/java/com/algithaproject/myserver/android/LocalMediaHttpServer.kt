@@ -51,6 +51,11 @@ object LocalMediaHttpServer {
 
     private var workerPool: ExecutorService? = null
 
+    fun getBoundPort(): Int {
+        val srv = serverSocket ?: return -1
+        return if (!srv.isClosed && srv.isBound) srv.localPort else -1
+    }
+
     private fun generateTokenHex(): String {
         val bytes = ByteArray(16)
         rng.nextBytes(bytes)

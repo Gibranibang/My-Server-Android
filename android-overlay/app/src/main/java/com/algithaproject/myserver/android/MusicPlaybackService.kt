@@ -383,10 +383,13 @@ class MusicPlaybackService : Service() {
                 artCache.put(artKey, bmp)
             }
             if (seq == artFetchSeq && bmp != null && !bmp.isRecycled && curKey.isNotEmpty()) {
-                curBitmap = bmp
-                curArtCacheKey = artKey
-                updateMediaMetadata()
-                postOrUpdateNotification()
+                mainHandler.post {
+                    if (!isRunning || seq != artFetchSeq || bmp.isRecycled || curKey.isEmpty()) return@post
+                    curBitmap = bmp
+                    curArtCacheKey = artKey
+                    updateMediaMetadata()
+                    postOrUpdateNotification()
+                }
             }
         }
     }
