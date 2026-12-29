@@ -1356,7 +1356,7 @@ async fn run_client_loop(
     let mut ice_servers = fetch_ice_servers(&base_url, &cfg.auth_token).await;
     let ws_url = http_to_ws_url(&base_url, &cfg.auth_token, &cfg.device_id, &cfg.device_name)?;
 
-    let (ws_stream, _) = connect_ws_tls_flexible(&ws_url).await?;
+    let ws_stream = connect_ws_tls_flexible(&ws_url).await?;
     let (mut ws_write, mut ws_read) = ws_stream.split();
 
     let hello = SignalingMessage::Hello {
