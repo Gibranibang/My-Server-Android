@@ -38,6 +38,10 @@ object ScrcpyShizukuHost {
     var activeMode: String = "none"
         private set
 
+    @Volatile
+    var lastError: String = ""
+        private set
+
     fun isTurboAvailable(): Boolean {
         return PrivilegedBridge.isShizukuAuthorized() || PrivilegedBridge.isRootAvailable()
     }
@@ -64,10 +68,16 @@ object ScrcpyShizukuHost {
             val actualHex = digest.digest().joinToString("") { "%02x".format(it) }
             if (!actualHex.equals(SCRCPY_SERVER_SHA256, ignoreCase = true)) {
                 outFile.delete()
+                lastError = "scrcpy-server SHA-256 mismatch"
                 return null
             }
+            try {
+                outFile.setReadable(true, false)
+            } catch (_: Throwable) {
+            }
             outFile
-        } catch (_: Throwable) {
+        } catch (t: Throwable) {
+            lastError = "extract scrcpy-server failed: ${t.message ?: t.javaClass.simpleName}"
             null
         }
     }
@@ -83,8 +93,10 @@ object ScrcpyShizukuHost {
         val serverPath = jarFile.absolutePath
 
         if (!ScreenStreamHostBridge.startHost(hostConfigJson)) {
+            lastError = "Rust host engine failed to start"
             return false
         }
+        lastError = ""
 
         val cmd = buildString {
             append("CLASSPATH=").append(serverPath)
@@ -145,6 +157,7 @@ object ScrcpyShizukuHost {
             }
         }
         if (!connected) {
+            lastError = "scrcpy-server LocalSocket timed out"
             stop()
             return
         }

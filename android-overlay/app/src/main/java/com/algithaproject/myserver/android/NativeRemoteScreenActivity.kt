@@ -1301,8 +1301,21 @@ class NativeRemoteScreenActivity : AppCompatActivity() {
                     statusBanner.text = "Stream ended: $reason"
                 }
                 else -> {
-                    statusPill.text = "CONNECTING"
+                    val lastErr = obj.optString("last_error", "")
+                    statusPill.text = when (state) {
+                        "offer_sent" -> "OFFER"
+                        "ice_checking" -> "ICE"
+                        else -> "CONNECTING"
+                    }
                     updatePillTone(statusPill, COLOR_BLUE, COLOR_ACCENT_INK)
+                    statusBanner.visibility = View.VISIBLE
+                    statusBanner.text = when {
+                        lastErr.isNotBlank() -> "$state: $lastErr"
+                        state == "offer_sent" -> "Offer sent, waiting for Host SDP answer..."
+                        state == "ice_checking" -> "Answer received, checking direct ICE/UDP path..."
+                        state == "negotiating" -> "Creating WebRTC offer..."
+                        else -> "Negotiating secure WebRTC stream ($state)..."
+                    }
                 }
             }
 

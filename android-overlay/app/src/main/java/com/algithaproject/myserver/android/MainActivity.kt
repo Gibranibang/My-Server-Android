@@ -5281,6 +5281,7 @@ class MainActivity : TauriActivity() {
                     put("accessibilityConnected", ScreenControlAccessibilityService.isServiceConnected)
                     put("secureFlagWarning", ScreenCaptureService.secureFlagWarning)
                     put("thermalThrottled", ScreenCaptureService.thermalThrottled)
+                    put("scrcpyLastError", ScrcpyShizukuHost.lastError)
                     put("hostState", hostStateObj)
                 }.toString()
             } catch (_: Throwable) {

@@ -18628,11 +18628,11 @@
                   <h2 class="t-heading" id="lblSettingsUpdateTitle" style="margin:0; font-size:15px;">App &amp; Backend Updates</h2>
                 </div>
               </div>
-              <span class="status-pill neutral mono" id="androidAppVersionChip">v1.8.10</span>
+              <span class="status-pill neutral mono" id="androidAppVersionChip">v1.8.11</span>
             </div>
             <div class="sheet-field-group">
               <div class="sheet-field-head">
-                <div class="switch-info"><strong>MyServer Android</strong><span id="androidAppUpdateDetail">Installed: v1.8.10</span></div>
+                <div class="switch-info"><strong>MyServer Android</strong><span id="androidAppUpdateDetail">Installed: v1.8.11</span></div>
               </div>
               <div id="androidAppUpdateBtns" class="settings-btn-flex-row">
                 <button type="button" class="btn-sm primary" onclick="checkAndroidAppUpdate()">Check Update</button>
@@ -19588,7 +19588,7 @@
             </span>
             <div style="display:flex;flex-direction:column;gap:2px;min-width:0;">
               <strong id="androidUpdatePromptHeading">My-Server Android</strong>
-              <span class="t-meta" id="androidUpdatePromptMeta">Installed v1.8.10</span>
+              <span class="t-meta" id="androidUpdatePromptMeta">Installed v1.8.11</span>
             </div>
           </div>
           <div class="t-meta" id="androidUpdatePromptNotes" style="line-height:1.48;white-space:pre-line;">A new version of My-Server Android is ready to install.</div>
@@ -36750,7 +36750,7 @@
         device_name: osLabel,
         device_type: devType,
         app_version: (typeof getInstalledAndroidAppVersion === 'function' && getInstalledAndroidAppVersion())
-          || (typeof FALLBACK_ANDROID_APP_VERSION !== 'undefined' ? FALLBACK_ANDROID_APP_VERSION : '1.8.10'),
+          || (typeof FALLBACK_ANDROID_APP_VERSION !== 'undefined' ? FALLBACK_ANDROID_APP_VERSION : '1.8.11'),
         channel: 'web_session',
         browser_name: nativeDevId ? 'MyServer App' : browser,
         device_fingerprint: computeCrossBrowserDeviceFingerprint(),
@@ -44999,7 +44999,7 @@
       } catch (_) {}
     };
 
-    const FALLBACK_ANDROID_APP_VERSION = '1.8.10';
+    const FALLBACK_ANDROID_APP_VERSION = '1.8.11';
     const AUTO_CHECK_UPDATE_KEY = 'myserver_auto_check_update_v1';
     const AUTO_UPDATE_TS_ANDROID_KEY = 'myserver_auto_update_ts_android_v2';
     const AUTO_UPDATE_TS_BACKEND_KEY = 'myserver_auto_update_ts_backend_v2';

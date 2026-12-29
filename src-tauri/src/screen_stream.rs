@@ -1128,6 +1128,10 @@ async fn send_offer_for_session(
             .send(WsMessage::Text(json.into()))
             .await
             .map_err(|e| format!("Failed to send SDP offer: {e}"))?;
+        if let Ok(mut s) = state.lock() {
+            s.state = "offer_sent".to_string();
+            s.updated_at_ms = now_unix_ms();
+        }
     }
     Ok(rtc_sess)
 }
@@ -1160,6 +1164,11 @@ async fn run_client_loop(
     };
     if let Ok(text) = hello.to_json() {
         let _ = ws_write.send(WsMessage::Text(text.into())).await;
+        if let Ok(mut s) = state.lock() {
+            s.state = "ws_connected".to_string();
+            s.last_error = None;
+            s.updated_at_ms = now_unix_ms();
+        }
     }
 
     let req = SignalingMessage::SessionRequest {
@@ -1417,11 +1426,36 @@ async fn run_client_loop(
                                 if session_id.as_deref() == Some(sid.as_str()) || session_id.is_none() {
                                     if let Some(rtc) = active_rtc.as_mut() {
                                         if let Some(pending) = rtc.pending_offer.take() {
-                                            if let Ok(answer) = SdpAnswer::from_sdp_string(&sdp) {
-                                                let _ = rtc.rtc.sdp_api().accept_answer(pending, answer);
-                                                let _ = rtc
-                                                    .drain_outputs(&video_ring, &audio_ring, &state)
-                                                    .await;
+                                            match SdpAnswer::from_sdp_string(&sdp) {
+                                                Ok(answer) => {
+                                                    match rtc.rtc.sdp_api().accept_answer(pending, answer) {
+                                                        Ok(_) => {
+                                                            if let Ok(mut s) = state.lock() {
+                                                                s.state = "ice_checking".to_string();
+                                                                s.last_error = None;
+                                                                s.updated_at_ms = now_unix_ms();
+                                                            }
+                                                            let _ = rtc.rtc.handle_input(Input::Timeout(Instant::now()));
+                                                            let _ = rtc
+                                                                .drain_outputs(&video_ring, &audio_ring, &state)
+                                                                .await;
+                                                        }
+                                                        Err(e) => {
+                                                            update_state_str(
+                                                                &state,
+                                                                "error",
+                                                                Some(format!("accept_answer failed: {e}")),
+                                                            );
+                                                        }
+                                                    }
+                                                }
+                                                Err(e) => {
+                                                    update_state_str(
+                                                        &state,
+                                                        "error",
+                                                        Some(format!("invalid SDP answer: {e}")),
+                                                    );
+                                                }
                                             }
                                         }
                                     }
@@ -2182,6 +2216,11 @@ async fn run_host_loop(
     };
     if let Ok(text) = hello.to_json() {
         let _ = ws_write.send(WsMessage::Text(text.into())).await;
+        if let Ok(mut s) = state.lock() {
+            s.state = "ws_connected".to_string();
+            s.last_error = None;
+            s.updated_at_ms = now_unix_ms();
+        }
     }
 
     let mut active_rtc: Option<ActiveHostRtc> = None;
@@ -2296,23 +2335,39 @@ async fn run_host_loop(
                 if let Ok(sig) = SignalingMessage::from_json(&text) {
                     match sig {
                         SignalingMessage::SdpOffer { session_id, sdp } => {
-                            if let Ok((mut host_rtc, answer_sdp)) =
-                                ActiveHostRtc::accept_offer(session_id.clone(), &sdp, &cfg.local_ips, &ice_servers).await
-                            {
-                                host_rtc.drain_outputs(&input_queue, &state).await;
-                                let reply = SignalingMessage::SdpAnswer {
-                                    session_id: session_id.clone(),
-                                    sdp: answer_sdp,
-                                };
-                                if let Ok(t) = reply.to_json() {
-                                    let _ = ws_write.send(WsMessage::Text(t.into())).await;
+                            match ActiveHostRtc::accept_offer(session_id.clone(), &sdp, &cfg.local_ips, &ice_servers).await {
+                                Ok((mut host_rtc, answer_sdp)) => {
+                                    let reply = SignalingMessage::SdpAnswer {
+                                        session_id: session_id.clone(),
+                                        sdp: answer_sdp,
+                                    };
+                                    if let Ok(t) = reply.to_json() {
+                                        let _ = ws_write.send(WsMessage::Text(t.into())).await;
+                                    }
+                                    let _ = host_rtc.rtc.handle_input(Input::Timeout(Instant::now()));
+                                    host_rtc.drain_outputs(&input_queue, &state).await;
+                                    if let Ok(mut s) = state.lock() {
+                                        s.session_id = Some(session_id);
+                                        s.state = "connecting".to_string();
+                                        s.last_error = None;
+                                        s.updated_at_ms = now_unix_ms();
+                                    }
+                                    active_rtc = Some(host_rtc);
                                 }
-                                if let Ok(mut s) = state.lock() {
-                                    s.session_id = Some(session_id);
-                                    s.state = "connecting".to_string();
-                                    s.updated_at_ms = now_unix_ms();
+                                Err(err) => {
+                                    if let Ok(mut s) = state.lock() {
+                                        s.last_error = Some(err.clone());
+                                        s.updated_at_ms = now_unix_ms();
+                                    }
+                                    let ereply = SignalingMessage::Error {
+                                        code: "android_host_init_failed".to_string(),
+                                        message: err,
+                                        session_id: Some(session_id),
+                                    };
+                                    if let Ok(t) = ereply.to_json() {
+                                        let _ = ws_write.send(WsMessage::Text(t.into())).await;
+                                    }
                                 }
-                                active_rtc = Some(host_rtc);
                             }
                         }
                         SignalingMessage::IceCandidate { candidate, .. } => {
