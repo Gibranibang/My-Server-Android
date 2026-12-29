@@ -5303,6 +5303,7 @@ class MainActivity : TauriActivity() {
                 val enriched = obj.toString()
 
                 if (!preferStandard && ScrcpyShizukuHost.isTurboAvailable()) {
+                    ScrcpyShizukuHost.onStateChanged = { notifyScreenHostStatusChanged() }
                     val ok = ScrcpyShizukuHost.start(activity.applicationContext, enriched)
                     if (ok) {
                         notifyScreenHostStatusChanged()

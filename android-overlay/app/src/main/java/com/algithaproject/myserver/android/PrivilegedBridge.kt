@@ -132,6 +132,36 @@ object PrivilegedBridge {
         }
     }
 
+    /**
+     * Spawns a long-running privileged daemon (such as scrcpy-server) WITHOUT a 5-second timeout.
+     * Caller owns the returned Process and must call destroyForcibly() when stopping.
+     */
+    fun spawnPrivilegedProcess(mode: String, cmd: String): Process? {
+        return when (mode) {
+            MODE_ROOT -> try {
+                Runtime.getRuntime().exec(arrayOf("su", "-c", cmd))
+            } catch (_: Throwable) {
+                null
+            }
+            MODE_SHIZUKU -> {
+                if (!isShizukuAuthorized()) return null
+                try {
+                    val method = Shizuku::class.java.getDeclaredMethod(
+                        "newProcess",
+                        Array<String>::class.java,
+                        Array<String>::class.java,
+                        String::class.java
+                    )
+                    method.isAccessible = true
+                    method.invoke(null, arrayOf("sh", "-c", cmd), null, null) as? Process
+                } catch (_: Throwable) {
+                    null
+                }
+            }
+            else -> null
+        }
+    }
+
     fun runShellCommandOutput(mode: String, cmd: String): String? {
         return when (mode) {
             MODE_ROOT -> {

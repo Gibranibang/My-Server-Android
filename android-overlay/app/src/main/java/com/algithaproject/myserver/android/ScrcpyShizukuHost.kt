@@ -28,11 +28,17 @@ object ScrcpyShizukuHost {
     private const val SOCKET_NAME = "myserver_scrcpy_stream"
 
     private val running = AtomicBoolean(false)
+    private var serverProc: Process? = null
     private var videoSocket: LocalSocket? = null
+    private var audioSocket: LocalSocket? = null
     private var controlSocket: LocalSocket? = null
     private var controlOut: DataOutputStream? = null
     private var readerThread: Thread? = null
+    private var audioThread: Thread? = null
     private var inputThread: Thread? = null
+
+    @Volatile
+    var onStateChanged: (() -> Unit)? = null
 
     @Volatile
     var activeMode: String = "none"
@@ -118,10 +124,34 @@ object ScrcpyShizukuHost {
 
         running.set(true)
         activeMode = execMode
+        try { onStateChanged?.invoke() } catch (_: Throwable) {}
+
+        val proc = PrivilegedBridge.spawnPrivilegedProcess(execMode, cmd)
+        if (proc == null) {
+            lastError = "Failed to spawn scrcpy-server via $execMode"
+            running.set(false)
+            activeMode = "none"
+            ScreenStreamHostBridge.stopHost()
+            try { onStateChanged?.invoke() } catch (_: Throwable) {}
+            return false
+        }
+        serverProc = proc
 
         Thread({
             try {
-                PrivilegedBridge.runShellCommand(execMode, cmd)
+                val errOut = proc.errorStream.bufferedReader().readText().trim()
+                val code = proc.waitFor()
+                if (running.get()) {
+                    lastError = if (errOut.isNotEmpty()) {
+                        errOut.lineSequence().lastOrNull()?.take(180) ?: "scrcpy-server exited ($code)"
+                    } else {
+                        "scrcpy-server exited ($code)"
+                    }
+                }
+            } catch (t: Throwable) {
+                if (running.get() && lastError.isEmpty()) {
+                    lastError = "scrcpy-server error: ${t.message ?: t.javaClass.simpleName}"
+                }
             } finally {
                 if (running.get()) {
                     stop()
@@ -144,7 +174,7 @@ object ScrcpyShizukuHost {
 
     private fun connectAndPumpVideo() {
         var connected = false
-        for (attempt in 0 until 25) {
+        for (attempt in 0 until 40) {
             if (!running.get()) return
             try {
                 val vs = LocalSocket()
@@ -157,7 +187,7 @@ object ScrcpyShizukuHost {
             }
         }
         if (!connected) {
-            lastError = "scrcpy-server LocalSocket timed out"
+            if (lastError.isEmpty()) lastError = "scrcpy-server LocalSocket timed out"
             stop()
             return
         }
@@ -165,9 +195,18 @@ object ScrcpyShizukuHost {
         try {
             val vs = videoSocket ?: return
             val dis = DataInputStream(vs.inputStream)
-            // Skip dummy byte + codec id + width/height header
+            // Dummy byte sent on the first socket (videoSocket) when send_dummy_byte=true
             dis.readByte()
-            // Best-effort control socket attach
+
+            // scrcpy-server tunnel_forward socket order with audio=true & control=true:
+            // 1) videoSocket  2) audioSocket  3) controlSocket
+            try {
+                val asock = LocalSocket()
+                asock.connect(LocalSocketAddress("scrcpy_00001337", LocalSocketAddress.Namespace.ABSTRACT))
+                audioSocket = asock
+                startAudioPump(asock)
+            } catch (_: Throwable) {
+            }
             try {
                 val cs = LocalSocket()
                 cs.connect(LocalSocketAddress("scrcpy_00001337", LocalSocketAddress.Namespace.ABSTRACT))
@@ -192,9 +231,34 @@ object ScrcpyShizukuHost {
                 val isKey = (ptsAndFlags and (1L shl 62)) != 0L
                 ScreenStreamHostBridge.pushVideoFrame(data, isKey || isConfig)
             }
-        } catch (_: Throwable) {
+        } catch (t: Throwable) {
+            if (running.get() && lastError.isEmpty()) {
+                lastError = "video stream closed: ${t.message ?: t.javaClass.simpleName}"
+            }
         } finally {
             if (running.get()) stop()
+        }
+    }
+
+    private fun startAudioPump(sock: LocalSocket) {
+        audioThread = Thread({
+            try {
+                val adis = DataInputStream(sock.inputStream)
+                // Audio header: codec_id u32
+                adis.readInt()
+                while (running.get()) {
+                    adis.readLong() // ptsAndFlags
+                    val len = adis.readInt()
+                    if (len <= 0 || len > 512 * 1024) continue
+                    val data = ByteArray(len)
+                    adis.readFully(data)
+                    ScreenStreamHostBridge.pushAudioPacket(data)
+                }
+            } catch (_: Throwable) {
+            }
+        }, "MyServer-ScrcpyAudio").apply {
+            isDaemon = true
+            start()
         }
     }
 
@@ -252,20 +316,20 @@ object ScrcpyShizukuHost {
     fun stop() {
         if (!running.getAndSet(false)) return
         activeMode = "none"
-        try {
-            controlSocket?.close()
-        } catch (_: Throwable) {
-        }
+        try { serverProc?.destroyForcibly() } catch (_: Throwable) {}
+        serverProc = null
+        try { controlSocket?.close() } catch (_: Throwable) {}
         controlSocket = null
         controlOut = null
-        try {
-            videoSocket?.close()
-        } catch (_: Throwable) {
-        }
+        try { audioSocket?.close() } catch (_: Throwable) {}
+        audioSocket = null
+        try { videoSocket?.close() } catch (_: Throwable) {}
         videoSocket = null
         ScreenStreamHostBridge.stopHost()
+        try { onStateChanged?.invoke() } catch (_: Throwable) {}
         try {
             readerThread?.join(200L)
+            audioThread?.join(200L)
             inputThread?.join(200L)
         } catch (_: Throwable) {
         }
