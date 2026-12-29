@@ -158,7 +158,18 @@ jobs:
             fi
             echo "Debug build without release keystore secrets; keeping Gradle debug-signed APK."
             cp "${ALIGNED_APK}" "${OUT_APK}"
-            ls -lh "${OUT_APK}"
+            APK_SHA256="$(sha256sum "${OUT_APK}" | awk '{print $1}')"
+            cat > dist-apk/android_manifest.json <<EOF
+          {
+            "version": "${APP_VER}",
+            "tag": "v${APP_VER}",
+            "apk_name": "MyServer-Android-v${APP_VER}-${TARGET}.apk",
+            "sha256": "sha256:${APK_SHA256}",
+            "download_url": "https://github.com/Gibranibang/My-Server-Android/releases/download/v${APP_VER}/MyServer-Android-v${APP_VER}-${TARGET}.apk",
+            "html_url": "https://github.com/Gibranibang/My-Server-Android/releases/tag/v${APP_VER}"
+          }
+          EOF
+            ls -lh "${OUT_APK}" dist-apk/android_manifest.json
             exit 0
           fi
 
@@ -180,18 +191,33 @@ jobs:
             "${ALIGNED_APK}"
 
           "${APKSIGNER}" verify --verbose "${OUT_APK}"
-          ls -lh "${OUT_APK}"
+          APK_SHA256="$(sha256sum "${OUT_APK}" | awk '{print $1}')"
+          cat > dist-apk/android_manifest.json <<EOF
+          {
+            "version": "${APP_VER}",
+            "tag": "v${APP_VER}",
+            "apk_name": "MyServer-Android-v${APP_VER}-${TARGET}.apk",
+            "sha256": "sha256:${APK_SHA256}",
+            "download_url": "https://github.com/Gibranibang/My-Server-Android/releases/download/v${APP_VER}/MyServer-Android-v${APP_VER}-${TARGET}.apk",
+            "html_url": "https://github.com/Gibranibang/My-Server-Android/releases/tag/v${APP_VER}"
+          }
+          EOF
+          ls -lh "${OUT_APK}" dist-apk/android_manifest.json
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: myserver-android-apk
-          path: dist-apk/*.apk
+          path: |
+            dist-apk/*.apk
+            dist-apk/android_manifest.json
           if-no-files-found: error
 
       - name: Publish GitHub Release on tag
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          files: dist-apk/*.apk
+          files: |
+            dist-apk/*.apk
+            dist-apk/android_manifest.json
           generate_release_notes: true

@@ -168,6 +168,210 @@ async fn screen_stream_notify_network_change(
     ))
 }
 
+#[tauri::command]
+async fn check_android_app_update() -> Result<serde_json::Value, String> {
+    let manifest_url = "https://github.com/Gibranibang/My-Server-Android/releases/latest/download/android_manifest.json";
+    let latest_url = "https://github.com/Gibranibang/My-Server-Android/releases/latest";
+    let api_url = "https://api.github.com/repos/Gibranibang/My-Server-Android/releases/latest";
+
+    let client = reqwest::Client::builder()
+        .user_agent("MyServer-Android-Updater")
+        .timeout(std::time::Duration::from_secs(12))
+        .build()
+        .map_err(|e| format!("HTTP client error: {e}"))?;
+
+    // 1) Preferred: rate-limit-free release manifest on github.com
+    if let Ok(resp) = client.get(manifest_url).send().await {
+        if resp.status().is_success() {
+            if let Ok(val) = resp.json::<serde_json::Value>().await {
+                let raw_ver = val
+                    .get("version")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .trim();
+                let raw_tag = val
+                    .get("tag")
+                    .or_else(|| val.get("tag_name"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .trim();
+                let tag = if !raw_tag.is_empty() {
+                    raw_tag.to_string()
+                } else if !raw_ver.is_empty() {
+                    format!("v{}", raw_ver.trim_start_matches('v'))
+                } else {
+                    String::new()
+                };
+                let ver = if !raw_ver.is_empty() {
+                    raw_ver.trim_start_matches('v').to_string()
+                } else {
+                    tag.trim_start_matches('v').to_string()
+                };
+                if !tag.is_empty() {
+                    let apk_name = val
+                        .get("apk_name")
+                        .and_then(|v| v.as_str())
+                        .filter(|s| !s.trim().is_empty())
+                        .map(|s| s.to_string())
+                        .unwrap_or_else(|| format!("MyServer-Android-{tag}-aarch64.apk"));
+                    let download_url = val
+                        .get("download_url")
+                        .and_then(|v| v.as_str())
+                        .filter(|s| !s.trim().is_empty())
+                        .map(|s| s.to_string())
+                        .unwrap_or_else(|| {
+                            format!(
+                                "https://github.com/Gibranibang/My-Server-Android/releases/download/{tag}/{apk_name}"
+                            )
+                        });
+                    let html_url = val
+                        .get("html_url")
+                        .and_then(|v| v.as_str())
+                        .filter(|s| !s.trim().is_empty())
+                        .map(|s| s.to_string())
+                        .unwrap_or_else(|| {
+                            format!(
+                                "https://github.com/Gibranibang/My-Server-Android/releases/tag/{tag}"
+                            )
+                        });
+                    let sha256 = val
+                        .get("sha256")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_string();
+                    let notes = val
+                        .get("notes")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_string();
+                    return Ok(serde_json::json!({
+                        "ok": true,
+                        "source": "manifest",
+                        "tag_name": tag,
+                        "version": ver,
+                        "apk_name": apk_name,
+                        "download_url": download_url,
+                        "sha256": sha256,
+                        "html_url": html_url,
+                        "notes": notes
+                    }));
+                }
+            }
+        }
+    }
+
+    // 2) Fallback: rate-limit-free redirect header from github.com/releases/latest
+    if let Ok(no_redir) = reqwest::Client::builder()
+        .user_agent("MyServer-Android-Updater")
+        .timeout(std::time::Duration::from_secs(12))
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+    {
+        if let Ok(resp) = no_redir.get(latest_url).send().await {
+            if resp.status().is_redirection() {
+                if let Some(loc) = resp.headers().get(reqwest::header::LOCATION) {
+                    if let Ok(loc_str) = loc.to_str() {
+                        if let Some(tag_raw) = loc_str.rsplit("/tag/").next() {
+                            let tag = tag_raw
+                                .split(['?', '#'])
+                                .next()
+                                .unwrap_or("")
+                                .trim()
+                                .to_string();
+                            if !tag.is_empty() && tag != loc_str {
+                                let ver = tag.trim_start_matches('v').to_string();
+                                let apk_name = format!("MyServer-Android-v{ver}-aarch64.apk");
+                                let download_url = format!(
+                                    "https://github.com/Gibranibang/My-Server-Android/releases/download/{tag}/{apk_name}"
+                                );
+                                let html_url = format!(
+                                    "https://github.com/Gibranibang/My-Server-Android/releases/tag/{tag}"
+                                );
+                                return Ok(serde_json::json!({
+                                    "ok": true,
+                                    "source": "redirect",
+                                    "tag_name": tag,
+                                    "version": ver,
+                                    "apk_name": apk_name,
+                                    "download_url": download_url,
+                                    "sha256": "",
+                                    "html_url": html_url,
+                                    "notes": ""
+                                }));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 3) Last fallback: GitHub REST API
+    let resp = client
+        .get(api_url)
+        .header(reqwest::header::ACCEPT, "application/vnd.github+json")
+        .send()
+        .await
+        .map_err(|e| format!("Network error checking updates: {e}"))?;
+    let status = resp.status();
+    if status.as_u16() == 403 || status.as_u16() == 429 {
+        return Err("GitHub API rate limit exceeded. Try again shortly.".to_string());
+    }
+    if !status.is_success() {
+        return Err(format!("HTTP {}", status.as_u16()));
+    }
+    let rel: serde_json::Value = resp
+        .json()
+        .await
+        .map_err(|e| format!("Invalid update response: {e}"))?;
+    let tag = rel
+        .get("tag_name")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let ver = tag.trim_start_matches('v').to_string();
+    let html_url = rel
+        .get("html_url")
+        .and_then(|v| v.as_str())
+        .unwrap_or("https://github.com/Gibranibang/My-Server-Android/releases/latest")
+        .to_string();
+    let notes = rel
+        .get("body")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let mut apk_name = format!("MyServer-Android-{tag}.apk");
+    let mut download_url = html_url.clone();
+    let mut sha256 = String::new();
+    if let Some(assets) = rel.get("assets").and_then(|v| v.as_array()) {
+        for a in assets {
+            let name = a.get("name").and_then(|v| v.as_str()).unwrap_or("");
+            if name.ends_with(".apk") {
+                apk_name = name.to_string();
+                if let Some(u) = a.get("browser_download_url").and_then(|v| v.as_str()) {
+                    download_url = u.to_string();
+                }
+                if let Some(d) = a.get("digest").and_then(|v| v.as_str()) {
+                    sha256 = d.to_string();
+                }
+                break;
+            }
+        }
+    }
+    Ok(serde_json::json!({
+        "ok": true,
+        "source": "api",
+        "tag_name": tag,
+        "version": ver,
+        "apk_name": apk_name,
+        "download_url": download_url,
+        "sha256": sha256,
+        "html_url": html_url,
+        "notes": notes
+    }))
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -206,6 +410,7 @@ pub fn run() {
             set_server_route_preference,
             screen_stream_client_status,
             screen_stream_notify_network_change,
+            check_android_app_update,
         ])
         .run(tauri::generate_context!())
         .expect("error while running MyServer Android");
