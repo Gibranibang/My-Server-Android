@@ -1325,7 +1325,7 @@ impl ActiveClientRtc {
         if !force && now_ms.saturating_sub(self.last_keyframe_req_ms) < KEYFRAME_COOLDOWN_MS {
             return false;
         }
-        if let Some(writer) = self.rtc.writer(self.video_mid) {
+        if let Some(mut writer) = self.rtc.writer(self.video_mid) {
             if writer.is_request_keyframe_possible(kind) {
                 let ok = writer.request_keyframe(None, kind).is_ok();
                 if ok {
