@@ -1,0 +1,1758 @@
+//! Native Android Screen Stream client core (100% Rust, `str0m` 0.14 WebRTC).
+//!
+//! Architecture:
+//! - Signaling over My-Server Backend WebSocket (`/api/v1/screen-stream/ws`) following
+//!   the active LAN/WAN server route resolved by `ServerStore` + `route_cache`.
+//! - Multi-candidate ICE discovery: Direct LAN -> ZeroTier / STUN P2P WAN -> Optional TURN Relay.
+//! - Zero third-party mesh daemons outside ZeroTier; no OpenSSL dependencies.
+//! - Automatic ICE restart + signaling reconnection on Wi-Fi <-> 5G network handover.
+//! - Bounded drop-oldest ring buffers passing Annex-B H.264 video NALs and Opus audio packets
+//!   across JNI into Kotlin (`NativeRemoteScreenActivity.kt`).
+//! - Guaranteed `InputEvent::ReleaseAll` cleanup on disconnect, handover, and shutdown.
+
+use crate::proxy::CachedRoute;
+use crate::servers::{is_private_or_local_url, resolve_server_route, ServerStore};
+use futures_util::{SinkExt, StreamExt};
+use myserver_stream_proto::input::{InputEvent, InputPacket};
+use myserver_stream_proto::security::PermissionMode;
+use myserver_stream_proto::signaling::{
+    IceServerEntry, MonitorInfo, PlatformKind, SignalingMessage, TargetKind,
+};
+use myserver_stream_proto::telemetry::{RouteTier, StreamStatsSnapshot};
+use myserver_stream_proto::PROTOCOL_VERSION;
+use rand::RngCore;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::collections::{HashMap, VecDeque};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use str0m::change::{SdpAnswer, SdpPendingOffer};
+use str0m::channel::ChannelId;
+use str0m::media::{Direction, KeyframeRequestKind, MediaKind, Mid};
+use str0m::net::{Protocol, Receive};
+use str0m::{Candidate, Event, IceConnectionState, Input, Output, Rtc};
+use tokio::net::UdpSocket as TokioUdpSocket;
+use tokio::sync::{mpsc, RwLock};
+use tokio_tungstenite::connect_async;
+use tokio_tungstenite::tungstenite::Message as WsMessage;
+use url::Url;
+
+pub const VIDEO_RING_CAPACITY: usize = 16;
+pub const AUDIO_RING_CAPACITY: usize = 24;
+pub const VIDEO_FLAG_KEYFRAME: u32 = 1 << 0;
+pub const VIDEO_FLAG_CODEC_CONFIG: u32 = 1 << 1;
+const KEYFRAME_COOLDOWN_MS: u64 = 250;
+const STUN_MAGIC_COOKIE: u32 = 0x2112_A442;
+const STUN_BINDING_REQUEST: u16 = 0x0001;
+const STUN_BINDING_RESPONSE: u16 = 0x0101;
+const STUN_ATTR_XOR_MAPPED_ADDRESS: u16 = 0x0020;
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScreenClientConfig {
+    #[serde(default)]
+    pub backend_origin: String,
+    pub auth_token: String,
+    pub device_id: String,
+    #[serde(default = "default_device_name")]
+    pub device_name: String,
+    pub host_device_id: String,
+    #[serde(default)]
+    pub host_device_name: String,
+    #[serde(default = "default_mode")]
+    pub mode: String,
+    #[serde(default)]
+    pub guest_ticket: Option<String>,
+    #[serde(default)]
+    pub pin_code: Option<String>,
+    #[serde(default)]
+    pub local_ips: Vec<String>,
+}
+
+fn default_device_name() -> String {
+    "My-Server Android".to_string()
+}
+
+fn default_mode() -> String {
+    "control".to_string()
+}
+
+impl ScreenClientConfig {
+    fn permission_mode(&self) -> PermissionMode {
+        if self.mode.eq_ignore_ascii_case("view_only") {
+            PermissionMode::ViewOnly
+        } else {
+            PermissionMode::Control
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ClientSessionSnapshot {
+    pub active: bool,
+    pub state: String,
+    pub session_id: Option<String>,
+    pub host_device_id: String,
+    pub host_device_name: String,
+    pub route_tier: RouteTier,
+    pub fps: f32,
+    pub net_rtt_ms: f32,
+    pub jitter_ms: f32,
+    pub packet_loss_pct: f32,
+    pub capture_ms: f32,
+    pub encode_ms: f32,
+    pub bitrate_kbps: u32,
+    pub dropped_frames: u64,
+    pub active_codec: String,
+    pub active_gpu: String,
+    pub monitors: Vec<MonitorInfo>,
+    pub last_error: Option<String>,
+    pub updated_at_ms: u64,
+}
+
+impl Default for ClientSessionSnapshot {
+    fn default() -> Self {
+        Self {
+            active: false,
+            state: "idle".to_string(),
+            session_id: None,
+            host_device_id: String::new(),
+            host_device_name: String::new(),
+            route_tier: RouteTier::Unknown,
+            fps: 0.0,
+            net_rtt_ms: 0.0,
+            jitter_ms: 0.0,
+            packet_loss_pct: 0.0,
+            capture_ms: 0.0,
+            encode_ms: 0.0,
+            bitrate_kbps: 0,
+            dropped_frames: 0,
+            active_codec: "H.264".to_string(),
+            active_gpu: String::new(),
+            monitors: Vec::new(),
+            last_error: None,
+            updated_at_ms: now_unix_ms(),
+        }
+    }
+}
+
+#[derive(Debug)]
+pub struct MediaRingBuffer {
+    capacity: usize,
+    is_video: bool,
+    inner: Mutex<RingInner>,
+}
+
+#[derive(Debug)]
+struct RingInner {
+    queue: VecDeque<Vec<u8>>,
+    dropped: u64,
+    needs_keyframe: bool,
+}
+
+impl MediaRingBuffer {
+    pub fn new(capacity: usize, is_video: bool) -> Self {
+        Self {
+            capacity: capacity.max(2),
+            is_video,
+            inner: Mutex::new(RingInner {
+                queue: VecDeque::with_capacity(capacity.max(2)),
+                dropped: 0,
+                needs_keyframe: false,
+            }),
+        }
+    }
+
+    pub fn push(&self, chunk: Vec<u8>) {
+        if let Ok(mut guard) = self.inner.lock() {
+            while guard.queue.len() >= self.capacity {
+                guard.queue.pop_front();
+                guard.dropped = guard.dropped.saturating_add(1);
+                if self.is_video {
+                    guard.needs_keyframe = true;
+                }
+            }
+            guard.queue.push_back(chunk);
+        }
+    }
+
+    pub fn pop(&self) -> Option<Vec<u8>> {
+        self.inner.lock().ok().and_then(|mut g| g.queue.pop_front())
+    }
+
+    pub fn clear(&self) {
+        if let Ok(mut guard) = self.inner.lock() {
+            guard.queue.clear();
+            guard.needs_keyframe = false;
+        }
+    }
+
+    pub fn dropped_count(&self) -> u64 {
+        self.inner.lock().map(|g| g.dropped).unwrap_or(0)
+    }
+
+    pub fn take_needs_keyframe(&self) -> bool {
+        if let Ok(mut guard) = self.inner.lock() {
+            let val = guard.needs_keyframe;
+            guard.needs_keyframe = false;
+            val
+        } else {
+            false
+        }
+    }
+
+    #[cfg(test)]
+    pub fn len(&self) -> usize {
+        self.inner.lock().map(|g| g.queue.len()).unwrap_or(0)
+    }
+}
+
+/// Packs a video frame for JNI transfer: `[8B pts_us BE][4B flags BE][payload...]`.
+pub fn pack_video_chunk(pts_us: u64, flags: u32, payload: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(12 + payload.len());
+    out.extend_from_slice(&pts_us.to_be_bytes());
+    out.extend_from_slice(&flags.to_be_bytes());
+    out.extend_from_slice(payload);
+    out
+}
+
+/// Packs an audio packet for JNI transfer: `[8B pts_us BE][payload...]`.
+pub fn pack_audio_chunk(pts_us: u64, payload: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(8 + payload.len());
+    out.extend_from_slice(&pts_us.to_be_bytes());
+    out.extend_from_slice(payload);
+    out
+}
+
+/// Scans Annex-B H.264 start codes (`00 00 01` / `00 00 00 01`) to detect SPS/PPS and IDR NALs.
+pub fn inspect_h264_nal_flags(data: &[u8]) -> u32 {
+    let mut flags = 0u32;
+    let len = data.len();
+    let mut i = 0usize;
+    while i + 3 < len {
+        let start_len = if data[i] == 0 && data[i + 1] == 0 && data[i + 2] == 1 {
+            3usize
+        } else if i + 4 < len
+            && data[i] == 0
+            && data[i + 1] == 0
+            && data[i + 2] == 0
+            && data[i + 3] == 1
+        {
+            4usize
+        } else {
+            i += 1;
+            continue;
+        };
+
+        let nal_pos = i + start_len;
+        if nal_pos < len {
+            let nal_type = data[nal_pos] & 0x1F;
+            if nal_type == 5 {
+                flags |= VIDEO_FLAG_KEYFRAME;
+            } else if nal_type == 7 || nal_type == 8 {
+                flags |= VIDEO_FLAG_CODEC_CONFIG;
+            }
+        }
+        i = nal_pos + 1;
+    }
+    flags
+}
+
+enum ClientCmd {
+    SendInput(Vec<u8>),
+    ReleaseAll,
+    SelectMonitor(String),
+    RequestKeyframe,
+    NetworkChanged {
+        local_ips: Vec<String>,
+        reason: String,
+    },
+    Stop,
+}
+
+struct SessionHandle {
+    cmd_tx: mpsc::UnboundedSender<ClientCmd>,
+    video_ring: Arc<MediaRingBuffer>,
+    audio_ring: Arc<MediaRingBuffer>,
+    state: Arc<Mutex<ClientSessionSnapshot>>,
+}
+
+struct ScreenStreamRuntime {
+    servers: Mutex<Option<Arc<RwLock<ServerStore>>>>,
+    route_cache: Mutex<Option<Arc<RwLock<HashMap<String, CachedRoute>>>>>,
+    active_session: Mutex<Option<SessionHandle>>,
+    tokio_rt: Mutex<Option<tokio::runtime::Runtime>>,
+}
+
+static RUNTIME: OnceLock<Arc<ScreenStreamRuntime>> = OnceLock::new();
+
+fn runtime() -> Arc<ScreenStreamRuntime> {
+    RUNTIME
+        .get_or_init(|| {
+            Arc::new(ScreenStreamRuntime {
+                servers: Mutex::new(None),
+                route_cache: Mutex::new(None),
+                active_session: Mutex::new(None),
+                tokio_rt: Mutex::new(None),
+            })
+        })
+        .clone()
+}
+
+pub fn init_runtime(
+    servers: Arc<RwLock<ServerStore>>,
+    route_cache: Arc<RwLock<HashMap<String, CachedRoute>>>,
+) {
+    let rt = runtime();
+    if let Ok(mut g) = rt.servers.lock() {
+        *g = Some(servers);
+    }
+    if let Ok(mut g) = rt.route_cache.lock() {
+        *g = Some(route_cache);
+    }
+}
+
+fn spawn_client_task(fut: impl std::future::Future<Output = ()> + Send + 'static) {
+    let rt = runtime();
+    let mut rt_guard = match rt.tokio_rt.lock() {
+        Ok(g) => g,
+        Err(_) => return,
+    };
+    if rt_guard.is_none() {
+        let built = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .thread_name("myserver-screen-rtc")
+            .build();
+        if let Ok(r) = built {
+            *rt_guard = Some(r);
+        }
+    }
+    if let Some(handle) = rt_guard.as_ref() {
+        handle.spawn(fut);
+    }
+}
+
+pub fn start_client(cfg: ScreenClientConfig) -> Result<(), String> {
+    if cfg.auth_token.trim().is_empty() {
+        return Err("Missing auth token for screen stream.".to_string());
+    }
+    if cfg.host_device_id.trim().is_empty() {
+        return Err("Missing host_device_id for screen stream.".to_string());
+    }
+    stop_client();
+
+    let video_ring = Arc::new(MediaRingBuffer::new(VIDEO_RING_CAPACITY, true));
+    let audio_ring = Arc::new(MediaRingBuffer::new(AUDIO_RING_CAPACITY, false));
+    let mut initial = ClientSessionSnapshot::default();
+    initial.active = true;
+    initial.state = "connecting".to_string();
+    initial.host_device_id = cfg.host_device_id.clone();
+    initial.host_device_name = if cfg.host_device_name.trim().is_empty() {
+        cfg.host_device_id.clone()
+    } else {
+        cfg.host_device_name.clone()
+    };
+    let state = Arc::new(Mutex::new(initial));
+    let (cmd_tx, cmd_rx) = mpsc::unbounded_channel::<ClientCmd>();
+
+    let handle = SessionHandle {
+        cmd_tx,
+        video_ring: Arc::clone(&video_ring),
+        audio_ring: Arc::clone(&audio_ring),
+        state: Arc::clone(&state),
+    };
+
+    if let Ok(mut g) = runtime().active_session.lock() {
+        *g = Some(handle);
+    }
+
+    let video_clone = Arc::clone(&video_ring);
+    let audio_clone = Arc::clone(&audio_ring);
+    let state_clone = Arc::clone(&state);
+    spawn_client_task(async move {
+        let res = run_client_loop(cfg, cmd_rx, video_clone, audio_clone, Arc::clone(&state_clone))
+            .await;
+        if let Ok(mut s) = state_clone.lock() {
+            s.active = false;
+            if let Err(err) = res {
+                if s.last_error.is_none() {
+                    s.last_error = Some(err);
+                }
+                s.state = "error".to_string();
+            } else if s.state != "error" && s.state != "revoked" && s.state != "declined" {
+                s.state = "idle".to_string();
+            }
+            s.updated_at_ms = now_unix_ms();
+        }
+    });
+
+    Ok(())
+}
+
+pub fn stop_client() {
+    let prev = runtime().active_session.lock().ok().and_then(|mut g| g.take());
+    if let Some(handle) = prev {
+        let _ = handle.cmd_tx.send(ClientCmd::ReleaseAll);
+        let _ = handle.cmd_tx.send(ClientCmd::Stop);
+        handle.video_ring.clear();
+        handle.audio_ring.clear();
+        if let Ok(mut s) = handle.state.lock() {
+            s.active = false;
+            s.state = "idle".to_string();
+            s.updated_at_ms = now_unix_ms();
+        }
+    }
+}
+
+pub fn notify_network_changed(local_ips: Vec<String>, reason: String) -> bool {
+    let rt = runtime();
+    let guard = match rt.active_session.lock() {
+        Ok(g) => g,
+        Err(_) => return false,
+    };
+    if let Some(handle) = guard.as_ref() {
+        handle
+            .cmd_tx
+            .send(ClientCmd::NetworkChanged { local_ips, reason })
+            .is_ok()
+    } else {
+        false
+    }
+}
+
+pub fn send_input_packet(bytes: Vec<u8>) -> bool {
+    let rt = runtime();
+    let guard = match rt.active_session.lock() {
+        Ok(g) => g,
+        Err(_) => return false,
+    };
+    if let Some(handle) = guard.as_ref() {
+        handle.cmd_tx.send(ClientCmd::SendInput(bytes)).is_ok()
+    } else {
+        false
+    }
+}
+
+pub fn release_all_inputs() -> bool {
+    let rt = runtime();
+    let guard = match rt.active_session.lock() {
+        Ok(g) => g,
+        Err(_) => return false,
+    };
+    if let Some(handle) = guard.as_ref() {
+        handle.cmd_tx.send(ClientCmd::ReleaseAll).is_ok()
+    } else {
+        false
+    }
+}
+
+pub fn select_monitor(monitor_id: String) -> bool {
+    let rt = runtime();
+    let guard = match rt.active_session.lock() {
+        Ok(g) => g,
+        Err(_) => return false,
+    };
+    if let Some(handle) = guard.as_ref() {
+        handle
+            .cmd_tx
+            .send(ClientCmd::SelectMonitor(monitor_id))
+            .is_ok()
+    } else {
+        false
+    }
+}
+
+pub fn request_keyframe() -> bool {
+    let rt = runtime();
+    let guard = match rt.active_session.lock() {
+        Ok(g) => g,
+        Err(_) => return false,
+    };
+    if let Some(handle) = guard.as_ref() {
+        handle.cmd_tx.send(ClientCmd::RequestKeyframe).is_ok()
+    } else {
+        false
+    }
+}
+
+pub fn poll_video_frame() -> Option<Vec<u8>> {
+    let rt = runtime();
+    let ring = rt
+        .active_session
+        .lock()
+        .ok()
+        .and_then(|g| g.as_ref().map(|h| Arc::clone(&h.video_ring)))?;
+    ring.pop()
+}
+
+pub fn poll_audio_packet() -> Option<Vec<u8>> {
+    let rt = runtime();
+    let ring = rt
+        .active_session
+        .lock()
+        .ok()
+        .and_then(|g| g.as_ref().map(|h| Arc::clone(&h.audio_ring)))?;
+    ring.pop()
+}
+
+pub fn get_state_snapshot() -> ClientSessionSnapshot {
+    let rt = runtime();
+    let guard = match rt.active_session.lock() {
+        Ok(g) => g,
+        Err(_) => return ClientSessionSnapshot::default(),
+    };
+    if let Some(handle) = guard.as_ref() {
+        if let Ok(mut s) = handle.state.lock() {
+            s.dropped_frames = handle.video_ring.dropped_count();
+            return s.clone();
+        }
+    }
+    ClientSessionSnapshot::default()
+}
+
+pub fn get_state_json() -> String {
+    serde_json::to_string(&get_state_snapshot()).unwrap_or_else(|_| "{}".to_string())
+}
+
+fn now_unix_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+fn is_loopback_origin(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return true;
+    }
+    if let Ok(url) = Url::parse(trimmed) {
+        if let Some(host) = url.host_str() {
+            let lower = host.to_ascii_lowercase();
+            return lower == "127.0.0.1" || lower == "localhost" || lower == "::1" || lower == "[::1]";
+        }
+    }
+    false
+}
+
+/// Resolves the active real LAN/WAN server base URL (bypassing Android's 127.0.0.1 WebView proxy).
+pub async fn resolve_signaling_base_url(configured_origin: &str) -> String {
+    let trimmed = configured_origin.trim().trim_end_matches('/');
+    if !is_loopback_origin(trimmed) {
+        return trimmed.to_string();
+    }
+
+    let (servers_opt, cache_opt) = {
+        let rt = runtime();
+        let s = rt.servers.lock().ok().and_then(|g| g.clone());
+        let c = rt.route_cache.lock().ok().and_then(|g| g.clone());
+        (s, c)
+    };
+
+    if let Some(servers) = servers_opt {
+        let active_opt = {
+            let store = servers.read().await;
+            store.get_active()
+        };
+        if let Some(profile) = active_opt {
+            if let Some(ref cache_arc) = cache_opt {
+                let cached = {
+                    let cache = cache_arc.read().await;
+                    cache.get(&profile.id).cloned()
+                };
+                if let Some(entry) = cached {
+                    if !entry.base_url.trim().is_empty() {
+                        return entry.base_url.trim_end_matches('/').to_string();
+                    }
+                }
+            }
+            if let Some(ref ab) = profile.active_base_url {
+                if !ab.trim().is_empty() {
+                    return ab.trim_end_matches('/').to_string();
+                }
+            }
+            let resolved = resolve_server_route(&profile).await;
+            if !resolved.active_base_url.trim().is_empty() {
+                if let Some(ref cache_arc) = cache_opt {
+                    let mut cache = cache_arc.write().await;
+                    cache.insert(
+                        resolved.server_id.clone(),
+                        CachedRoute {
+                            route_name: resolved.active_route.clone(),
+                            base_url: resolved.active_base_url.clone(),
+                            checked_at: Instant::now(),
+                        },
+                    );
+                }
+                return resolved.active_base_url.trim_end_matches('/').to_string();
+            }
+            return profile.base_url.trim_end_matches('/').to_string();
+        }
+    }
+
+    trimmed.to_string()
+}
+
+pub fn http_to_ws_url(
+    http_base: &str,
+    token: &str,
+    device_id: &str,
+    device_name: &str,
+) -> Result<String, String> {
+    let trimmed = http_base.trim().trim_end_matches('/');
+    if trimmed.is_empty() {
+        return Err("Empty signaling base URL.".to_string());
+    }
+    let ws_base = if let Some(rest) = trimmed.strip_prefix("https://") {
+        format!("wss://{rest}")
+    } else if let Some(rest) = trimmed.strip_prefix("http://") {
+        format!("ws://{rest}")
+    } else if trimmed.starts_with("wss://") || trimmed.starts_with("ws://") {
+        trimmed.to_string()
+    } else {
+        format!("wss://{trimmed}")
+    };
+
+    let mut url = Url::parse(&format!("{ws_base}/api/v1/screen-stream/ws"))
+        .map_err(|e| format!("Invalid signaling WS URL '{ws_base}': {e}"))?;
+    {
+        let mut q = url.query_pairs_mut();
+        q.append_pair("token", token);
+        q.append_pair("device_id", device_id);
+        q.append_pair("device_name", device_name);
+        q.append_pair("platform", "android");
+        q.append_pair("role", "client");
+    }
+    Ok(url.to_string())
+}
+
+fn is_rfc1918(ip: Ipv4Addr) -> bool {
+    let o = ip.octets();
+    o[0] == 10
+        || (o[0] == 172 && (16..=31).contains(&o[1]))
+        || (o[0] == 192 && o[1] == 168)
+}
+
+fn is_cgnat_or_zerotier(ip: Ipv4Addr) -> bool {
+    let o = ip.octets();
+    o[0] == 100 && (64..=127).contains(&o[1])
+}
+
+/// Classifies the active ICE route tier (strictly LAN / ZeroTier-STUN P2P / TURN Relay).
+pub fn classify_route_tier(local: IpAddr, remote: IpAddr, is_relayed: bool) -> RouteTier {
+    if is_relayed {
+        return RouteTier::Relay;
+    }
+    match (local, remote) {
+        (IpAddr::V4(l), IpAddr::V4(r)) => {
+            if is_cgnat_or_zerotier(l) || is_cgnat_or_zerotier(r) {
+                return RouteTier::P2p;
+            }
+            if is_rfc1918(l) && is_rfc1918(r) {
+                let lo = l.octets();
+                let ro = r.octets();
+                if lo[0] == ro[0] && lo[1] == ro[1] && lo[2] == ro[2] {
+                    return RouteTier::Lan;
+                }
+                return RouteTier::P2p;
+            }
+            RouteTier::P2p
+        }
+        (IpAddr::V6(l), IpAddr::V6(r)) => {
+            if l.is_unique_local() && r.is_unique_local() {
+                RouteTier::Lan
+            } else {
+                RouteTier::P2p
+            }
+        }
+        _ => RouteTier::P2p,
+    }
+}
+
+pub fn build_stun_binding_request(tx_id: [u8; 12]) -> [u8; 20] {
+    let mut pkt = [0u8; 20];
+    pkt[0..2].copy_from_slice(&STUN_BINDING_REQUEST.to_be_bytes());
+    pkt[2..4].copy_from_slice(&0u16.to_be_bytes());
+    pkt[4..8].copy_from_slice(&STUN_MAGIC_COOKIE.to_be_bytes());
+    pkt[8..20].copy_from_slice(&tx_id);
+    pkt
+}
+
+pub fn parse_stun_xor_mapped_addr(packet: &[u8], expected_tx_id: &[u8; 12]) -> Option<SocketAddr> {
+    if packet.len() < 20 {
+        return None;
+    }
+    let msg_type = u16::from_be_bytes([packet[0], packet[1]]);
+    let msg_len = u16::from_be_bytes([packet[2], packet[3]]) as usize;
+    let cookie = u32::from_be_bytes([packet[4], packet[5], packet[6], packet[7]]);
+    if msg_type != STUN_BINDING_RESPONSE || cookie != STUN_MAGIC_COOKIE {
+        return None;
+    }
+    if &packet[8..20] != expected_tx_id {
+        return None;
+    }
+    let end = (20 + msg_len).min(packet.len());
+    let mut pos = 20usize;
+    while pos + 4 <= end {
+        let attr_type = u16::from_be_bytes([packet[pos], packet[pos + 1]]);
+        let attr_len = u16::from_be_bytes([packet[pos + 2], packet[pos + 3]]) as usize;
+        pos += 4;
+        if pos + attr_len > end {
+            break;
+        }
+        if attr_type == STUN_ATTR_XOR_MAPPED_ADDRESS && attr_len >= 8 {
+            let family = packet[pos + 1];
+            let xport = u16::from_be_bytes([packet[pos + 2], packet[pos + 3]]);
+            let port = xport ^ ((STUN_MAGIC_COOKIE >> 16) as u16);
+            if family == 0x01 {
+                let xip = u32::from_be_bytes([
+                    packet[pos + 4],
+                    packet[pos + 5],
+                    packet[pos + 6],
+                    packet[pos + 7],
+                ]);
+                let ip = Ipv4Addr::from(xip ^ STUN_MAGIC_COOKIE);
+                return Some(SocketAddr::new(IpAddr::V4(ip), port));
+            }
+        }
+        pos += (attr_len + 3) & !3;
+    }
+    None
+}
+
+fn probe_udp_ipv4(target: &str) -> Option<Ipv4Addr> {
+    let sock = UdpSocket::bind("0.0.0.0:0").ok()?;
+    let _ = sock.connect(target);
+    match sock.local_addr().ok()?.ip() {
+        IpAddr::V4(v4) if !v4.is_loopback() && !v4.is_link_local() && !v4.is_unspecified() => {
+            Some(v4)
+        }
+        _ => None,
+    }
+}
+
+fn collect_candidate_ipv4s(extra_ips: &[String]) -> Vec<Ipv4Addr> {
+    let mut out = Vec::new();
+    for raw in extra_ips {
+        if let Ok(ip) = raw.trim().parse::<Ipv4Addr>() {
+            if !ip.is_loopback() && !ip.is_link_local() && !ip.is_unspecified() && !out.contains(&ip)
+            {
+                out.push(ip);
+            }
+        }
+    }
+    for target in ["8.8.8.8:53", "100.64.0.1:53", "192.168.1.1:53"] {
+        if let Some(ip) = probe_udp_ipv4(target) {
+            if !out.contains(&ip) {
+                out.push(ip);
+            }
+        }
+    }
+    if out.is_empty() {
+        out.push(Ipv4Addr::LOCALHOST);
+    }
+    out
+}
+
+async fn fetch_ice_servers(http_base_url: &str, token: &str) -> Vec<IceServerEntry> {
+    let url = format!(
+        "{}/api/v1/screen-stream/ice-config",
+        http_base_url.trim_end_matches('/')
+    );
+    let mut builder = reqwest::Client::builder().timeout(Duration::from_secs(5));
+    if is_private_or_local_url(http_base_url) {
+        builder = builder.danger_accept_invalid_certs(true);
+    }
+    let Ok(client) = builder.build() else {
+        return Vec::new();
+    };
+    let Ok(resp) = client.get(&url).bearer_auth(token).send().await else {
+        return Vec::new();
+    };
+    if !resp.status().is_success() {
+        return Vec::new();
+    }
+    #[derive(Deserialize)]
+    struct IceResp {
+        #[serde(default)]
+        ice_servers: Vec<IceServerEntry>,
+    }
+    resp.json::<IceResp>()
+        .await
+        .map(|r| r.ice_servers)
+        .unwrap_or_default()
+}
+
+async fn discover_stun_reflexive_addr(
+    udp: &TokioUdpSocket,
+    ice_servers: &[IceServerEntry],
+) -> Option<SocketAddr> {
+    for entry in ice_servers {
+        for raw_url in &entry.urls {
+            let trimmed = raw_url.trim();
+            let host_port = match trimmed.strip_prefix("stun:") {
+                Some(hp) => hp,
+                None => continue,
+            };
+            let target_str = if host_port.contains(':') {
+                host_port.to_string()
+            } else {
+                format!("{host_port}:3478")
+            };
+            let Ok(mut addrs) = tokio::net::lookup_host(&target_str).await else {
+                continue;
+            };
+            let stun_addr = match addrs.find(|a| a.is_ipv4()) {
+                Some(a) => a,
+                None => continue,
+            };
+            let mut tx_id = [0u8; 12];
+            rand::rngs::OsRng.fill_bytes(&mut tx_id);
+            let req = build_stun_binding_request(tx_id);
+            if udp.send_to(&req, stun_addr).await.is_err() {
+                continue;
+            }
+            let mut buf = [0u8; 256];
+            if let Ok(Ok((n, _src))) =
+                tokio::time::timeout(Duration::from_millis(800), udp.recv_from(&mut buf)).await
+            {
+                if let Some(mapped) = parse_stun_xor_mapped_addr(&buf[..n], &tx_id) {
+                    return Some(mapped);
+                }
+            }
+        }
+    }
+    None
+}
+
+struct ActiveClientRtc {
+    rtc: Rtc,
+    udp: TokioUdpSocket,
+    pending_offer: Option<SdpPendingOffer>,
+    video_mid: Mid,
+    audio_mid: Mid,
+    input_cid: ChannelId,
+    telemetry_cid: ChannelId,
+    input_open: bool,
+    connected: bool,
+    last_keyframe_req_ms: u64,
+    next_deadline: Instant,
+    started_at: Instant,
+    seq: u32,
+}
+
+impl ActiveClientRtc {
+    async fn create(
+        local_ips: &[String],
+        ice_servers: &[IceServerEntry],
+    ) -> Result<(Self, String), String> {
+        let udp = TokioUdpSocket::bind("0.0.0.0:0")
+            .await
+            .map_err(|e| format!("Failed to bind UDP socket: {e}"))?;
+        let local_port = udp
+            .local_addr()
+            .map_err(|e| format!("Failed to inspect UDP local_addr: {e}"))?
+            .port();
+
+        let now = Instant::now();
+        let mut rtc = Rtc::builder().build(now);
+
+        let discovered = collect_candidate_ipv4s(local_ips);
+        for ip in &discovered {
+            let addr = SocketAddr::new(IpAddr::V4(*ip), local_port);
+            if let Ok(cand) = Candidate::host(addr, "udp") {
+                rtc.add_local_candidate(cand);
+            }
+        }
+
+        if let Some(mapped) = discover_stun_reflexive_addr(&udp, ice_servers).await {
+            let base_ip = discovered.first().copied().unwrap_or(Ipv4Addr::UNSPECIFIED);
+            let base = SocketAddr::new(IpAddr::V4(base_ip), local_port);
+            if let Ok(srflx) = Candidate::server_reflexive(mapped, base, "udp") {
+                rtc.add_local_candidate(srflx);
+            }
+        }
+
+        let mut change = rtc.sdp_api();
+        let video_mid = change.add_media(MediaKind::Video, Direction::RecvOnly, None, None, None);
+        let audio_mid = change.add_media(MediaKind::Audio, Direction::RecvOnly, None, None, None);
+        let input_cid = change.add_channel("input".into());
+        let telemetry_cid = change.add_channel("telemetry".into());
+        let (offer, pending) = change
+            .apply()
+            .ok_or_else(|| "str0m failed to generate initial SDP offer.".to_string())?;
+
+        Ok((
+            Self {
+                rtc,
+                udp,
+                pending_offer: Some(pending),
+                video_mid,
+                audio_mid,
+                input_cid,
+                telemetry_cid,
+                input_open: false,
+                connected: false,
+                last_keyframe_req_ms: 0,
+                next_deadline: now + Duration::from_millis(20),
+                started_at: now,
+                seq: 1,
+            },
+            offer.to_sdp_string(),
+        ))
+    }
+
+    fn next_seq(&mut self) -> u32 {
+        let s = self.seq;
+        self.seq = self.seq.wrapping_add(1).max(1);
+        s
+    }
+
+    async fn send_release_all(&mut self) {
+        if !self.input_open {
+            return;
+        }
+        let seq = self.next_seq();
+        if let Ok(bytes) = InputPacket::new(seq, InputEvent::ReleaseAll).encode() {
+            if let Some(mut ch) = self.rtc.channel(self.input_cid) {
+                let _ = ch.write(true, &bytes);
+            }
+            let _ = self.drain_outputs_only_tx().await;
+        }
+    }
+
+    async fn drain_outputs_only_tx(&mut self) -> Result<(), String> {
+        loop {
+            match self.rtc.poll_output() {
+                Ok(Output::Timeout(deadline)) => {
+                    self.next_deadline = deadline;
+                    break;
+                }
+                Ok(Output::Transmit(tx)) => {
+                    let _ = self.udp.send_to(&tx.contents, tx.destination).await;
+                }
+                Ok(Output::Event(_)) => {}
+                Err(e) => return Err(format!("str0m poll_output error: {e}")),
+            }
+        }
+        Ok(())
+    }
+
+    async fn drain_outputs(
+        &mut self,
+        video_ring: &Arc<MediaRingBuffer>,
+        audio_ring: &Arc<MediaRingBuffer>,
+        state: &Arc<Mutex<ClientSessionSnapshot>>,
+    ) -> Result<(), String> {
+        loop {
+            match self.rtc.poll_output() {
+                Ok(Output::Timeout(deadline)) => {
+                    self.next_deadline = deadline;
+                    break;
+                }
+                Ok(Output::Transmit(tx)) => {
+                    let _ = self.udp.send_to(&tx.contents, tx.destination).await;
+                }
+                Ok(Output::Event(ev)) => {
+                    self.handle_event(ev, video_ring, audio_ring, state);
+                }
+                Err(e) => {
+                    return Err(format!("str0m poll_output error: {e}"));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn handle_event(
+        &mut self,
+        event: Event,
+        video_ring: &Arc<MediaRingBuffer>,
+        audio_ring: &Arc<MediaRingBuffer>,
+        state: &Arc<Mutex<ClientSessionSnapshot>>,
+    ) {
+        let now_ms = now_unix_ms();
+        match event {
+            Event::IceConnectionStateChange(ice_state) => match ice_state {
+                IceConnectionState::Connected | IceConnectionState::Completed => {
+                    self.connected = true;
+                    if let Ok(mut s) = state.lock() {
+                        s.state = "streaming".to_string();
+                        s.last_error = None;
+                        s.updated_at_ms = now_ms;
+                    }
+                    self.maybe_request_keyframe(KeyframeRequestKind::Pli, now_ms, true);
+                }
+                IceConnectionState::Disconnected => {
+                    self.connected = false;
+                    if let Ok(mut s) = state.lock() {
+                        if s.state == "streaming" {
+                            s.state = "recovering".to_string();
+                        }
+                        s.updated_at_ms = now_ms;
+                    }
+                }
+                IceConnectionState::New | IceConnectionState::Checking => {}
+            },
+            Event::ChannelOpen(cid, label) => {
+                if cid == self.input_cid || label.eq_ignore_ascii_case("input") {
+                    self.input_cid = cid;
+                    self.input_open = true;
+                } else if cid == self.telemetry_cid
+                    || label.eq_ignore_ascii_case("telemetry")
+                    || label.eq_ignore_ascii_case("stats")
+                {
+                    self.telemetry_cid = cid;
+                }
+            }
+            Event::ChannelClose(cid) => {
+                if cid == self.input_cid {
+                    self.input_open = false;
+                }
+            }
+            Event::ChannelData(data) => {
+                if data.id == self.telemetry_cid && !data.binary {
+                    if let Ok(text) = std::str::from_utf8(&data.data) {
+                        if let Ok(snap) = serde_json::from_str::<StreamStatsSnapshot>(text) {
+                            if let Ok(mut s) = state.lock() {
+                                s.capture_ms = snap.capture_ms;
+                                s.encode_ms = snap.encode_ms;
+                                s.bitrate_kbps = snap.bitrate_kbps;
+                                s.active_codec = snap.active_codec;
+                                s.active_gpu = snap.active_gpu;
+                                if snap.fps > 0.0 {
+                                    s.fps = snap.fps;
+                                }
+                                if snap.net_rtt_ms > 0.0 {
+                                    s.net_rtt_ms = snap.net_rtt_ms;
+                                }
+                                s.jitter_ms = snap.jitter_ms;
+                                s.packet_loss_pct = snap.packet_loss_pct;
+                                if snap.route_tier != RouteTier::Unknown {
+                                    s.route_tier = snap.route_tier;
+                                }
+                                s.updated_at_ms = now_ms;
+                            }
+                        }
+                    }
+                }
+            }
+            Event::MediaData(data) => {
+                let pts_us = self.started_at.elapsed().as_micros() as u64;
+                if data.mid == self.video_mid {
+                    let flags = inspect_h264_nal_flags(&data.data);
+                    let packed = pack_video_chunk(pts_us, flags, &data.data);
+                    video_ring.push(packed);
+                    let ring_needs_kf = video_ring.take_needs_keyframe();
+                    if !data.contiguous || ring_needs_kf {
+                        if let Some(mut writer) = self.rtc.writer(data.mid) {
+                            if writer.is_request_keyframe_possible(KeyframeRequestKind::Pli)
+                                && now_ms.saturating_sub(self.last_keyframe_req_ms)
+                                    >= KEYFRAME_COOLDOWN_MS
+                            {
+                                let _ = writer.request_keyframe(data.rid, KeyframeRequestKind::Pli);
+                                self.last_keyframe_req_ms = now_ms;
+                            }
+                        }
+                    }
+                } else if data.mid == self.audio_mid {
+                    let packed = pack_audio_chunk(pts_us, &data.data);
+                    audio_ring.push(packed);
+                }
+            }
+            Event::PeerStats(stats) => {
+                if let Some(rtt) = stats.rtt {
+                    if let Ok(mut s) = state.lock() {
+                        s.net_rtt_ms = rtt.as_secs_f32() * 1000.0;
+                        s.updated_at_ms = now_ms;
+                    }
+                }
+            }
+            Event::MediaIngressStats(ingress) => {
+                if let Ok(mut s) = state.lock() {
+                    if let Some(loss) = ingress.loss {
+                        s.packet_loss_pct = (loss * 100.0).clamp(0.0, 100.0);
+                    }
+                    s.updated_at_ms = now_ms;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn maybe_request_keyframe(&mut self, kind: KeyframeRequestKind, now_ms: u64, force: bool) {
+        if !force && now_ms.saturating_sub(self.last_keyframe_req_ms) < KEYFRAME_COOLDOWN_MS {
+            return;
+        }
+        if let Some(mut writer) = self.rtc.writer(self.video_mid) {
+            if writer.is_request_keyframe_possible(kind) {
+                let _ = writer.request_keyframe(None, kind);
+                self.last_keyframe_req_ms = now_ms;
+            }
+        }
+    }
+}
+
+fn update_state_str(state: &Arc<Mutex<ClientSessionSnapshot>>, status: &str, err: Option<String>) {
+    if let Ok(mut s) = state.lock() {
+        s.state = status.to_string();
+        if err.is_some() {
+            s.last_error = err;
+        }
+        s.updated_at_ms = now_unix_ms();
+    }
+}
+
+async fn send_offer_for_session(
+    ws_write: &mut futures_util::stream::SplitSink<
+        tokio_tungstenite::WebSocketStream<
+            tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
+        >,
+        WsMessage,
+    >,
+    session_id: &str,
+    local_ips: &[String],
+    ice_servers: &[IceServerEntry],
+    video_ring: &Arc<MediaRingBuffer>,
+    audio_ring: &Arc<MediaRingBuffer>,
+    state: &Arc<Mutex<ClientSessionSnapshot>>,
+) -> Result<ActiveClientRtc, String> {
+    let (mut rtc_sess, offer_sdp) = ActiveClientRtc::create(local_ips, ice_servers).await?;
+    rtc_sess.drain_outputs(video_ring, audio_ring, state).await?;
+    let msg = SignalingMessage::SdpOffer {
+        session_id: session_id.to_string(),
+        sdp: offer_sdp,
+    };
+    if let Ok(json) = msg.to_json() {
+        ws_write
+            .send(WsMessage::Text(json.into()))
+            .await
+            .map_err(|e| format!("Failed to send SDP offer: {e}"))?;
+    }
+    Ok(rtc_sess)
+}
+
+async fn run_client_loop(
+    cfg: ScreenClientConfig,
+    mut cmd_rx: mpsc::UnboundedReceiver<ClientCmd>,
+    video_ring: Arc<MediaRingBuffer>,
+    audio_ring: Arc<MediaRingBuffer>,
+    state: Arc<Mutex<ClientSessionSnapshot>>,
+) -> Result<(), String> {
+    let mut local_ips = cfg.local_ips.clone();
+    let mut base_url = resolve_signaling_base_url(&cfg.backend_origin).await;
+    let mut ice_servers = fetch_ice_servers(&base_url, &cfg.auth_token).await;
+    let ws_url = http_to_ws_url(&base_url, &cfg.auth_token, &cfg.device_id, &cfg.device_name)?;
+
+    let (ws_stream, _) = connect_async(&ws_url)
+        .await
+        .map_err(|e| format!("Signaling WS connect failed: {e}"))?;
+    let (mut ws_write, mut ws_read) = ws_stream.split();
+
+    let hello = SignalingMessage::Hello {
+        device_id: cfg.device_id.clone(),
+        device_name: cfg.device_name.clone(),
+        platform: PlatformKind::Android,
+        target_kind: Some(TargetKind::AndroidHost),
+        protocol_version: PROTOCOL_VERSION,
+        host_ready: false,
+        pubkey_b64: None,
+    };
+    if let Ok(text) = hello.to_json() {
+        let _ = ws_write.send(WsMessage::Text(text.into())).await;
+    }
+
+    let req = SignalingMessage::SessionRequest {
+        session_id: None,
+        host_device_id: cfg.host_device_id.clone(),
+        client_device_id: cfg.device_id.clone(),
+        client_name: cfg.device_name.clone(),
+        mode: cfg.permission_mode(),
+        pin_code: cfg.pin_code.clone().filter(|s| !s.trim().is_empty()),
+        guest_ticket: cfg.guest_ticket.clone().filter(|s| !s.trim().is_empty()),
+        client_pubkey_b64: None,
+    };
+    if let Ok(text) = req.to_json() {
+        let _ = ws_write.send(WsMessage::Text(text.into())).await;
+    }
+
+    let mut session_id: Option<String> = None;
+    let mut active_rtc: Option<ActiveClientRtc> = None;
+    let mut offer_sent = false;
+    let mut udp_buf = vec![0u8; 2048];
+    let mut tick = tokio::time::interval(Duration::from_millis(20));
+
+    loop {
+        let now = Instant::now();
+        tokio::select! {
+            cmd_opt = cmd_rx.recv() => {
+                let Some(cmd) = cmd_opt else {
+                    break;
+                };
+                match cmd {
+                    ClientCmd::Stop => {
+                        if let Some(rtc) = active_rtc.as_mut() {
+                            rtc.send_release_all().await;
+                        }
+                        if let Some(ref sid) = session_id {
+                            let kick = SignalingMessage::SessionKick {
+                                session_id: sid.clone(),
+                                reason: Some("client_stopped".to_string()),
+                            };
+                            if let Ok(text) = kick.to_json() {
+                                let _ = ws_write.send(WsMessage::Text(text.into())).await;
+                            }
+                        }
+                        break;
+                    }
+                    ClientCmd::ReleaseAll => {
+                        if let Some(rtc) = active_rtc.as_mut() {
+                            rtc.send_release_all().await;
+                        }
+                    }
+                    ClientCmd::SendInput(bytes) => {
+                        if let Some(rtc) = active_rtc.as_mut() {
+                            if rtc.input_open {
+                                if let Some(mut ch) = rtc.rtc.channel(rtc.input_cid) {
+                                    let _ = ch.write(true, &bytes);
+                                }
+                                let _ = rtc.drain_outputs(&video_ring, &audio_ring, &state).await;
+                            }
+                        }
+                    }
+                    ClientCmd::SelectMonitor(monitor_id) => {
+                        if let Some(ref sid) = session_id {
+                            let sel = SignalingMessage::MonitorSelect {
+                                session_id: sid.clone(),
+                                monitor_id,
+                            };
+                            if let Ok(text) = sel.to_json() {
+                                let _ = ws_write.send(WsMessage::Text(text.into())).await;
+                            }
+                        }
+                    }
+                    ClientCmd::RequestKeyframe => {
+                        if let Some(rtc) = active_rtc.as_mut() {
+                            rtc.maybe_request_keyframe(KeyframeRequestKind::Pli, now_unix_ms(), true);
+                            let _ = rtc.drain_outputs(&video_ring, &audio_ring, &state).await;
+                        }
+                    }
+                    ClientCmd::NetworkChanged { local_ips: new_ips, reason } => {
+                        if !new_ips.is_empty() {
+                            local_ips = new_ips;
+                        }
+                        update_state_str(&state, "recovering", None);
+                        if let Some(rtc) = active_rtc.as_mut() {
+                            rtc.send_release_all().await;
+                        }
+                        base_url = resolve_signaling_base_url(&cfg.backend_origin).await;
+                        ice_servers = fetch_ice_servers(&base_url, &cfg.auth_token).await;
+                        if let Some(ref sid) = session_id {
+                            let restart = SignalingMessage::IceRestart {
+                                session_id: sid.clone(),
+                                reason: Some(reason.clone()),
+                            };
+                            if let Ok(text) = restart.to_json() {
+                                if ws_write.send(WsMessage::Text(text.into())).await.is_err() {
+                                    // Signaling WS dropped during Wi-Fi <-> 5G handover; reconnect cleanly.
+                                    if let Ok(new_ws_url) = http_to_ws_url(
+                                        &base_url,
+                                        &cfg.auth_token,
+                                        &cfg.device_id,
+                                        &cfg.device_name,
+                                    ) {
+                                        if let Ok((new_stream, _)) = connect_async(&new_ws_url).await {
+                                            let (nw, nr) = new_stream.split();
+                                            ws_write = nw;
+                                            ws_read = nr;
+                                            let _ = ws_write
+                                                .send(WsMessage::Text(
+                                                    hello.to_json().unwrap_or_default().into(),
+                                                ))
+                                                .await;
+                                        }
+                                    }
+                                }
+                            }
+                            if let Ok(new_rtc) = send_offer_for_session(
+                                &mut ws_write,
+                                sid,
+                                &local_ips,
+                                &ice_servers,
+                                &video_ring,
+                                &audio_ring,
+                                &state,
+                            )
+                            .await
+                            {
+                                active_rtc = Some(new_rtc);
+                                offer_sent = true;
+                            }
+                        }
+                    }
+                }
+            }
+
+            ws_opt = ws_read.next() => {
+                let Some(ws_res) = ws_opt else {
+                    if let Some(rtc) = active_rtc.as_mut() {
+                        rtc.send_release_all().await;
+                    }
+                    break;
+                };
+                let msg = match ws_res {
+                    Ok(m) => m,
+                    Err(e) => {
+                        return Err(format!("Signaling WS error: {e}"));
+                    }
+                };
+                if let WsMessage::Text(text) = msg {
+                    let parsed_val: Value = match serde_json::from_str(&text) {
+                        Ok(v) => v,
+                        Err(_) => continue,
+                    };
+                    let msg_type = parsed_val
+                        .get("type")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_ascii_lowercase();
+
+                    match msg_type.as_str() {
+                        "welcome" | "devices_update" | "pong" => continue,
+                        "ping" => {
+                            let pong = serde_json::json!({ "type": "pong", "ts": now_unix_ms() / 1000 });
+                            let _ = ws_write.send(WsMessage::Text(pong.to_string().into())).await;
+                            continue;
+                        }
+                        "session_ready" => {
+                            let sid = parsed_val
+                                .get("session_id")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("")
+                                .to_string();
+                            if !sid.is_empty() {
+                                session_id = Some(sid.clone());
+                                if let Ok(mut s) = state.lock() {
+                                    s.session_id = Some(sid.clone());
+                                    s.state = "negotiating".to_string();
+                                    s.updated_at_ms = now_unix_ms();
+                                }
+                                if !offer_sent {
+                                    if let Ok(rtc_sess) = send_offer_for_session(
+                                        &mut ws_write,
+                                        &sid,
+                                        &local_ips,
+                                        &ice_servers,
+                                        &video_ring,
+                                        &audio_ring,
+                                        &state,
+                                    )
+                                    .await
+                                    {
+                                        active_rtc = Some(rtc_sess);
+                                        offer_sent = true;
+                                    }
+                                }
+                            }
+                            continue;
+                        }
+                        "host_confirm_pending" => {
+                            let sid = parsed_val
+                                .get("session_id")
+                                .and_then(|v| v.as_str())
+                                .map(|s| s.to_string());
+                            if let Some(ref id_val) = sid {
+                                session_id = Some(id_val.clone());
+                            }
+                            if let Ok(mut s) = state.lock() {
+                                if let Some(id_val) = sid {
+                                    s.session_id = Some(id_val);
+                                }
+                                s.state = "waiting_host_confirm".to_string();
+                                s.updated_at_ms = now_unix_ms();
+                            }
+                            continue;
+                        }
+                        _ => {}
+                    }
+
+                    if let Ok(sig) = SignalingMessage::from_json(&text) {
+                        match sig {
+                            SignalingMessage::HostDecision {
+                                session_id: sid,
+                                accepted,
+                                reason,
+                                ..
+                            } => {
+                                session_id = Some(sid.clone());
+                                if !accepted {
+                                    update_state_str(
+                                        &state,
+                                        "declined",
+                                        Some(reason.unwrap_or_else(|| "host_declined".to_string())),
+                                    );
+                                    break;
+                                }
+                                if let Ok(mut s) = state.lock() {
+                                    s.session_id = Some(sid.clone());
+                                    s.state = "negotiating".to_string();
+                                    s.updated_at_ms = now_unix_ms();
+                                }
+                                if !offer_sent {
+                                    let rtc_sess = send_offer_for_session(
+                                        &mut ws_write,
+                                        &sid,
+                                        &local_ips,
+                                        &ice_servers,
+                                        &video_ring,
+                                        &audio_ring,
+                                        &state,
+                                    )
+                                    .await?;
+                                    active_rtc = Some(rtc_sess);
+                                    offer_sent = true;
+                                }
+                            }
+                            SignalingMessage::SdpAnswer { session_id: sid, sdp } => {
+                                if session_id.as_deref() == Some(sid.as_str()) || session_id.is_none() {
+                                    if let Some(rtc) = active_rtc.as_mut() {
+                                        if let Some(pending) = rtc.pending_offer.take() {
+                                            if let Ok(answer) = SdpAnswer::from_sdp_string(&sdp) {
+                                                let _ = rtc.rtc.sdp_api().accept_answer(pending, answer);
+                                                let _ = rtc
+                                                    .drain_outputs(&video_ring, &audio_ring, &state)
+                                                    .await;
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            SignalingMessage::IceCandidate { candidate, .. } => {
+                                if let Some(rtc) = active_rtc.as_mut() {
+                                    if let Ok(cand) = Candidate::from_sdp_string(&candidate) {
+                                        rtc.rtc.add_remote_candidate(cand);
+                                        let _ = rtc
+                                            .drain_outputs(&video_ring, &audio_ring, &state)
+                                            .await;
+                                    }
+                                }
+                            }
+                            SignalingMessage::MonitorList { monitors, .. } => {
+                                if let Ok(mut s) = state.lock() {
+                                    s.monitors = monitors;
+                                    s.updated_at_ms = now_unix_ms();
+                                }
+                            }
+                            SignalingMessage::SessionKick { reason, .. } => {
+                                if let Some(rtc) = active_rtc.as_mut() {
+                                    rtc.send_release_all().await;
+                                }
+                                update_state_str(
+                                    &state,
+                                    "revoked",
+                                    Some(reason.unwrap_or_else(|| "session_kicked".to_string())),
+                                );
+                                break;
+                            }
+                            SignalingMessage::SessionRevoked { reason, .. } => {
+                                if let Some(rtc) = active_rtc.as_mut() {
+                                    rtc.send_release_all().await;
+                                }
+                                update_state_str(&state, "revoked", Some(reason));
+                                break;
+                            }
+                            SignalingMessage::Error { code, message, .. } => {
+                                update_state_str(&state, "error", Some(format!("{code}: {message}")));
+                            }
+                            _ => {}
+                        }
+                    }
+                } else if matches!(msg, WsMessage::Close(_)) {
+                    break;
+                }
+            }
+
+            _ = tick.tick(), if active_rtc.is_some() => {
+                if let Some(rtc) = active_rtc.as_mut() {
+                    if now >= rtc.next_deadline {
+                        let _ = rtc.rtc.handle_input(Input::Timeout(now));
+                    }
+                    let _ = rtc.drain_outputs(&video_ring, &audio_ring, &state).await;
+                }
+            }
+
+            udp_res = async {
+                match active_rtc.as_ref() {
+                    Some(rtc) => rtc.udp.recv_from(&mut udp_buf).await,
+                    None => std::future::pending().await,
+                }
+            } => {
+                if let (Ok((n, src)), Some(rtc)) = (udp_res, active_rtc.as_mut()) {
+                    if let Ok(dst) = rtc.udp.local_addr() {
+                        let tier = classify_route_tier(dst.ip(), src.ip(), false);
+                        if tier != RouteTier::Unknown {
+                            if let Ok(mut s) = state.lock() {
+                                s.route_tier = tier;
+                            }
+                        }
+                        if let Ok(receive) = Receive::new(Protocol::Udp, src, dst, &udp_buf[..n]) {
+                            let _ = rtc.rtc.handle_input(Input::Receive(now, receive));
+                            let _ = rtc.drain_outputs(&video_ring, &audio_ring, &state).await;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if let Some(mut rtc) = active_rtc.take() {
+        rtc.send_release_all().await;
+    }
+    Ok(())
+}
+
+// =====================================================================
+// Android JNI Bridge (`com.algithaproject.myserver.android.ScreenStreamNativeBridge`)
+// =====================================================================
+#[cfg(target_os = "android")]
+mod jni_bridge {
+    use super::*;
+    use jni::objects::{JByteArray, JClass, JString};
+    use jni::sys::{jboolean, jbyteArray, jstring, JNI_FALSE, JNI_TRUE};
+    use jni::JNIEnv;
+
+    fn read_jstring(env: &mut JNIEnv, input: &JString) -> String {
+        env.get_string(input)
+            .map(|s| s.into())
+            .unwrap_or_default()
+    }
+
+    fn make_jstring(env: &JNIEnv, value: &str) -> jstring {
+        env.new_string(value)
+            .map(|s| s.into_raw())
+            .unwrap_or(std::ptr::null_mut())
+    }
+
+    fn make_jbyte_array(env: &JNIEnv, bytes: &[u8]) -> jbyteArray {
+        env.byte_array_from_slice(bytes)
+            .map(|a| a.into_raw())
+            .unwrap_or(std::ptr::null_mut())
+    }
+
+    #[no_mangle]
+    pub extern "system" fn Java_com_algithaproject_myserver_android_ScreenStreamNativeBridge_nativeStartClient(
+        mut env: JNIEnv,
+        _class: JClass,
+        config_json: JString,
+    ) -> jboolean {
+        let raw = read_jstring(&mut env, &config_json);
+        let parsed: ScreenClientConfig = match serde_json::from_str(&raw) {
+            Ok(c) => c,
+            Err(_) => return JNI_FALSE,
+        };
+        if start_client(parsed).is_ok() {
+            JNI_TRUE
+        } else {
+            JNI_FALSE
+        }
+    }
+
+    #[no_mangle]
+    pub extern "system" fn Java_com_algithaproject_myserver_android_ScreenStreamNativeBridge_nativeStopClient(
+        _env: JNIEnv,
+        _class: JClass,
+    ) {
+        stop_client();
+    }
+
+    #[no_mangle]
+    pub extern "system" fn Java_com_algithaproject_myserver_android_ScreenStreamNativeBridge_nativeNotifyNetworkChanged(
+        mut env: JNIEnv,
+        _class: JClass,
+        local_ips_json: JString,
+    ) -> jboolean {
+        let raw = read_jstring(&mut env, &local_ips_json);
+        let ips: Vec<String> = serde_json::from_str(&raw).unwrap_or_default();
+        if notify_network_changed(ips, "network_handover".to_string()) {
+            JNI_TRUE
+        } else {
+            JNI_FALSE
+        }
+    }
+
+    #[no_mangle]
+    pub extern "system" fn Java_com_algithaproject_myserver_android_ScreenStreamNativeBridge_nativeSendInputPacket(
+        env: JNIEnv,
+        _class: JClass,
+        packet: JByteArray,
+    ) -> jboolean {
+        let bytes = match env.convert_byte_array(packet) {
+            Ok(b) => b,
+            Err(_) => return JNI_FALSE,
+        };
+        if send_input_packet(bytes) {
+            JNI_TRUE
+        } else {
+            JNI_FALSE
+        }
+    }
+
+    #[no_mangle]
+    pub extern "system" fn Java_com_algithaproject_myserver_android_ScreenStreamNativeBridge_nativeReleaseAllInputs(
+        _env: JNIEnv,
+        _class: JClass,
+    ) {
+        let _ = release_all_inputs();
+    }
+
+    #[no_mangle]
+    pub extern "system" fn Java_com_algithaproject_myserver_android_ScreenStreamNativeBridge_nativeSelectMonitor(
+        mut env: JNIEnv,
+        _class: JClass,
+        monitor_id: JString,
+    ) -> jboolean {
+        let id = read_jstring(&mut env, &monitor_id);
+        if select_monitor(id) {
+            JNI_TRUE
+        } else {
+            JNI_FALSE
+        }
+    }
+
+    #[no_mangle]
+    pub extern "system" fn Java_com_algithaproject_myserver_android_ScreenStreamNativeBridge_nativeRequestKeyframe(
+        _env: JNIEnv,
+        _class: JClass,
+    ) {
+        let _ = request_keyframe();
+    }
+
+    #[no_mangle]
+    pub extern "system" fn Java_com_algithaproject_myserver_android_ScreenStreamNativeBridge_nativePollVideoFrame(
+        env: JNIEnv,
+        _class: JClass,
+    ) -> jbyteArray {
+        match poll_video_frame() {
+            Some(bytes) => make_jbyte_array(&env, &bytes),
+            None => std::ptr::null_mut(),
+        }
+    }
+
+    #[no_mangle]
+    pub extern "system" fn Java_com_algithaproject_myserver_android_ScreenStreamNativeBridge_nativePollAudioPacket(
+        env: JNIEnv,
+        _class: JClass,
+    ) -> jbyteArray {
+        match poll_audio_packet() {
+            Some(bytes) => make_jbyte_array(&env, &bytes),
+            None => std::ptr::null_mut(),
+        }
+    }
+
+    #[no_mangle]
+    pub extern "system" fn Java_com_algithaproject_myserver_android_ScreenStreamNativeBridge_nativeGetStateJson(
+        env: JNIEnv,
+        _class: JClass,
+    ) -> jstring {
+        let json = get_state_json();
+        make_jstring(&env, &json)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ring_buffer_drops_oldest_and_marks_keyframe_needed() {
+        let ring = MediaRingBuffer::new(3, true);
+        ring.push(vec![1]);
+        ring.push(vec![2]);
+        ring.push(vec![3]);
+        ring.push(vec![4]);
+        assert_eq!(ring.len(), 3);
+        assert_eq!(ring.dropped_count(), 1);
+        assert!(ring.take_needs_keyframe());
+        assert!(!ring.take_needs_keyframe());
+        assert_eq!(ring.pop(), Some(vec![2]));
+        assert_eq!(ring.pop(), Some(vec![3]));
+        assert_eq!(ring.pop(), Some(vec![4]));
+        assert_eq!(ring.pop(), None);
+    }
+
+    #[test]
+    fn h264_annex_b_detects_sps_pps_and_idr_flags() {
+        let sps_pps_idr = vec![
+            0x00, 0x00, 0x00, 0x01, 0x67, 0x42, 0x00, 0x1F,
+            0x00, 0x00, 0x01, 0x68, 0xCE, 0x3C,
+            0x00, 0x00, 0x00, 0x01, 0x65, 0x88, 0x84,
+        ];
+        let flags = inspect_h264_nal_flags(&sps_pps_idr);
+        assert_ne!(flags & VIDEO_FLAG_CODEC_CONFIG, 0);
+        assert_ne!(flags & VIDEO_FLAG_KEYFRAME, 0);
+
+        let p_frame = vec![0x00, 0x00, 0x00, 0x01, 0x41, 0x9A, 0x24];
+        assert_eq!(inspect_h264_nal_flags(&p_frame), 0);
+    }
+
+    #[test]
+    fn packed_media_chunks_encode_big_endian_headers() {
+        let v = pack_video_chunk(0x0102_0304_0506_0708, VIDEO_FLAG_KEYFRAME, &[0xAA, 0xBB]);
+        assert_eq!(v.len(), 14);
+        assert_eq!(u64::from_be_bytes(v[0..8].try_into().unwrap()), 0x0102_0304_0506_0708);
+        assert_eq!(u32::from_be_bytes(v[8..12].try_into().unwrap()), VIDEO_FLAG_KEYFRAME);
+        assert_eq!(&v[12..], &[0xAA, 0xBB]);
+
+        let a = pack_audio_chunk(42_000, &[0x11, 0x22, 0x33]);
+        assert_eq!(a.len(), 11);
+        assert_eq!(u64::from_be_bytes(a[0..8].try_into().unwrap()), 42_000);
+        assert_eq!(&a[8..], &[0x11, 0x22, 0x33]);
+    }
+
+    #[test]
+    fn route_tier_classifies_lan_zerotier_p2p_and_relay() {
+        let lan_a: IpAddr = "192.168.50.10".parse().unwrap();
+        let lan_b: IpAddr = "192.168.50.25".parse().unwrap();
+        let zt_a: IpAddr = "100.64.10.5".parse().unwrap();
+        let wan_b: IpAddr = "198.51.100.20".parse().unwrap();
+
+        assert_eq!(classify_route_tier(lan_a, lan_b, false), RouteTier::Lan);
+        assert_eq!(classify_route_tier(lan_a, lan_b, true), RouteTier::Relay);
+        assert_eq!(classify_route_tier(zt_a, wan_b, false), RouteTier::P2p);
+    }
+
+    #[test]
+    fn stun_xor_mapped_addr_round_trip() {
+        let tx_id = [9u8, 8, 7, 6, 5, 4, 3, 2, 1, 0, 11, 12];
+        let req = build_stun_binding_request(tx_id);
+        assert_eq!(req.len(), 20);
+        let target_ip: Ipv4Addr = "192.0.2.44".parse().unwrap();
+        let target_port: u16 = 45123;
+        let mut resp = Vec::with_capacity(32);
+        resp.extend_from_slice(&STUN_BINDING_RESPONSE.to_be_bytes());
+        resp.extend_from_slice(&12u16.to_be_bytes());
+        resp.extend_from_slice(&STUN_MAGIC_COOKIE.to_be_bytes());
+        resp.extend_from_slice(&tx_id);
+        resp.extend_from_slice(&STUN_ATTR_XOR_MAPPED_ADDRESS.to_be_bytes());
+        resp.extend_from_slice(&8u16.to_be_bytes());
+        resp.push(0);
+        resp.push(0x01);
+        resp.extend_from_slice(&(target_port ^ ((STUN_MAGIC_COOKIE >> 16) as u16)).to_be_bytes());
+        resp.extend_from_slice(&(u32::from(target_ip) ^ STUN_MAGIC_COOKIE).to_be_bytes());
+
+        let parsed = parse_stun_xor_mapped_addr(&resp, &tx_id).expect("stun parsed");
+        assert_eq!(parsed, SocketAddr::new(IpAddr::V4(target_ip), target_port));
+    }
+
+    #[test]
+    fn ws_url_builder_converts_scheme_and_appends_query() {
+        let url = http_to_ws_url("https://nas.example.com:8443/", "tok123", "and_1", "Pixel")
+            .expect("valid ws url");
+        assert!(url.starts_with("wss://nas.example.com:8443/api/v1/screen-stream/ws?"));
+        assert!(url.contains("token=tok123"));
+        assert!(url.contains("platform=android"));
+        assert!(url.contains("role=client"));
+    }
+}

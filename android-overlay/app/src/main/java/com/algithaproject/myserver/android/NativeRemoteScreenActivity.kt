@@ -1,0 +1,1724 @@
+package com.algithaproject.myserver.android
+
+import android.annotation.SuppressLint
+import android.app.AlertDialog
+import android.content.Context
+import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.media.AudioAttributes
+import android.media.AudioFormat
+import android.media.AudioTrack
+import android.media.MediaCodec
+import android.media.MediaFormat
+import android.net.wifi.WifiManager
+import android.os.Build
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.os.Process
+import android.os.SystemClock
+import android.text.Editable
+import android.text.InputType
+import android.text.TextWatcher
+import android.util.TypedValue
+import android.view.Gravity
+import android.view.KeyEvent
+import android.view.MotionEvent
+import android.view.ScaleGestureDetector
+import android.view.Surface
+import android.view.SurfaceHolder
+import android.view.SurfaceView
+import android.view.View
+import android.view.ViewConfiguration
+import android.view.ViewGroup
+import android.view.WindowManager
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputMethodManager
+import android.widget.EditText
+import android.widget.FrameLayout
+import android.widget.HorizontalScrollView
+import android.widget.LinearLayout
+import android.widget.TextView
+import androidx.activity.OnBackPressedCallback
+import androidx.appcompat.app.AppCompatActivity
+import androidx.core.content.res.ResourcesCompat
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
+import org.json.JSONArray
+import org.json.JSONObject
+import java.net.Inet4Address
+import java.net.NetworkInterface
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
+import kotlin.math.abs
+import kotlin.math.hypot
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.roundToInt
+
+/**
+ * JNI bridge to the 100% Rust `str0m` 0.14 WebRTC client core in `src-tauri/src/screen_stream.rs`.
+ * Every `@JvmStatic external fun` name is strictly camelCase (zero underscores) to match the
+ * exported `Java_com_algithaproject_myserver_android_ScreenStreamNativeBridge_<name>` symbols.
+ */
+object ScreenStreamNativeBridge {
+    @Volatile
+    private var libLoaded: Boolean = false
+
+    @Volatile
+    private var loadAttempted: Boolean = false
+
+    private fun ensureLoaded(): Boolean {
+        if (libLoaded) return true
+        if (loadAttempted) return false
+        synchronized(this) {
+            if (libLoaded) return true
+            if (loadAttempted) return false
+            loadAttempted = true
+            try {
+                System.loadLibrary("myserver_android_lib")
+                libLoaded = true
+            } catch (_: UnsatisfiedLinkError) {
+                libLoaded = false
+            } catch (_: Throwable) {
+                libLoaded = false
+            }
+            return libLoaded
+        }
+    }
+
+    @JvmStatic
+    external fun nativeStartClient(configJson: String): Boolean
+
+    @JvmStatic
+    external fun nativeStopClient()
+
+    @JvmStatic
+    external fun nativeNotifyNetworkChanged(localIpsJson: String): Boolean
+
+    @JvmStatic
+    external fun nativeSendInputPacket(packet: ByteArray): Boolean
+
+    @JvmStatic
+    external fun nativeReleaseAllInputs()
+
+    @JvmStatic
+    external fun nativeSelectMonitor(monitorId: String): Boolean
+
+    @JvmStatic
+    external fun nativeRequestKeyframe()
+
+    @JvmStatic
+    external fun nativePollVideoFrame(): ByteArray?
+
+    @JvmStatic
+    external fun nativePollAudioPacket(): ByteArray?
+
+    @JvmStatic
+    external fun nativeGetStateJson(): String
+
+    fun startClient(configJson: String): Boolean {
+        if (!ensureLoaded()) return false
+        return try {
+            nativeStartClient(configJson)
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    fun stopClient() {
+        if (!ensureLoaded()) return
+        try {
+            nativeStopClient()
+        } catch (_: Throwable) {
+        }
+    }
+
+    fun notifyNetworkChanged(localIpsJson: String): Boolean {
+        if (!ensureLoaded()) return false
+        return try {
+            nativeNotifyNetworkChanged(localIpsJson)
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    fun sendInputPacket(packet: ByteArray): Boolean {
+        if (!ensureLoaded()) return false
+        return try {
+            nativeSendInputPacket(packet)
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    fun releaseAllInputs() {
+        if (!ensureLoaded()) return
+        try {
+            nativeReleaseAllInputs()
+        } catch (_: Throwable) {
+        }
+    }
+
+    fun selectMonitor(monitorId: String): Boolean {
+        if (!ensureLoaded()) return false
+        return try {
+            nativeSelectMonitor(monitorId)
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    fun requestKeyframe() {
+        if (!ensureLoaded()) return
+        try {
+            nativeRequestKeyframe()
+        } catch (_: Throwable) {
+        }
+    }
+
+    fun pollVideoFrame(): ByteArray? {
+        if (!ensureLoaded()) return null
+        return try {
+            nativePollVideoFrame()
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    fun pollAudioPacket(): ByteArray? {
+        if (!ensureLoaded()) return null
+        return try {
+            nativePollAudioPacket()
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    fun getStateJson(): String {
+        if (!ensureLoaded()) return "{}"
+        return try {
+            nativeGetStateJson()
+        } catch (_: Throwable) {
+            "{}"
+        }
+    }
+
+    /**
+     * Collects active non-loopback, non-link-local IPv4 addresses across LAN Wi-Fi,
+     * Cellular, and ZeroTier `tun*` interfaces for ICE host candidates.
+     */
+    fun collectLocalIpv4Addresses(): List<String> {
+        val out = LinkedHashSet<String>()
+        try {
+            val ifaces = NetworkInterface.getNetworkInterfaces() ?: return emptyList()
+            while (ifaces.hasMoreElements()) {
+                val iface = ifaces.nextElement()
+                if (!iface.isUp || iface.isLoopback) continue
+                val addrs = iface.inetAddresses
+                while (addrs.hasMoreElements()) {
+                    val addr = addrs.nextElement()
+                    if (addr is Inet4Address && !addr.isLoopbackAddress && !addr.isLinkLocalAddress && !addr.isAnyLocalAddress) {
+                        val host = addr.hostAddress ?: continue
+                        if (host.isNotBlank()) out.add(host)
+                    }
+                }
+            }
+        } catch (_: Throwable) {
+        }
+        return out.toList()
+    }
+
+    fun collectLocalIpv4AddressesJson(): String {
+        val arr = JSONArray()
+        for (ip in collectLocalIpv4Addresses()) {
+            arr.put(ip)
+        }
+        return arr.toString()
+    }
+}
+
+/**
+ * Byte-identical binary v1 encoder matching `myserver-stream-proto/src/input.rs`.
+ * Header: `[1B version=1][1B kind][4B seq BE]`.
+ */
+object ScreenInputPacketEncoder {
+    private const val VERSION: Byte = 1
+    private const val KIND_MOVE_REL: Byte = 0x01
+    private const val KIND_MOVE_ABS: Byte = 0x02
+    private const val KIND_MOUSE_BTN: Byte = 0x03
+    private const val KIND_SCROLL: Byte = 0x04
+    private const val KIND_KEY_SCANCODE: Byte = 0x05
+    private const val KIND_UNICODE_TEXT: Byte = 0x06
+    private const val KIND_HEARTBEAT: Byte = 0x0A
+    private const val KIND_RELEASE_ALL: Byte = 0x0B
+
+    private const val MAX_REL_DELTA = 2000
+    private const val MAX_SCROLL_DELTA = 1200
+    private const val MAX_UNICODE_BYTES = 120
+
+    private val seqCounter = AtomicInteger(1)
+
+    private fun nextSeq(): Int {
+        val cur = seqCounter.getAndIncrement()
+        return if (cur == 0) seqCounter.getAndIncrement() else cur
+    }
+
+    private fun header(kind: Byte, payloadLen: Int): ByteBuffer {
+        val buf = ByteBuffer.allocate(6 + payloadLen).order(ByteOrder.BIG_ENDIAN)
+        buf.put(VERSION)
+        buf.put(kind)
+        buf.putInt(nextSeq())
+        return buf
+    }
+
+    fun moveRel(dx: Int, dy: Int): ByteArray {
+        val cx = dx.coerceIn(-MAX_REL_DELTA, MAX_REL_DELTA).toShort()
+        val cy = dy.coerceIn(-MAX_REL_DELTA, MAX_REL_DELTA).toShort()
+        val buf = header(KIND_MOVE_REL, 4)
+        buf.putShort(cx)
+        buf.putShort(cy)
+        return buf.array()
+    }
+
+    fun moveAbs(xNorm: Float, yNorm: Float): ByteArray {
+        val x = if (xNorm.isNaN()) 0 else (xNorm.coerceIn(0f, 1f) * 65535f).roundToInt()
+        val y = if (yNorm.isNaN()) 0 else (yNorm.coerceIn(0f, 1f) * 65535f).roundToInt()
+        val buf = header(KIND_MOVE_ABS, 4)
+        buf.putShort(x.toShort())
+        buf.putShort(y.toShort())
+        return buf.array()
+    }
+
+    fun mouseBtn(button: Int, pressed: Boolean): ByteArray {
+        val buf = header(KIND_MOUSE_BTN, 2)
+        buf.put((button.coerceIn(0, 4)).toByte())
+        buf.put(if (pressed) 1.toByte() else 0.toByte())
+        return buf.array()
+    }
+
+    fun scroll(dx: Int, dy: Int): ByteArray {
+        val cx = dx.coerceIn(-MAX_SCROLL_DELTA, MAX_SCROLL_DELTA).toShort()
+        val cy = dy.coerceIn(-MAX_SCROLL_DELTA, MAX_SCROLL_DELTA).toShort()
+        val buf = header(KIND_SCROLL, 4)
+        buf.putShort(cx)
+        buf.putShort(cy)
+        return buf.array()
+    }
+
+    fun keyScancode(scancode: Int, pressed: Boolean, extended: Boolean): ByteArray {
+        var flags = 0
+        if (pressed) flags = flags or 0x01
+        if (extended) flags = flags or 0x02
+        val buf = header(KIND_KEY_SCANCODE, 3)
+        buf.putShort(scancode.toShort())
+        buf.put(flags.toByte())
+        return buf.array()
+    }
+
+    fun unicodeText(raw: String): ByteArray {
+        val sb = StringBuilder()
+        var byteLen = 0
+        for (ch in raw) {
+            val code = ch.code
+            if (code < 0x20 || code == 0x7F) continue
+            val chunk = ch.toString().toByteArray(Charsets.UTF_8)
+            if (byteLen + chunk.size > MAX_UNICODE_BYTES) break
+            sb.append(ch)
+            byteLen += chunk.size
+        }
+        val bytes = sb.toString().toByteArray(Charsets.UTF_8)
+        val buf = header(KIND_UNICODE_TEXT, 1 + bytes.size)
+        buf.put(bytes.size.toByte())
+        buf.put(bytes)
+        return buf.array()
+    }
+
+    fun heartbeat(): ByteArray = header(KIND_HEARTBEAT, 0).array()
+
+    fun releaseAll(): ByteArray = header(KIND_RELEASE_ALL, 0).array()
+}
+
+/**
+ * Native gaming-grade Remote PC client (`PC -> Android`).
+ *
+ * Uses `SurfaceView` + hardware `MediaCodec` (`KEY_LOW_LATENCY = 1` on Android 11+) for H.264
+ * video decoding and low-latency `AudioTrack` (`PERFORMANCE_MODE_LOW_LATENCY`) for 48 kHz Opus
+ * audio **without ever requesting audio focus**, protecting Listen Together (`MusicPlaybackService`).
+ */
+class NativeRemoteScreenActivity : AppCompatActivity() {
+
+    companion object {
+        const val EXTRA_CONFIG_JSON = "screen_stream_config_json"
+
+        private const val COLOR_STAGE = 0xFF0D0F10.toInt()
+        private const val COLOR_SURFACE = 0xEB1A1D21.toInt()
+        private const val COLOR_SURFACE_ALT = 0xFF252A30.toInt()
+        private const val COLOR_STROKE = 0x33FFFFFF
+        private const val COLOR_ACCENT = 0xFFA6D957.toInt()
+        private const val COLOR_ACCENT_INK = 0xFF11160A.toInt()
+        private const val COLOR_INK = 0xFFF4F6F8.toInt()
+        private const val COLOR_MUTED = 0xFFA1AAB2.toInt()
+        private const val COLOR_BLUE = 0xFF58A6D8.toInt()
+        private const val COLOR_WARN = 0xFFE5A93C.toInt()
+        private const val COLOR_DANGER = 0xFFDC2626.toInt()
+
+        private const val VIDEO_FLAG_KEYFRAME = 1 shl 0
+        private const val VIDEO_FLAG_CODEC_CONFIG = 1 shl 1
+
+        private const val HEARTBEAT_INTERVAL_MS = 150L
+        private const val STATS_POLL_MS = 500L
+        private const val ARMED_STOP_MS = 2400L
+
+        @Volatile
+        var onClosedListener: ((String) -> Unit)? = null
+    }
+
+    private data class MonitorItem(val id: String, val name: String)
+
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val running = AtomicBoolean(false)
+    private val surfaceReady = AtomicBoolean(false)
+    private val audioMuted = AtomicBoolean(false)
+    private val pointerHeldCount = AtomicInteger(0)
+    private val renderedFrames = AtomicInteger(0)
+    private val lastDecodeMsBits = AtomicLong(0L)
+    private val lastRenderMsBits = AtomicLong(0L)
+
+    @Volatile
+    private var videoSurface: Surface? = null
+
+    @Volatile
+    private var videoWidth: Int = 1920
+
+    @Volatile
+    private var videoHeight: Int = 1080
+
+    @Volatile
+    private var exitReason: String = "closed"
+
+    private var configJsonRaw: String = ""
+    private var hostName: String = "Remote PC"
+    private var isViewOnly: Boolean = false
+    private var isTrackpadMode: Boolean = false
+    private var hudVisible: Boolean = true
+    private var barCollapsed: Boolean = false
+    private var stopArmed: Boolean = false
+    private val monitors = ArrayList<MonitorItem>()
+    private var activeMonitorId: String = ""
+
+    private var wifiLock: WifiManager.WifiLock? = null
+    private var videoThread: Thread? = null
+    private var audioThread: Thread? = null
+
+    // UI references
+    private lateinit var rootFrame: FrameLayout
+    private lateinit var videoContainer: FrameLayout
+    private lateinit var surfaceView: SurfaceView
+    private lateinit var overlayFrame: FrameLayout
+    private lateinit var topBar: LinearLayout
+    private lateinit var hudPanel: LinearLayout
+    private lateinit var bottomBarScroll: HorizontalScrollView
+    private lateinit var bottomBar: LinearLayout
+    private lateinit var barToggleBtn: TextView
+    private lateinit var statusBanner: TextView
+    private lateinit var titleText: TextView
+    private lateinit var statusPill: TextView
+    private lateinit var routeBadge: TextView
+    private lateinit var hudMetricsText: TextView
+    private lateinit var btnMode: TextView
+    private lateinit var btnMute: TextView
+    private lateinit var btnHud: TextView
+    private lateinit var btnStop: TextView
+    private lateinit var btnMonitor: TextView
+    private lateinit var zoomResetBadge: TextView
+    private lateinit var imeCaptureEdit: EditText
+
+    // Insets
+    private var insetLeftPx: Int = 0
+    private var insetRightPx: Int = 0
+    private var insetTopPx: Int = 0
+    private var insetBottomPx: Int = 0
+
+    // Touch / zoom / gesture state
+    private lateinit var scaleDetector: ScaleGestureDetector
+    private var zoomScale: Float = 1f
+    private var panX: Float = 0f
+    private var panY: Float = 0f
+    private var lastTouchX: Float = 0f
+    private var lastTouchY: Float = 0f
+    private var touchDownX: Float = 0f
+    private var touchDownY: Float = 0f
+    private var touchDownTime: Long = 0L
+    private var touchSlopPx: Float = 12f
+    private var touchMoved: Boolean = false
+    private var twoFingerActive: Boolean = false
+    private var twoFingerMoved: Boolean = false
+    private var lastPanFocusX: Float = 0f
+    private var lastPanFocusY: Float = 0f
+    private var lastScrollAccumY: Float = 0f
+    private var longPressTriggered: Boolean = false
+    private var suppressImeWatcher: Boolean = false
+
+    private val dotoTypeface: Typeface by lazy {
+        try {
+            ResourcesCompat.getFont(this, R.font.doto)
+                ?: Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+        } catch (_: Throwable) {
+            Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+        }
+    }
+
+    private val longPressRunnable = Runnable {
+        if (!isViewOnly && !isTrackpadMode && !touchMoved && !twoFingerActive && pointerHeldCount.get() > 0) {
+            longPressTriggered = true
+            ScreenStreamNativeBridge.sendInputPacket(ScreenInputPacketEncoder.mouseBtn(1, true))
+            mainHandler.postDelayed({
+                ScreenStreamNativeBridge.sendInputPacket(ScreenInputPacketEncoder.mouseBtn(1, false))
+            }, 35L)
+        }
+    }
+
+    private val disarmStopRunnable = Runnable {
+        stopArmed = false
+        updateStopButtonStyle()
+    }
+
+    private val heartbeatRunnable = object : Runnable {
+        override fun run() {
+            if (!running.get()) return
+            if (pointerHeldCount.get() > 0) {
+                ScreenStreamNativeBridge.sendInputPacket(ScreenInputPacketEncoder.heartbeat())
+            }
+            mainHandler.postDelayed(this, HEARTBEAT_INTERVAL_MS)
+        }
+    }
+
+    private val statsPollRunnable = object : Runnable {
+        private var lastCheckMs: Long = SystemClock.elapsedRealtime()
+        override fun run() {
+            if (!running.get()) return
+            val nowMs = SystemClock.elapsedRealtime()
+            val dtSec = max(0.2f, (nowMs - lastCheckMs) / 1000f)
+            lastCheckMs = nowMs
+            val measuredFps = renderedFrames.getAndSet(0) / dtSec
+            pollNativeState(measuredFps)
+            mainHandler.postDelayed(this, STATS_POLL_MS)
+        }
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        touchSlopPx = ViewConfiguration.get(this).scaledTouchSlop.toFloat()
+
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+        window.statusBarColor = Color.TRANSPARENT
+        window.navigationBarColor = Color.TRANSPARENT
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            window.attributes = window.attributes.apply {
+                layoutInDisplayCutoutMode =
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            }
+        }
+
+        configJsonRaw = intent.getStringExtra(EXTRA_CONFIG_JSON) ?: ""
+        if (configJsonRaw.isBlank()) {
+            exitReason = "missing_config"
+            finish()
+            return
+        }
+        val enrichedConfig = enrichConfigWithLocalIps(configJsonRaw)
+
+        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                exitReason = "user_back"
+                ScreenStreamNativeBridge.releaseAllInputs()
+                ScreenStreamNativeBridge.stopClient()
+                finish()
+            }
+        })
+
+        buildUi()
+        enterImmersiveMode()
+        acquireWifiLock()
+
+        running.set(true)
+        val started = ScreenStreamNativeBridge.startClient(enrichedConfig)
+        if (!started) {
+            statusBanner.visibility = View.VISIBLE
+            statusBanner.text = "Native Rust stream engine unavailable in this build."
+            statusPill.text = "OFFLINE"
+            updatePillTone(statusPill, COLOR_DANGER, Color.WHITE)
+        } else {
+            statusBanner.visibility = View.VISIBLE
+            statusBanner.text = "Negotiating secure WebRTC stream..."
+            startWorkerThreads()
+            mainHandler.postDelayed(heartbeatRunnable, HEARTBEAT_INTERVAL_MS)
+            mainHandler.postDelayed(statsPollRunnable, STATS_POLL_MS)
+        }
+    }
+
+    private fun enrichConfigWithLocalIps(raw: String): String {
+        return try {
+            val obj = JSONObject(raw)
+            hostName = obj.optString("hostDeviceName", "").ifBlank {
+                obj.optString("hostDeviceId", "Remote PC")
+            }
+            isViewOnly = obj.optString("mode", "control").equals("view_only", ignoreCase = true)
+            val arr = JSONArray()
+            for (ip in ScreenStreamNativeBridge.collectLocalIpv4Addresses()) {
+                arr.put(ip)
+            }
+            obj.put("localIps", arr)
+            obj.toString()
+        } catch (_: Throwable) {
+            raw
+        }
+    }
+
+    private fun dp(value: Int): Int {
+        return TypedValue.applyDimension(
+            TypedValue.COMPLEX_UNIT_DIP,
+            value.toFloat(),
+            resources.displayMetrics
+        ).roundToInt()
+    }
+
+    private fun makePillBg(fill: Int, strokeColor: Int = COLOR_STROKE, radiusDp: Int = 999): GradientDrawable {
+        return GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = dp(radiusDp).toFloat()
+            setColor(fill)
+            if (strokeColor != Color.TRANSPARENT) {
+                setStroke(dp(1), strokeColor)
+            }
+        }
+    }
+
+    private fun makeActionButton(label: String, bg: Int = COLOR_SURFACE_ALT, fg: Int = COLOR_INK): TextView {
+        return TextView(this).apply {
+            text = label
+            setTextColor(fg)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
+            background = makePillBg(bg, COLOR_STROKE, 999)
+            setPadding(dp(12), dp(8), dp(12), dp(8))
+            isClickable = true
+            isFocusable = true
+            minHeight = dp(36)
+        }
+    }
+
+    @SuppressLint("ClickableViewAccessibility")
+    private fun buildUi() {
+        rootFrame = FrameLayout(this).apply {
+            setBackgroundColor(COLOR_STAGE)
+            keepScreenOn = true
+        }
+
+        videoContainer = FrameLayout(this).apply {
+            setBackgroundColor(COLOR_STAGE)
+        }
+        surfaceView = SurfaceView(this).apply {
+            holder.addCallback(object : SurfaceHolder.Callback {
+                override fun surfaceCreated(holder: SurfaceHolder) {
+                    videoSurface = holder.surface
+                    surfaceReady.set(true)
+                    ScreenStreamNativeBridge.requestKeyframe()
+                }
+
+                override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
+                    videoSurface = holder.surface
+                    surfaceReady.set(true)
+                    updateVideoSurfaceLayout()
+                }
+
+                override fun surfaceDestroyed(holder: SurfaceHolder) {
+                    surfaceReady.set(false)
+                    videoSurface = null
+                }
+            })
+        }
+        videoContainer.addView(
+            surfaceView,
+            FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT, Gravity.CENTER)
+        )
+        rootFrame.addView(
+            videoContainer,
+            FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT, Gravity.CENTER)
+        )
+
+        setupTouchHandlers()
+
+        overlayFrame = FrameLayout(this)
+
+        // Hidden IME capture EditText for typing Unicode + control keys onto PC
+        imeCaptureEdit = EditText(this).apply {
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+            imeOptions = EditorInfo.IME_FLAG_NO_FULLSCREEN or EditorInfo.IME_ACTION_DONE
+            alpha = 0f
+            setBackgroundColor(Color.TRANSPARENT)
+            setTextColor(Color.TRANSPARENT)
+            isCursorVisible = false
+            layoutParams = FrameLayout.LayoutParams(dp(1), dp(1), Gravity.TOP or Gravity.START)
+            setOnKeyListener { _, keyCode, event ->
+                if (event.action != KeyEvent.ACTION_DOWN && event.action != KeyEvent.ACTION_UP) {
+                    return@setOnKeyListener false
+                }
+                val pressed = event.action == KeyEvent.ACTION_DOWN
+                val mapped = mapAndroidKeyToScancode(keyCode)
+                if (mapped != null) {
+                    ScreenStreamNativeBridge.sendInputPacket(
+                        ScreenInputPacketEncoder.keyScancode(mapped.first, pressed, mapped.second)
+                    )
+                    return@setOnKeyListener true
+                }
+                false
+            }
+            addTextChangedListener(object : TextWatcher {
+                override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+                override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
+                    if (suppressImeWatcher || s == null || count <= 0) return
+                    val added = s.subSequence(start, start + count).toString()
+                    if (added.isNotEmpty() && !isViewOnly) {
+                        ScreenStreamNativeBridge.sendInputPacket(ScreenInputPacketEncoder.unicodeText(added))
+                    }
+                }
+
+                override fun afterTextChanged(s: Editable?) {
+                    if (suppressImeWatcher || s == null) return
+                    if (s.length > 16) {
+                        suppressImeWatcher = true
+                        s.clear()
+                        suppressImeWatcher = false
+                    }
+                }
+            })
+        }
+        overlayFrame.addView(imeCaptureEdit)
+
+        // Status banner centered when connecting / recovering
+        statusBanner = TextView(this).apply {
+            text = "Connecting..."
+            setTextColor(COLOR_INK)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            typeface = Typeface.DEFAULT_BOLD
+            background = makePillBg(COLOR_SURFACE, COLOR_STROKE, 18)
+            setPadding(dp(16), dp(10), dp(16), dp(10))
+            gravity = Gravity.CENTER
+            visibility = View.VISIBLE
+        }
+        overlayFrame.addView(
+            statusBanner,
+            FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER)
+        )
+
+        // Top bar (cutout-safe)
+        topBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+
+        val btnBack = makeActionButton("Back", COLOR_SURFACE, COLOR_INK).apply {
+            contentDescription = "Exit Remote PC"
+            setOnClickListener {
+                exitReason = "user_exit"
+                ScreenStreamNativeBridge.releaseAllInputs()
+                ScreenStreamNativeBridge.stopClient()
+                finish()
+            }
+        }
+        topBar.addView(btnBack)
+
+        titleText = TextView(this).apply {
+            text = hostName
+            setTextColor(COLOR_INK)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+            typeface = Typeface.DEFAULT_BOLD
+            maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END
+            background = makePillBg(COLOR_SURFACE, Color.TRANSPARENT, 999)
+            setPadding(dp(12), dp(7), dp(12), dp(7))
+        }
+        topBar.addView(
+            titleText,
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginStart = dp(8)
+                marginEnd = dp(8)
+            }
+        )
+
+        statusPill = TextView(this).apply {
+            text = "CONNECTING"
+            setTextColor(COLOR_ACCENT_INK)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f)
+            typeface = dotoTypeface
+            background = makePillBg(COLOR_ACCENT, Color.TRANSPARENT, 999)
+            setPadding(dp(10), dp(6), dp(10), dp(6))
+        }
+        topBar.addView(statusPill)
+
+        overlayFrame.addView(
+            topBar,
+            FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP)
+        )
+
+        // Doto Telemetry HUD (top-end below top bar)
+        hudPanel = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = makePillBg(COLOR_SURFACE, COLOR_STROKE, 14)
+            setPadding(dp(10), dp(6), dp(10), dp(6))
+        }
+        routeBadge = TextView(this).apply {
+            text = "LAN"
+            setTextColor(COLOR_ACCENT_INK)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f)
+            typeface = dotoTypeface
+            background = makePillBg(COLOR_ACCENT, Color.TRANSPARENT, 999)
+            setPadding(dp(8), dp(3), dp(8), dp(3))
+        }
+        hudMetricsText = TextView(this).apply {
+            text = "0 FPS  0 ms  Dec 0.0  0.0%  H.264"
+            setTextColor(COLOR_INK)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+            typeface = dotoTypeface
+            fontFeatureSettings = "tnum"
+        }
+        hudPanel.addView(routeBadge)
+        hudPanel.addView(
+            hudMetricsText,
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                marginStart = dp(8)
+            }
+        )
+        overlayFrame.addView(
+            hudPanel,
+            FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.END)
+        )
+
+        // Zoom reset badge
+        zoomResetBadge = makeActionButton("Reset 1.0x", COLOR_ACCENT, COLOR_ACCENT_INK).apply {
+            visibility = View.GONE
+            setOnClickListener { resetZoom() }
+        }
+        overlayFrame.addView(
+            zoomResetBadge,
+            FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.START)
+        )
+
+        // Bottom quick PC control bar (cutout-safe, scrollable on narrow phones)
+        bottomBarScroll = HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            overScrollMode = View.OVER_SCROLL_NEVER
+        }
+        bottomBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = makePillBg(COLOR_SURFACE, COLOR_STROKE, 20)
+            setPadding(dp(8), dp(6), dp(8), dp(6))
+        }
+
+        btnMode = makeActionButton("Direct", COLOR_ACCENT, COLOR_ACCENT_INK).apply {
+            setOnClickListener {
+                ScreenStreamNativeBridge.releaseAllInputs()
+                isTrackpadMode = !isTrackpadMode
+                text = if (isTrackpadMode) "Trackpad" else "Direct"
+                background = makePillBg(
+                    if (isTrackpadMode) COLOR_BLUE else COLOR_ACCENT,
+                    Color.TRANSPARENT,
+                    999
+                )
+                setTextColor(COLOR_ACCENT_INK)
+            }
+        }
+        addBarItem(btnMode)
+
+        addBarItem(makeActionButton("Esc").apply {
+            setOnClickListener { sendQuickKey(0x01, false) }
+        })
+        addBarItem(makeActionButton("Win").apply {
+            setOnClickListener { sendQuickKey(0x5B, true) }
+        })
+        addBarItem(makeActionButton("Alt+Tab").apply {
+            setOnClickListener { sendAltTab() }
+        })
+        addBarItem(makeActionButton("R-Click").apply {
+            setOnClickListener {
+                if (isViewOnly) return@setOnClickListener
+                ScreenStreamNativeBridge.sendInputPacket(ScreenInputPacketEncoder.mouseBtn(1, true))
+                mainHandler.postDelayed({
+                    ScreenStreamNativeBridge.sendInputPacket(ScreenInputPacketEncoder.mouseBtn(1, false))
+                }, 35L)
+            }
+        })
+        addBarItem(makeActionButton("Keys").apply {
+            setOnClickListener { openImeKeyboard() }
+        })
+
+        btnMonitor = makeActionButton("Display 1").apply {
+            setOnClickListener { showMonitorPicker() }
+        }
+        addBarItem(btnMonitor)
+
+        btnMute = makeActionButton("Audio").apply {
+            setOnClickListener {
+                val muted = !audioMuted.get()
+                audioMuted.set(muted)
+                text = if (muted) "Muted" else "Audio"
+                background = makePillBg(if (muted) COLOR_SURFACE else COLOR_SURFACE_ALT, COLOR_STROKE, 999)
+                setTextColor(if (muted) COLOR_MUTED else COLOR_INK)
+            }
+        }
+        addBarItem(btnMute)
+
+        btnHud = makeActionButton("HUD", COLOR_ACCENT, COLOR_ACCENT_INK).apply {
+            setOnClickListener {
+                hudVisible = !hudVisible
+                hudPanel.visibility = if (hudVisible) View.VISIBLE else View.GONE
+                background = makePillBg(
+                    if (hudVisible) COLOR_ACCENT else COLOR_SURFACE_ALT,
+                    if (hudVisible) Color.TRANSPARENT else COLOR_STROKE,
+                    999
+                )
+                setTextColor(if (hudVisible) COLOR_ACCENT_INK else COLOR_INK)
+            }
+        }
+        addBarItem(btnHud)
+
+        btnStop = makeActionButton("Stop", COLOR_SURFACE_ALT, COLOR_INK).apply {
+            setOnClickListener { handleStopTap() }
+        }
+        addBarItem(btnStop)
+
+        bottomBarScroll.addView(bottomBar)
+        overlayFrame.addView(
+            bottomBarScroll,
+            FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL)
+        )
+
+        barToggleBtn = makeActionButton("Hide", COLOR_SURFACE, COLOR_MUTED).apply {
+            setOnClickListener {
+                barCollapsed = !barCollapsed
+                bottomBarScroll.visibility = if (barCollapsed) View.GONE else View.VISIBLE
+                text = if (barCollapsed) "Tools" else "Hide"
+            }
+        }
+        overlayFrame.addView(
+            barToggleBtn,
+            FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM or Gravity.END)
+        )
+
+        rootFrame.addView(
+            overlayFrame,
+            FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+        )
+        setContentView(rootFrame)
+
+        ViewCompat.setOnApplyWindowInsetsListener(overlayFrame) { _, insets ->
+            val safe = insets.getInsets(
+                WindowInsetsCompat.Type.displayCutout() or WindowInsetsCompat.Type.systemBars()
+            )
+            insetLeftPx = safe.left
+            insetRightPx = safe.right
+            insetTopPx = safe.top
+            insetBottomPx = safe.bottom
+            applySafeInsets()
+            insets
+        }
+        ViewCompat.requestApplyInsets(overlayFrame)
+    }
+
+    private fun addBarItem(view: View) {
+        val lp = LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT
+        ).apply {
+            marginEnd = dp(6)
+        }
+        bottomBar.addView(view, lp)
+    }
+
+    private fun applySafeInsets() {
+        val safeLeft = max(dp(12), insetLeftPx + dp(8))
+        val safeRight = max(dp(12), insetRightPx + dp(8))
+        val safeTop = max(dp(12), insetTopPx + dp(8))
+        val safeBottom = max(dp(12), insetBottomPx + dp(8))
+
+        topBar.setPadding(safeLeft, safeTop, safeRight, dp(6))
+
+        (hudPanel.layoutParams as? FrameLayout.LayoutParams)?.let { lp ->
+            lp.topMargin = safeTop + dp(48)
+            lp.marginEnd = safeRight
+            hudPanel.layoutParams = lp
+        }
+        (zoomResetBadge.layoutParams as? FrameLayout.LayoutParams)?.let { lp ->
+            lp.topMargin = safeTop + dp(48)
+            lp.marginStart = safeLeft
+            zoomResetBadge.layoutParams = lp
+        }
+        (bottomBarScroll.layoutParams as? FrameLayout.LayoutParams)?.let { lp ->
+            lp.bottomMargin = safeBottom
+            lp.marginStart = safeLeft
+            lp.marginEnd = safeRight + dp(68)
+            bottomBarScroll.layoutParams = lp
+        }
+        (barToggleBtn.layoutParams as? FrameLayout.LayoutParams)?.let { lp ->
+            lp.bottomMargin = safeBottom + dp(4)
+            lp.marginEnd = safeRight
+            barToggleBtn.layoutParams = lp
+        }
+    }
+
+    private fun updateVideoSurfaceLayout() {
+        val parentW = videoContainer.width
+        val parentH = videoContainer.height
+        if (parentW <= 0 || parentH <= 0 || videoWidth <= 0 || videoHeight <= 0) return
+        val vidAspect = videoWidth.toFloat() / videoHeight.toFloat()
+        val boxAspect = parentW.toFloat() / parentH.toFloat()
+        val targetW: Int
+        val targetH: Int
+        if (vidAspect > boxAspect) {
+            targetW = parentW
+            targetH = (parentW / vidAspect).roundToInt().coerceAtLeast(1)
+        } else {
+            targetH = parentH
+            targetW = (parentH * vidAspect).roundToInt().coerceAtLeast(1)
+        }
+        val lp = surfaceView.layoutParams as FrameLayout.LayoutParams
+        if (lp.width != targetW || lp.height != targetH) {
+            lp.width = targetW
+            lp.height = targetH
+            lp.gravity = Gravity.CENTER
+            surfaceView.layoutParams = lp
+        }
+    }
+
+    private fun resetZoom() {
+        zoomScale = 1f
+        panX = 0f
+        panY = 0f
+        applyZoomTransform()
+    }
+
+    private fun applyZoomTransform() {
+        val maxPanX = (videoContainer.width * (zoomScale - 1f)) * 0.5f
+        val maxPanY = (videoContainer.height * (zoomScale - 1f)) * 0.5f
+        panX = panX.coerceIn(-maxPanX, maxPanX)
+        panY = panY.coerceIn(-maxPanY, maxPanY)
+        surfaceView.scaleX = zoomScale
+        surfaceView.scaleY = zoomScale
+        surfaceView.translationX = panX
+        surfaceView.translationY = panY
+        zoomResetBadge.visibility = if (zoomScale > 1.05f) View.VISIBLE else View.GONE
+    }
+
+    @SuppressLint("ClickableViewAccessibility")
+    private fun setupTouchHandlers() {
+        scaleDetector = ScaleGestureDetector(this, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
+            override fun onScale(detector: ScaleGestureDetector): Boolean {
+                zoomScale = (zoomScale * detector.scaleFactor).coerceIn(1f, 3f)
+                applyZoomTransform()
+                return true
+            }
+        })
+
+        videoContainer.setOnTouchListener { _, event ->
+            scaleDetector.onTouchEvent(event)
+            if (isViewOnly && event.pointerCount < 2) {
+                return@setOnTouchListener true
+            }
+
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    touchDownX = event.x
+                    touchDownY = event.y
+                    lastTouchX = event.x
+                    lastTouchY = event.y
+                    touchDownTime = SystemClock.uptimeMillis()
+                    touchMoved = false
+                    twoFingerActive = false
+                    twoFingerMoved = false
+                    longPressTriggered = false
+                    pointerHeldCount.incrementAndGet()
+
+                    if (!isViewOnly && !isTrackpadMode) {
+                        sendNormalizedMoveAbs(event.x, event.y)
+                        ScreenStreamNativeBridge.sendInputPacket(ScreenInputPacketEncoder.mouseBtn(0, true))
+                        mainHandler.postDelayed(longPressRunnable, 480L)
+                    }
+                }
+
+                MotionEvent.ACTION_POINTER_DOWN -> {
+                    mainHandler.removeCallbacks(longPressRunnable)
+                    twoFingerActive = true
+                    twoFingerMoved = false
+                    lastPanFocusX = (event.getX(0) + event.getX(min(1, event.pointerCount - 1))) * 0.5f
+                    lastPanFocusY = (event.getY(0) + event.getY(min(1, event.pointerCount - 1))) * 0.5f
+                    lastScrollAccumY = 0f
+                    if (!isViewOnly && !isTrackpadMode) {
+                        ScreenStreamNativeBridge.sendInputPacket(ScreenInputPacketEncoder.mouseBtn(0, false))
+                    }
+                }
+
+                MotionEvent.ACTION_MOVE -> {
+                    if (event.pointerCount >= 2) {
+                        twoFingerActive = true
+                        val fx = (event.getX(0) + event.getX(1)) * 0.5f
+                        val fy = (event.getY(0) + event.getY(1)) * 0.5f
+                        val dx = fx - lastPanFocusX
+                        val dy = fy - lastPanFocusY
+                        lastPanFocusX = fx
+                        lastPanFocusY = fy
+                        if (hypot(dx.toDouble(), dy.toDouble()) > 2.0) {
+                            twoFingerMoved = true
+                        }
+                        if (zoomScale > 1.05f && !scaleDetector.isInProgress) {
+                            panX += dx
+                            panY += dy
+                            applyZoomTransform()
+                        } else if (!isViewOnly && isTrackpadMode && !scaleDetector.isInProgress) {
+                            lastScrollAccumY += dy
+                            if (abs(lastScrollAccumY) >= 10f) {
+                                val step = (lastScrollAccumY * 2.2f).roundToInt()
+                                lastScrollAccumY = 0f
+                                ScreenStreamNativeBridge.sendInputPacket(ScreenInputPacketEncoder.scroll(0, step))
+                            }
+                        }
+                        return@setOnTouchListener true
+                    }
+
+                    if (twoFingerActive || isViewOnly) return@setOnTouchListener true
+                    val dx = event.x - lastTouchX
+                    val dy = event.y - lastTouchY
+                    lastTouchX = event.x
+                    lastTouchY = event.y
+                    if (!touchMoved && hypot((event.x - touchDownX).toDouble(), (event.y - touchDownY).toDouble()) > touchSlopPx) {
+                        touchMoved = true
+                        mainHandler.removeCallbacks(longPressRunnable)
+                    }
+                    if (isTrackpadMode) {
+                        ScreenStreamNativeBridge.sendInputPacket(
+                            ScreenInputPacketEncoder.moveRel((dx * 1.35f).roundToInt(), (dy * 1.35f).roundToInt())
+                        )
+                    } else if (!longPressTriggered) {
+                        sendNormalizedMoveAbs(event.x, event.y)
+                    }
+                }
+
+                MotionEvent.ACTION_POINTER_UP -> {
+                    if (!isViewOnly && isTrackpadMode && !twoFingerMoved && event.pointerCount == 2) {
+                        ScreenStreamNativeBridge.sendInputPacket(ScreenInputPacketEncoder.mouseBtn(1, true))
+                        mainHandler.postDelayed({
+                            ScreenStreamNativeBridge.sendInputPacket(ScreenInputPacketEncoder.mouseBtn(1, false))
+                        }, 30L)
+                    }
+                }
+
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    mainHandler.removeCallbacks(longPressRunnable)
+                    if (pointerHeldCount.get() > 0) {
+                        pointerHeldCount.decrementAndGet()
+                    }
+                    val elapsed = SystemClock.uptimeMillis() - touchDownTime
+                    if (!isViewOnly) {
+                        if (isTrackpadMode) {
+                            if (!twoFingerActive && !touchMoved && elapsed < 260L) {
+                                ScreenStreamNativeBridge.sendInputPacket(ScreenInputPacketEncoder.mouseBtn(0, true))
+                                mainHandler.postDelayed({
+                                    ScreenStreamNativeBridge.sendInputPacket(ScreenInputPacketEncoder.mouseBtn(0, false))
+                                }, 30L)
+                            }
+                        } else if (!longPressTriggered) {
+                            ScreenStreamNativeBridge.sendInputPacket(ScreenInputPacketEncoder.mouseBtn(0, false))
+                        }
+                    }
+                    if (event.actionMasked == MotionEvent.ACTION_CANCEL) {
+                        pointerHeldCount.set(0)
+                        ScreenStreamNativeBridge.releaseAllInputs()
+                    }
+                    twoFingerActive = false
+                }
+            }
+            true
+        }
+    }
+
+    private fun sendNormalizedMoveAbs(containerX: Float, containerY: Float) {
+        val w = surfaceView.width.toFloat()
+        val h = surfaceView.height.toFloat()
+        if (w <= 0f || h <= 0f) return
+        // Map touch coordinates inside zoomed/panned SurfaceView bounds
+        val centerX = videoContainer.width * 0.5f + panX
+        val centerY = videoContainer.height * 0.5f + panY
+        val localX = ((containerX - centerX) / zoomScale) + (w * 0.5f)
+        val localY = ((containerY - centerY) / zoomScale) + (h * 0.5f)
+        val nx = (localX / w).coerceIn(0f, 1f)
+        val ny = (localY / h).coerceIn(0f, 1f)
+        ScreenStreamNativeBridge.sendInputPacket(ScreenInputPacketEncoder.moveAbs(nx, ny))
+    }
+
+    private fun sendQuickKey(scancode: Int, extended: Boolean) {
+        if (isViewOnly) return
+        ScreenStreamNativeBridge.sendInputPacket(ScreenInputPacketEncoder.keyScancode(scancode, true, extended))
+        mainHandler.postDelayed({
+            ScreenStreamNativeBridge.sendInputPacket(ScreenInputPacketEncoder.keyScancode(scancode, false, extended))
+        }, 35L)
+    }
+
+    private fun sendAltTab() {
+        if (isViewOnly) return
+        ScreenStreamNativeBridge.sendInputPacket(ScreenInputPacketEncoder.keyScancode(0x38, true, false))
+        ScreenStreamNativeBridge.sendInputPacket(ScreenInputPacketEncoder.keyScancode(0x0F, true, false))
+        mainHandler.postDelayed({
+            ScreenStreamNativeBridge.sendInputPacket(ScreenInputPacketEncoder.keyScancode(0x0F, false, false))
+            ScreenStreamNativeBridge.sendInputPacket(ScreenInputPacketEncoder.keyScancode(0x38, false, false))
+        }, 45L)
+    }
+
+    private fun openImeKeyboard() {
+        if (isViewOnly) return
+        suppressImeWatcher = true
+        imeCaptureEdit.setText("")
+        suppressImeWatcher = false
+        imeCaptureEdit.requestFocus()
+        val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+        imm?.showSoftInput(imeCaptureEdit, InputMethodManager.SHOW_IMPLICIT)
+    }
+
+    private fun mapAndroidKeyToScancode(keyCode: Int): Pair<Int, Boolean>? {
+        return when (keyCode) {
+            KeyEvent.KEYCODE_ESCAPE -> 0x01 to false
+            KeyEvent.KEYCODE_DEL -> 0x0E to false
+            KeyEvent.KEYCODE_TAB -> 0x0F to false
+            KeyEvent.KEYCODE_ENTER -> 0x1C to false
+            KeyEvent.KEYCODE_DPAD_UP -> 0x48 to true
+            KeyEvent.KEYCODE_DPAD_DOWN -> 0x50 to true
+            KeyEvent.KEYCODE_DPAD_LEFT -> 0x4B to true
+            KeyEvent.KEYCODE_DPAD_RIGHT -> 0x4D to true
+            KeyEvent.KEYCODE_FORWARD_DEL -> 0x53 to true
+            KeyEvent.KEYCODE_MOVE_HOME -> 0x47 to true
+            KeyEvent.KEYCODE_MOVE_END -> 0x4F to true
+            else -> null
+        }
+    }
+
+    private fun showMonitorPicker() {
+        if (monitors.isEmpty()) {
+            ScreenStreamNativeBridge.selectMonitor("PRIMARY")
+            return
+        }
+        val labels = monitors.map { it.name.ifBlank { it.id } }.toTypedArray()
+        AlertDialog.Builder(this)
+            .setTitle("Select Display")
+            .setItems(labels) { _, idx ->
+                val picked = monitors.getOrNull(idx) ?: return@setItems
+                activeMonitorId = picked.id
+                btnMonitor.text = picked.name.ifBlank { "Display ${idx + 1}" }
+                ScreenStreamNativeBridge.selectMonitor(picked.id)
+            }
+            .show()
+    }
+
+    private fun updateStopButtonStyle() {
+        if (stopArmed) {
+            btnStop.text = "Tap Again"
+            btnStop.background = makePillBg(COLOR_DANGER, Color.TRANSPARENT, 999)
+            btnStop.setTextColor(Color.WHITE)
+        } else {
+            btnStop.text = "Stop"
+            btnStop.background = makePillBg(COLOR_SURFACE_ALT, COLOR_STROKE, 999)
+            btnStop.setTextColor(COLOR_INK)
+        }
+    }
+
+    private fun handleStopTap() {
+        if (!stopArmed) {
+            stopArmed = true
+            updateStopButtonStyle()
+            mainHandler.removeCallbacks(disarmStopRunnable)
+            mainHandler.postDelayed(disarmStopRunnable, ARMED_STOP_MS)
+            return
+        }
+        mainHandler.removeCallbacks(disarmStopRunnable)
+        exitReason = "user_stopped"
+        ScreenStreamNativeBridge.releaseAllInputs()
+        ScreenStreamNativeBridge.stopClient()
+        finish()
+    }
+
+    private fun updatePillTone(view: TextView, bg: Int, fg: Int) {
+        view.background = makePillBg(bg, Color.TRANSPARENT, 999)
+        view.setTextColor(fg)
+    }
+
+    private fun pollNativeState(measuredFps: Float) {
+        val raw = ScreenStreamNativeBridge.getStateJson()
+        if (raw.isBlank() || raw == "{}") return
+        try {
+            val obj = JSONObject(raw)
+            val state = obj.optString("state", "idle")
+            val routeTier = obj.optString("route_tier", "unknown").uppercase()
+            val rttMs = obj.optDouble("net_rtt_ms", 0.0)
+            val lossPct = obj.optDouble("packet_loss_pct", 0.0)
+            val bitrateKbps = obj.optInt("bitrate_kbps", 0)
+            val codec = obj.optString("active_codec", "H.264")
+            val hostFps = obj.optDouble("fps", 0.0).toFloat()
+            val displayFps = if (measuredFps > 0.5f) measuredFps else hostFps
+            val decMs = java.lang.Double.longBitsToDouble(lastDecodeMsBits.get())
+
+            when (state) {
+                "streaming" -> {
+                    statusPill.text = "LIVE"
+                    updatePillTone(statusPill, COLOR_ACCENT, COLOR_ACCENT_INK)
+                    statusBanner.visibility = View.GONE
+                }
+                "waiting_host_confirm" -> {
+                    statusPill.text = "CONFIRM"
+                    updatePillTone(statusPill, COLOR_WARN, COLOR_ACCENT_INK)
+                    statusBanner.visibility = View.VISIBLE
+                    statusBanner.text = "Waiting for Host to allow this session..."
+                }
+                "recovering" -> {
+                    statusPill.text = "RECOVERING"
+                    updatePillTone(statusPill, COLOR_WARN, COLOR_ACCENT_INK)
+                    statusBanner.visibility = View.VISIBLE
+                    statusBanner.text = "Reconnecting stream after network change..."
+                }
+                "declined", "revoked", "error" -> {
+                    val reason = obj.optString("last_error", state)
+                    statusPill.text = state.uppercase()
+                    updatePillTone(statusPill, COLOR_DANGER, Color.WHITE)
+                    statusBanner.visibility = View.VISIBLE
+                    statusBanner.text = "Stream ended: $reason"
+                }
+                else -> {
+                    statusPill.text = "CONNECTING"
+                    updatePillTone(statusPill, COLOR_BLUE, COLOR_ACCENT_INK)
+                }
+            }
+
+            val badgeText = when (routeTier) {
+                "LAN" -> "LAN"
+                "P2P" -> "P2P"
+                "RELAY" -> "RELAY"
+                else -> "AUTO"
+            }
+            val badgeBg = when (badgeText) {
+                "LAN" -> COLOR_ACCENT
+                "P2P" -> COLOR_BLUE
+                "RELAY" -> COLOR_WARN
+                else -> COLOR_SURFACE_ALT
+            }
+            routeBadge.text = badgeText
+            updatePillTone(routeBadge, badgeBg, if (badgeText == "AUTO") COLOR_INK else COLOR_ACCENT_INK)
+
+            hudMetricsText.text = String.format(
+                "%d FPS  %d ms  Dec %.1f  %.1f%%  %d kbps  %s",
+                displayFps.roundToInt(),
+                rttMs.roundToInt(),
+                decMs,
+                lossPct,
+                bitrateKbps,
+                codec
+            )
+
+            val monArr = obj.optJSONArray("monitors")
+            if (monArr != null && monArr.length() > 0) {
+                val parsed = ArrayList<MonitorItem>(monArr.length())
+                for (i in 0 until monArr.length()) {
+                    val m = monArr.optJSONObject(i) ?: continue
+                    val id = m.optString("id", "PRIMARY")
+                    val name = m.optString("name", "Display ${i + 1}")
+                    parsed.add(MonitorItem(id, name))
+                }
+                if (parsed.size != monitors.size) {
+                    monitors.clear()
+                    monitors.addAll(parsed)
+                    if (activeMonitorId.isEmpty() && monitors.isNotEmpty()) {
+                        activeMonitorId = monitors[0].id
+                        btnMonitor.text = monitors[0].name
+                    }
+                }
+            }
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun startWorkerThreads() {
+        videoThread = Thread({ runVideoDecodeLoop() }, "MyServer-ScreenVideo").apply {
+            isDaemon = true
+            start()
+        }
+        audioThread = Thread({ runAudioPlaybackLoop() }, "MyServer-ScreenAudio").apply {
+            isDaemon = true
+            start()
+        }
+    }
+
+    private fun runVideoDecodeLoop() {
+        try {
+            Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_DISPLAY)
+        } catch (_: Throwable) {
+        }
+        var decoder: MediaCodec? = null
+        var decoderConfigured = false
+        var waitingForKeyOrConfig = true
+        val bufInfo = MediaCodec.BufferInfo()
+
+        try {
+            while (running.get()) {
+                val surface = videoSurface
+                if (!surfaceReady.get() || surface == null || !surface.isValid) {
+                    if (decoder != null) {
+                        releaseCodecQuietly(decoder)
+                        decoder = null
+                        decoderConfigured = false
+                        waitingForKeyOrConfig = true
+                    }
+                    SystemClock.sleep(16L)
+                    continue
+                }
+
+                if (decoder == null) {
+                    decoder = try {
+                        MediaCodec.createDecoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
+                    } catch (_: Throwable) {
+                        SystemClock.sleep(100L)
+                        continue
+                    }
+                    decoderConfigured = false
+                    waitingForKeyOrConfig = true
+                }
+
+                val packet = ScreenStreamNativeBridge.pollVideoFrame()
+                if (packet == null || packet.size <= 12) {
+                    drainDecoderOutputs(decoder, decoderConfigured, bufInfo)
+                    SystemClock.sleep(2L)
+                    continue
+                }
+
+                val headerBuf = ByteBuffer.wrap(packet, 0, 12).order(ByteOrder.BIG_ENDIAN)
+                val ptsUs = headerBuf.long
+                val flags = headerBuf.int
+                val payloadLen = packet.size - 12
+                val isConfig = (flags and VIDEO_FLAG_CODEC_CONFIG) != 0
+                val isKey = (flags and VIDEO_FLAG_KEYFRAME) != 0
+
+                if (!decoderConfigured) {
+                    if (!isConfig && !isKey) {
+                        continue
+                    }
+                    val format = MediaFormat.createVideoFormat(
+                        MediaFormat.MIMETYPE_VIDEO_AVC,
+                        videoWidth,
+                        videoHeight
+                    )
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                        try {
+                            format.setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
+                        } catch (_: Throwable) {
+                        }
+                    }
+                    try {
+                        format.setInteger(MediaFormat.KEY_PRIORITY, 0)
+                    } catch (_: Throwable) {
+                    }
+                    try {
+                        decoder.configure(format, surface, null, 0)
+                        decoder.start()
+                        decoderConfigured = true
+                        waitingForKeyOrConfig = false
+                    } catch (_: Throwable) {
+                        releaseCodecQuietly(decoder)
+                        decoder = null
+                        SystemClock.sleep(80L)
+                        continue
+                    }
+                }
+
+                if (waitingForKeyOrConfig && !isConfig && !isKey) {
+                    continue
+                }
+                if (isKey || isConfig) {
+                    waitingForKeyOrConfig = false
+                }
+
+                val t0 = System.nanoTime()
+                try {
+                    val inIdx = decoder.dequeueInputBuffer(4_000L)
+                    if (inIdx >= 0) {
+                        val inBuf = decoder.getInputBuffer(inIdx)
+                        if (inBuf != null && inBuf.capacity() >= payloadLen) {
+                            inBuf.clear()
+                            inBuf.put(packet, 12, payloadLen)
+                            val codecFlags = if (isConfig) MediaCodec.BUFFER_FLAG_CODEC_CONFIG else 0
+                            decoder.queueInputBuffer(inIdx, 0, payloadLen, ptsUs, codecFlags)
+                        } else {
+                            decoder.queueInputBuffer(inIdx, 0, 0, ptsUs, 0)
+                        }
+                    }
+                } catch (_: Throwable) {
+                    releaseCodecQuietly(decoder)
+                    decoder = null
+                    decoderConfigured = false
+                    waitingForKeyOrConfig = true
+                    continue
+                }
+
+                val drained = drainDecoderOutputs(decoder, true, bufInfo)
+                if (drained > 0) {
+                    val decMs = (System.nanoTime() - t0) / 1_000_000.0
+                    lastDecodeMsBits.set(java.lang.Double.doubleToLongBits(decMs))
+                }
+            }
+        } finally {
+            releaseCodecQuietly(decoder)
+        }
+    }
+
+    private fun drainDecoderOutputs(
+        decoder: MediaCodec?,
+        configured: Boolean,
+        bufInfo: MediaCodec.BufferInfo
+    ): Int {
+        if (decoder == null || !configured) return 0
+        var count = 0
+        try {
+            while (true) {
+                val outIdx = decoder.dequeueOutputBuffer(bufInfo, 0L)
+                when {
+                    outIdx >= 0 -> {
+                        val r0 = System.nanoTime()
+                        decoder.releaseOutputBuffer(outIdx, true)
+                        val renderMs = (System.nanoTime() - r0) / 1_000_000.0
+                        lastRenderMsBits.set(java.lang.Double.doubleToLongBits(renderMs))
+                        renderedFrames.incrementAndGet()
+                        count++
+                    }
+                    outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
+                        val fmt = decoder.outputFormat
+                        val w = fmt.getInteger(MediaFormat.KEY_WIDTH)
+                        val h = fmt.getInteger(MediaFormat.KEY_HEIGHT)
+                        if (w > 0 && h > 0) {
+                            videoWidth = w
+                            videoHeight = h
+                            mainHandler.post { updateVideoSurfaceLayout() }
+                        }
+                    }
+                    else -> break
+                }
+            }
+        } catch (_: Throwable) {
+        }
+        return count
+    }
+
+    /**
+     * Decodes Opus 48 kHz stereo packets directly into a low-latency `AudioTrack`.
+     * Hard lock: never requests audio focus so Listen Together (`MusicPlaybackService`)
+     * continues running undisturbed.
+     */
+    private fun runAudioPlaybackLoop() {
+        try {
+            Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO)
+        } catch (_: Throwable) {
+        }
+
+        val sampleRate = 48_000
+        val channelMask = AudioFormat.CHANNEL_OUT_STEREO
+        val encoding = AudioFormat.ENCODING_PCM_16BIT
+        val minBuf = AudioTrack.getMinBufferSize(sampleRate, channelMask, encoding).coerceAtLeast(3840)
+
+        var audioTrack: AudioTrack? = null
+        var opusDecoder: MediaCodec? = null
+        val bufInfo = MediaCodec.BufferInfo()
+
+        try {
+            val attrs = AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_GAME)
+                .setContentType(AudioAttributes.CONTENT_TYPE_MOVIE)
+                .build()
+            val fmt = AudioFormat.Builder()
+                .setSampleRate(sampleRate)
+                .setChannelMask(channelMask)
+                .setEncoding(encoding)
+                .build()
+            val trackBuilder = AudioTrack.Builder()
+                .setAudioAttributes(attrs)
+                .setAudioFormat(fmt)
+                .setBufferSizeInBytes(minBuf * 2)
+                .setTransferMode(AudioTrack.MODE_STREAM)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                trackBuilder.setPerformanceMode(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY)
+            }
+            audioTrack = trackBuilder.build()
+            audioTrack.play()
+
+            val opusFormat = MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_OPUS, sampleRate, 2)
+            val opusHead = byteArrayOf(
+                'O'.code.toByte(), 'p'.code.toByte(), 'u'.code.toByte(), 's'.code.toByte(),
+                'H'.code.toByte(), 'e'.code.toByte(), 'a'.code.toByte(), 'd'.code.toByte(),
+                1, // version
+                2, // channels (stereo)
+                0x38, 0x01, // pre-skip = 312 LE
+                0x80.toByte(), 0xBB.toByte(), 0x00, 0x00, // 48000 Hz LE
+                0x00, 0x00, // output gain
+                0x00 // mapping family 0
+            )
+            val csd1 = ByteBuffer.allocate(8).order(ByteOrder.LITTLE_ENDIAN).putLong(6_500_000L).array()
+            val csd2 = ByteBuffer.allocate(8).order(ByteOrder.LITTLE_ENDIAN).putLong(80_000_000L).array()
+            opusFormat.setByteBuffer("csd-0", ByteBuffer.wrap(opusHead))
+            opusFormat.setByteBuffer("csd-1", ByteBuffer.wrap(csd1))
+            opusFormat.setByteBuffer("csd-2", ByteBuffer.wrap(csd2))
+
+            opusDecoder = MediaCodec.createDecoderByType(MediaFormat.MIMETYPE_AUDIO_OPUS)
+            opusDecoder.configure(opusFormat, null, null, 0)
+            opusDecoder.start()
+
+            while (running.get()) {
+                val packet = ScreenStreamNativeBridge.pollAudioPacket()
+                if (packet == null || packet.size <= 8) {
+                    SystemClock.sleep(4L)
+                    continue
+                }
+                val ptsUs = ByteBuffer.wrap(packet, 0, 8).order(ByteOrder.BIG_ENDIAN).long
+                val payloadLen = packet.size - 8
+                val inIdx = opusDecoder.dequeueInputBuffer(4_000L)
+                if (inIdx >= 0) {
+                    val inBuf = opusDecoder.getInputBuffer(inIdx)
+                    if (inBuf != null && inBuf.capacity() >= payloadLen) {
+                        inBuf.clear()
+                        inBuf.put(packet, 8, payloadLen)
+                        opusDecoder.queueInputBuffer(inIdx, 0, payloadLen, ptsUs, 0)
+                    }
+                }
+                while (true) {
+                    val outIdx = opusDecoder.dequeueOutputBuffer(bufInfo, 0L)
+                    if (outIdx >= 0) {
+                        val outBuf = opusDecoder.getOutputBuffer(outIdx)
+                        if (outBuf != null && bufInfo.size > 0 && !audioMuted.get()) {
+                            val pcm = ByteArray(bufInfo.size)
+                            outBuf.position(bufInfo.offset)
+                            outBuf.get(pcm, 0, bufInfo.size)
+                            audioTrack.write(pcm, 0, pcm.size, AudioTrack.WRITE_NON_BLOCKING)
+                        }
+                        opusDecoder.releaseOutputBuffer(outIdx, false)
+                    } else {
+                        break
+                    }
+                }
+            }
+        } catch (_: Throwable) {
+        } finally {
+            releaseCodecQuietly(opusDecoder)
+            try {
+                audioTrack?.pause()
+                audioTrack?.flush()
+                audioTrack?.release()
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
+    private fun releaseCodecQuietly(codec: MediaCodec?) {
+        if (codec == null) return
+        try {
+            codec.stop()
+        } catch (_: Throwable) {
+        }
+        try {
+            codec.release()
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun enterImmersiveMode() {
+        try {
+            val controller = WindowInsetsControllerCompat(window, window.decorView)
+            controller.systemBarsBehavior =
+                WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            controller.hide(WindowInsetsCompat.Type.systemBars())
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun acquireWifiLock() {
+        try {
+            if (wifiLock == null) {
+                val wm = applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+                if (wm != null) {
+                    val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+                    } else {
+                        @Suppress("DEPRECATION")
+                        WifiManager.WIFI_MODE_FULL_HIGH_PERF
+                    }
+                    wifiLock = wm.createWifiLock(mode, "MyServer:ScreenStream").apply {
+                        setReferenceCounted(false)
+                    }
+                }
+            }
+            if (wifiLock?.isHeld == false) {
+                wifiLock?.acquire()
+            }
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun releaseWifiLock() {
+        try {
+            if (wifiLock?.isHeld == true) {
+                wifiLock?.release()
+            }
+        } catch (_: Throwable) {
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        enterImmersiveMode()
+        acquireWifiLock()
+    }
+
+    override fun onPause() {
+        super.onPause()
+        pointerHeldCount.set(0)
+        ScreenStreamNativeBridge.releaseAllInputs()
+        releaseWifiLock()
+    }
+
+    override fun onStop() {
+        super.onStop()
+        ScreenStreamNativeBridge.releaseAllInputs()
+    }
+
+    override fun onDestroy() {
+        running.set(false)
+        mainHandler.removeCallbacksAndMessages(null)
+        pointerHeldCount.set(0)
+        ScreenStreamNativeBridge.releaseAllInputs()
+        ScreenStreamNativeBridge.stopClient()
+        releaseWifiLock()
+        try {
+            videoThread?.join(250L)
+        } catch (_: Throwable) {
+        }
+        try {
+            audioThread?.join(250L)
+        } catch (_: Throwable) {
+        }
+        val listener = onClosedListener
+        onClosedListener = null
+        listener?.invoke(exitReason)
+        super.onDestroy()
+    }
+}

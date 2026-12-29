@@ -885,6 +885,9 @@ class MainActivity : TauriActivity() {
                     if (sig != lastNetworkTransportSig) {
                         lastNetworkTransportSig = sig
                         notifyWebViewNetworkChanged()
+                        ScreenStreamNativeBridge.notifyNetworkChanged(
+                            ScreenStreamNativeBridge.collectLocalIpv4AddressesJson()
+                        )
                     }
                 }
 
@@ -893,12 +896,18 @@ class MainActivity : TauriActivity() {
                     if (sig != lastNetworkTransportSig) {
                         lastNetworkTransportSig = sig
                         notifyWebViewNetworkChanged()
+                        ScreenStreamNativeBridge.notifyNetworkChanged(
+                            ScreenStreamNativeBridge.collectLocalIpv4AddressesJson()
+                        )
                     }
                 }
 
                 override fun onLost(network: Network) {
                     lastNetworkTransportSig = readNetworkTransportSig()
                     notifyWebViewNetworkChanged()
+                    ScreenStreamNativeBridge.notifyNetworkChanged(
+                        ScreenStreamNativeBridge.collectLocalIpv4AddressesJson()
+                    )
                 }
             }
             cm.registerDefaultNetworkCallback(cb)
@@ -1863,6 +1872,9 @@ class MainActivity : TauriActivity() {
         stopAirMouseSensor()
         exitCustomFullscreen()
         if (isFinishing) {
+            try {
+                ScreenStreamNativeBridge.stopClient()
+            } catch (_: Throwable) {}
             try {
                 stopService(Intent(this, MusicPlaybackService::class.java))
             } catch (_: Throwable) {}
@@ -5168,6 +5180,43 @@ class MainActivity : TauriActivity() {
                     activity.overridePendingTransition(android.R.anim.fade_in, 0)
                 } catch (_: Exception) {
                 }
+            }
+        }
+
+        @JavascriptInterface
+        fun openNativeRemoteScreen(configJson: String): Boolean {
+            if (configJson.isBlank()) return false
+            return try {
+                val obj = JSONObject(configJson)
+                val ipsArr = JSONArray()
+                for (ip in ScreenStreamNativeBridge.collectLocalIpv4Addresses()) {
+                    ipsArr.put(ip)
+                }
+                obj.put("localIps", ipsArr)
+                val enriched = obj.toString()
+                activity.runOnUiThread {
+                    try {
+                        NativeRemoteScreenActivity.onClosedListener = { reason ->
+                            activity.runOnUiThread {
+                                try {
+                                    val escapedReason = JSONObject.quote(reason)
+                                    val js = "window.dispatchEvent(new CustomEvent('myserver:native-screen-closed',{detail:{reason:$escapedReason}}));"
+                                    activity.activeWebView?.evaluateJavascript(js, null)
+                                } catch (_: Throwable) {
+                                }
+                            }
+                        }
+                        val intent = Intent(activity, NativeRemoteScreenActivity::class.java).apply {
+                            putExtra(NativeRemoteScreenActivity.EXTRA_CONFIG_JSON, enriched)
+                        }
+                        activity.startActivity(intent)
+                        activity.overridePendingTransition(android.R.anim.fade_in, 0)
+                    } catch (_: Throwable) {
+                    }
+                }
+                true
+            } catch (_: Throwable) {
+                false
             }
         }
 

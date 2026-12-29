@@ -16643,6 +16643,7 @@
   <link rel="stylesheet" href="/android-modules.css">
   <link rel="stylesheet" href="/music-player.css">
   <link rel="stylesheet" href="/doc-scanner.css">
+  <link rel="stylesheet" href="/screen-stream.css">
 </head>
 <body>
   <canvas id="myserverAmbientBgCanvas" aria-hidden="true"></canvas>
@@ -18627,11 +18628,11 @@
                   <h2 class="t-heading" id="lblSettingsUpdateTitle" style="margin:0; font-size:15px;">App &amp; Backend Updates</h2>
                 </div>
               </div>
-              <span class="status-pill neutral mono" id="androidAppVersionChip">v1.8.6</span>
+              <span class="status-pill neutral mono" id="androidAppVersionChip">v1.8.7</span>
             </div>
             <div class="sheet-field-group">
               <div class="sheet-field-head">
-                <div class="switch-info"><strong>MyServer Android</strong><span id="androidAppUpdateDetail">Installed: v1.8.6</span></div>
+                <div class="switch-info"><strong>MyServer Android</strong><span id="androidAppUpdateDetail">Installed: v1.8.7</span></div>
               </div>
               <div id="androidAppUpdateBtns" class="settings-btn-flex-row">
                 <button type="button" class="btn-sm primary" onclick="checkAndroidAppUpdate()">Check Update</button>
@@ -18759,6 +18760,17 @@
             <div class="tool-card-body">
               <span class="tool-title">Remote Control</span>
               <span class="tool-desc">Touchpad, Laser, Xbox &amp; PC</span>
+            </div>
+          </button>
+
+          <button type="button" class="tool-card" id="v3ToolScreenStreamCard" onclick="openScreenStreamModal()">
+            <div class="tool-card-top">
+              <span class="tool-icon tone-blue"><svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="3" width="14" height="11" rx="2"/><path d="M6 18h6"/><path d="M9 14v4"/><rect x="16" y="10" width="6" height="11" rx="1.5"/><circle cx="19" cy="18.2" r="0.8" fill="currentColor" stroke="none"/></svg></span>
+              <span class="tool-status info" id="v3ToolScreenStreamStatus">Beta</span>
+            </div>
+            <div class="tool-card-body">
+              <span class="tool-title">Screen Stream</span>
+              <span class="tool-desc">Remote PC &amp; Mirror HP</span>
             </div>
           </button>
 
@@ -18893,6 +18905,7 @@
 
       <!-- Document Scanner Full-Page View -->
       <div id="docScannerView" class="workspace-view" style="display: none;"></div>
+      <div id="screenStreamView" class="workspace-view" style="display: none;"></div>
     </main>
   </div>
 
@@ -19575,7 +19588,7 @@
             </span>
             <div style="display:flex;flex-direction:column;gap:2px;min-width:0;">
               <strong id="androidUpdatePromptHeading">My-Server Android</strong>
-              <span class="t-meta" id="androidUpdatePromptMeta">Installed v1.8.6</span>
+              <span class="t-meta" id="androidUpdatePromptMeta">Installed v1.8.7</span>
             </div>
           </div>
           <div class="t-meta" id="androidUpdatePromptNotes" style="line-height:1.48;white-space:pre-line;">A new version of My-Server Android is ready to install.</div>
@@ -23621,6 +23634,7 @@
         settings: document.getElementById('settingsView'),
         tools: document.getElementById('toolsView'),
         'doc-scanner': document.getElementById('docScannerView'),
+        'screen-stream': document.getElementById('screenStreamView'),
         admin: document.getElementById('adminView'),
       };
       document.getElementById('dashboardView').style.display = viewName === 'home' ? 'flex' : 'none';
@@ -23635,6 +23649,8 @@
       if (toolsEl) toolsEl.style.display = viewName === 'tools' ? 'flex' : 'none';
       const docScannerEl = document.getElementById('docScannerView');
       if (docScannerEl) docScannerEl.style.display = viewName === 'doc-scanner' ? 'flex' : 'none';
+      const screenStreamEl = document.getElementById('screenStreamView');
+      if (screenStreamEl) screenStreamEl.style.display = viewName === 'screen-stream' ? 'flex' : 'none';
       document.getElementById('adminView').style.display = (viewName === 'admin' && currentUserIsAdmin) ? 'flex' : 'none';
       if (viewName === 'tools') {
         window.MyServerAndroidUI?.startBackupStatusPolling?.();
@@ -32933,7 +32949,8 @@
         document.getElementById('androidUpdatePromptModal')?.classList.contains('active') ||
         document.getElementById('actionSheetBackdrop')?.classList.contains('active') ||
         document.getElementById('sshTerminalModal')?.classList.contains('active') ||
-        document.getElementById('accountSettingsModal')?.classList.contains('active')
+        document.getElementById('accountSettingsModal')?.classList.contains('active') ||
+        document.getElementById('screenStreamViewer')?.classList.contains('active')
       );
       const nonInlineSearchOpen = Boolean(typeof dockSearchOpen !== 'undefined' && dockSearchOpen && !(typeof isInlineDockSearchView === 'function' && isInlineDockSearchView(activeView)));
       const shouldLock = viewerOpen || musicOpen || switcherOpen || notifOpen || sheetOpen || nonInlineSearchOpen;
@@ -36733,7 +36750,7 @@
         device_name: osLabel,
         device_type: devType,
         app_version: (typeof getInstalledAndroidAppVersion === 'function' && getInstalledAndroidAppVersion())
-          || (typeof FALLBACK_ANDROID_APP_VERSION !== 'undefined' ? FALLBACK_ANDROID_APP_VERSION : '1.8.6'),
+          || (typeof FALLBACK_ANDROID_APP_VERSION !== 'undefined' ? FALLBACK_ANDROID_APP_VERSION : '1.8.7'),
         channel: 'web_session',
         browser_name: nativeDevId ? 'MyServer App' : browser,
         device_fingerprint: computeCrossBrowserDeviceFingerprint(),
@@ -44982,7 +44999,7 @@
       } catch (_) {}
     };
 
-    const FALLBACK_ANDROID_APP_VERSION = '1.8.6';
+    const FALLBACK_ANDROID_APP_VERSION = '1.8.7';
     const AUTO_CHECK_UPDATE_KEY = 'myserver_auto_check_update_v1';
     const AUTO_UPDATE_TS_ANDROID_KEY = 'myserver_auto_update_ts_android_v2';
     const AUTO_UPDATE_TS_BACKEND_KEY = 'myserver_auto_update_ts_backend_v2';
@@ -46003,6 +46020,7 @@
         gallery: 'galleryView',
         tools: 'toolsView',
         'doc-scanner': 'docScannerView',
+        'screen-stream': 'screenStreamView',
         backup: 'backupView',
         'shared-links': 'sharedLinksView',
         admin: 'adminView',
@@ -46094,6 +46112,7 @@
         gallery: 2,
         tools: 3,
         'doc-scanner': 3,
+        'screen-stream': 3,
         backup: 3,
         'shared-links': 3,
         admin: 3,
@@ -47006,6 +47025,9 @@
       if (window.DocScannerUI && typeof window.DocScannerUI.handleBack === 'function' && window.DocScannerUI.handleBack()) {
         return true;
       }
+      if (window.ScreenStreamUI && typeof window.ScreenStreamUI.handleBack === 'function' && window.ScreenStreamUI.handleBack()) {
+        return true;
+      }
       if (document.getElementById('setupWizardOverlay')?.classList.contains('active') && window.MyServerAndroidUI && typeof window.MyServerAndroidUI.closeSetupWizard === 'function') {
         const backBtn = document.getElementById('btnWizBackTop');
         if (!backBtn || backBtn.style.visibility !== 'hidden') {
@@ -47044,7 +47066,7 @@
       if (cur === 'explorer' && explorerSourceTab !== 'phone' && currentPath) { goParentFolder(); return true; }
       if (cur === 'shared-with-me') { openToolsView(true); return true; }
       if (cur === 'gallery' && typeof galleryActiveAlbum !== 'undefined' && galleryActiveAlbum) { closeGalleryAlbumDetail(true); return true; }
-      if (cur === 'backup' || cur === 'shared-links' || cur === 'admin' || cur === 'settings' || cur === 'doc-scanner') { openToolsView(true); return true; }
+      if (cur === 'backup' || cur === 'shared-links' || cur === 'admin' || cur === 'settings' || cur === 'doc-scanner' || cur === 'screen-stream') { openToolsView(true); return true; }
       if (cur !== 'home') { openHomeView(); return true; }
       if (isOsBack) {
         const now = Date.now();
@@ -48761,6 +48783,7 @@
         if (document.documentElement.classList.contains('is-auth-active')) return true;
         if (document.body.classList.contains('has-viewer-open')) return true;
         if (document.getElementById('musicPlayerOverlay')?.classList.contains('is-open') || document.getElementById('dsLiveOverlayRoot')?.classList.contains('is-open')) return true;
+        if (document.getElementById('screenStreamViewer')?.classList.contains('active')) return true;
         if (document.getElementById('notifCenterPanel')?.classList.contains('active')) return true;
         if (document.querySelector('.modal-backdrop.active, #dash-wrap.is-edit-mode')) return true;
         return false;
@@ -48772,7 +48795,7 @@
         const diskList = target.closest('#dashDisksList, #dashPinnedFoldersBody');
         if (diskList && diskList.scrollHeight > diskList.clientHeight + 2) return true;
         return Boolean(target.closest(
-          'input, textarea, select, [contenteditable="true"], .m3-carousel-scroller, #galleryMemoriesStrip, .xb-canvas, .touchpad-surface, .dock-cluster, .dock-search-results, .account-switcher-popover, .modal-backdrop, #notifCenterPanel, #notifCenterBackdrop'
+          'input, textarea, select, [contenteditable="true"], .m3-carousel-scroller, #galleryMemoriesStrip, .xb-canvas, .touchpad-surface, .dock-cluster, .dock-search-results, .account-switcher-popover, .modal-backdrop, #notifCenterPanel, #notifCenterBackdrop, #screenStreamViewer'
         ));
       };
 
@@ -50798,5 +50821,6 @@
   </div>
   <script src="/music-player.js"></script>
   <script src="/doc-scanner.js"></script>
+  <script src="/screen-stream.js"></script>
 </body>
 </html>

@@ -364,6 +364,19 @@ if app_el is not None:
         )
         act.set(attr("theme"), "@style/Theme.AppCompat.NoActionBar")
 
+    if ".NativeRemoteScreenActivity" not in existing_acts:
+        act = ET.SubElement(app_el, "activity")
+        act.set(attr("name"), ".NativeRemoteScreenActivity")
+        act.set(attr("exported"), "false")
+        act.set(attr("resizeableActivity"), "true")
+        act.set(attr("screenOrientation"), "sensor")
+        act.set(attr("windowSoftInputMode"), "adjustNothing|stateHidden")
+        act.set(
+            attr("configChanges"),
+            "orientation|keyboardHidden|keyboard|screenSize|smallestScreenSize|screenLayout|uiMode|density",
+        )
+        act.set(attr("theme"), "@style/Theme.AppCompat.NoActionBar")
+
     fp_auth = "${applicationId}.myserverfileprovider"
     myserver_prov = None
     for el in app_el.findall("provider"):

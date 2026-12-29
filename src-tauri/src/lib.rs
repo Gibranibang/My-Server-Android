@@ -2,6 +2,7 @@
 
 mod android_bridge;
 mod proxy;
+mod screen_stream;
 mod servers;
 
 use proxy::CachedRoute;
@@ -151,6 +152,22 @@ async fn set_server_route_preference(
     Ok(updated)
 }
 
+#[tauri::command]
+async fn screen_stream_client_status() -> Result<screen_stream::ClientSessionSnapshot, String> {
+    Ok(screen_stream::get_state_snapshot())
+}
+
+#[tauri::command]
+async fn screen_stream_notify_network_change(
+    local_ips: Vec<String>,
+    reason: Option<String>,
+) -> Result<bool, String> {
+    Ok(screen_stream::notify_network_changed(
+        local_ips,
+        reason.unwrap_or_else(|| "network_change".to_string()),
+    ))
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -163,6 +180,7 @@ pub fn run() {
 
             let servers = Arc::new(RwLock::new(ServerStore::load(&data_dir)));
             let route_cache = Arc::new(RwLock::new(HashMap::new()));
+            screen_stream::init_runtime(Arc::clone(&servers), Arc::clone(&route_cache));
 
             let proxy_port = tauri::async_runtime::block_on(proxy::start_local_proxy(
                 Arc::clone(&servers),
@@ -186,6 +204,8 @@ pub fn run() {
             delete_server,
             resolve_active_server_route,
             set_server_route_preference,
+            screen_stream_client_status,
+            screen_stream_notify_network_change,
         ])
         .run(tauri::generate_context!())
         .expect("error while running MyServer Android");
