@@ -5272,7 +5272,7 @@ class MainActivity : TauriActivity() {
                 JSONObject().apply {
                     put("running", running)
                     put("engine", engine)
-                    put("privacyPaused", ScreenCaptureService.isPrivacyPaused)
+                    put("privacyPaused", ScreenCaptureService.isPrivacyPaused || hostStateObj.optBoolean("privacy_paused", false))
                     put("turboAvailable", ScrcpyShizukuHost.isTurboAvailable())
                     put("shizukuAuthorized", PrivilegedBridge.isShizukuAuthorized())
                     put("shizukuRunning", PrivilegedBridge.isShizukuRunning())
@@ -5300,18 +5300,25 @@ class MainActivity : TauriActivity() {
                 obj.put("localIps", ipsArr)
                 if (!obj.has("platform")) obj.put("platform", "android")
                 val preferStandard = obj.optBoolean("forceStandard", false)
-                val enriched = obj.toString()
+                ScreenCaptureService.onStateChanged = { notifyScreenHostStatusChanged() }
 
                 if (!preferStandard && ScrcpyShizukuHost.isTurboAvailable()) {
+                    val execMode = when {
+                        PrivilegedBridge.isShizukuAuthorized() -> PrivilegedBridge.MODE_SHIZUKU
+                        PrivilegedBridge.isRootAvailable() -> PrivilegedBridge.MODE_ROOT
+                        else -> "standard"
+                    }
+                    obj.put("engine", execMode)
                     ScrcpyShizukuHost.onStateChanged = { notifyScreenHostStatusChanged() }
-                    val ok = ScrcpyShizukuHost.start(activity.applicationContext, enriched)
+                    val ok = ScrcpyShizukuHost.start(activity.applicationContext, obj.toString())
                     if (ok) {
                         notifyScreenHostStatusChanged()
                         return true
                     }
                 }
 
-                pendingScreenHostConfigJson = enriched
+                obj.put("engine", "standard")
+                pendingScreenHostConfigJson = obj.toString()
                 activity.runOnUiThread {
                     try {
                         val mpm = activity.getSystemService(Context.MEDIA_PROJECTION_SERVICE) as? android.media.projection.MediaProjectionManager

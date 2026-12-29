@@ -206,6 +206,9 @@ class ScreenCaptureService : Service() {
         @Volatile
         var thermalThrottled: Boolean = false
             private set
+
+        @Volatile
+        var onStateChanged: (() -> Unit)? = null
     }
 
     private val running = AtomicBoolean(false)
@@ -274,6 +277,7 @@ class ScreenCaptureService : Service() {
                 if (isPrivacyPaused) {
                     ScreenControlAccessibilityService.releaseAllPointers()
                 }
+                try { onStateChanged?.invoke() } catch (_: Throwable) {}
                 updateNotification()
                 return START_STICKY
             }
@@ -421,6 +425,7 @@ class ScreenCaptureService : Service() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             startInternalAudioCapture(projection)
         }
+        try { onStateChanged?.invoke() } catch (_: Throwable) {}
         updateNotification()
     }
 
@@ -488,6 +493,7 @@ class ScreenCaptureService : Service() {
                 setInteger(MediaFormat.KEY_BIT_RATE, effectiveBitrate)
                 setInteger(MediaFormat.KEY_FRAME_RATE, effectiveFps)
                 setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
+                setLong(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER, 100_000L)
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                     try {
                         setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
@@ -669,6 +675,15 @@ class ScreenCaptureService : Service() {
             "android_nav" -> {
                 ScreenControlAccessibilityService.performNavAction(obj.optInt("action", 0))
             }
+            "request_keyframe" -> {
+                try {
+                    val b = Bundle().apply {
+                        putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME, 0)
+                    }
+                    videoEncoder?.setParameters(b)
+                } catch (_: Throwable) {
+                }
+            }
             "release_all" -> {
                 pointerDown = false
                 ScreenControlAccessibilityService.releaseAllPointers()
@@ -769,6 +784,7 @@ class ScreenCaptureService : Service() {
         }
         mediaProjection = null
         ScreenStreamHostBridge.stopHost()
+        try { onStateChanged?.invoke() } catch (_: Throwable) {}
         try {
             audioThread?.join(250L)
             inputThread?.join(200L)

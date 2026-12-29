@@ -12,7 +12,7 @@
 
 use crate::proxy::CachedRoute;
 use crate::servers::{is_private_or_local_url, resolve_server_route, ServerStore};
-use futures_util::{SinkExt, StreamExt};
+use futures_util::{FutureExt, SinkExt, StreamExt};
 use myserver_stream_proto::input::{InputEvent, InputPacket};
 use myserver_stream_proto::security::PermissionMode;
 use myserver_stream_proto::signaling::{
@@ -25,7 +25,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{HashMap, VecDeque};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::panic::AssertUnwindSafe;
+use std::sync::{Arc, Mutex, Once, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use str0m::change::{SdpAnswer, SdpOffer, SdpPendingOffer};
 use str0m::channel::ChannelId;
@@ -34,9 +35,185 @@ use str0m::net::{Protocol, Receive};
 use str0m::{Candidate, Event, IceConnectionState, Input, Output, Rtc};
 use tokio::net::UdpSocket as TokioUdpSocket;
 use tokio::sync::{mpsc, RwLock};
-use tokio_tungstenite::connect_async;
 use tokio_tungstenite::tungstenite::Message as WsMessage;
+use tokio_tungstenite::{connect_async, connect_async_tls_with_config, Connector};
 use url::Url;
+
+static CRYPTO_PROVIDER_ONCE: Once = Once::new();
+
+fn ensure_crypto_providers() {
+    CRYPTO_PROVIDER_ONCE.call_once(|| {
+        str0m::crypto::from_feature_flags().install_process_default();
+        let _ = rustls::crypto::ring::default_provider().install_default();
+    });
+}
+
+#[derive(Debug)]
+struct LanInsecureCertVerifier;
+
+impl rustls::client::danger::ServerCertVerifier for LanInsecureCertVerifier {
+    fn verify_server_cert(
+        &self,
+        _end_entity: &rustls::pki_types::CertificateDer<'_>,
+        _intermediates: &[rustls::pki_types::CertificateDer<'_>],
+        _server_name: &rustls::pki_types::ServerName<'_>,
+        _ocsp_response: &[u8],
+        _now: rustls::pki_types::UnixTime,
+    ) -> Result<rustls::client::danger::ServerCertVerified, rustls::Error> {
+        Ok(rustls::client::danger::ServerCertVerified::assertion())
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        cert: &rustls::pki_types::CertificateDer<'_>,
+        dss: &rustls::DigitallySignedStruct,
+    ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+        rustls::crypto::verify_tls12_signature(
+            message,
+            cert,
+            dss,
+            &rustls::crypto::ring::default_provider().signature_verification_algorithms,
+        )
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &rustls::pki_types::CertificateDer<'_>,
+        dss: &rustls::DigitallySignedStruct,
+    ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+        rustls::crypto::verify_tls13_signature(
+            message,
+            cert,
+            dss,
+            &rustls::crypto::ring::default_provider().signature_verification_algorithms,
+        )
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
+        rustls::crypto::ring::default_provider()
+            .signature_verification_algorithms
+            .supported_schemes()
+    }
+}
+
+async fn connect_ws_tls_flexible(
+    ws_url: &str,
+) -> Result<
+    tokio_tungstenite::WebSocketStream<
+        tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
+    >,
+    String,
+> {
+    ensure_crypto_providers();
+    let http_equiv = ws_url
+        .replacen("wss://", "https://", 1)
+        .replacen("ws://", "http://", 1);
+    if ws_url.starts_with("wss://") && is_private_or_local_url(&http_equiv) {
+        let cfg = rustls::ClientConfig::builder()
+            .dangerous()
+            .with_custom_certificate_verifier(Arc::new(LanInsecureCertVerifier))
+            .with_no_client_auth();
+        let connector = Connector::Rustls(Arc::new(cfg));
+        let (ws_stream, _) = connect_async_tls_with_config(ws_url, None, false, Some(connector))
+            .await
+            .map_err(|e| format!("Signaling LAN WSS connect failed: {e}"))?;
+        Ok(ws_stream)
+    } else {
+        let (ws_stream, _) = connect_async(ws_url)
+            .await
+            .map_err(|e| format!("Signaling WS connect failed: {e}"))?;
+        Ok(ws_stream)
+    }
+}
+
+pub fn pick_matching_local_addr(candidates: &[SocketAddr], remote_ip: IpAddr) -> SocketAddr {
+    if let IpAddr::V4(rem_v4) = remote_ip {
+        let ro = rem_v4.octets();
+        if let Some(found) = candidates.iter().find(|c| match c.ip() {
+            IpAddr::V4(lv4) => {
+                let lo = lv4.octets();
+                lo[0] == ro[0] && lo[1] == ro[1] && lo[2] == ro[2]
+            }
+            _ => false,
+        }) {
+            return *found;
+        }
+        if let Some(found) = candidates.iter().find(|c| match c.ip() {
+            IpAddr::V4(lv4) => {
+                let lo = lv4.octets();
+                lo[0] == ro[0] && lo[1] == ro[1]
+            }
+            _ => false,
+        }) {
+            return *found;
+        }
+    }
+    candidates
+        .iter()
+        .copied()
+        .find(|c| !c.ip().is_loopback() && !c.ip().is_unspecified())
+        .or_else(|| candidates.first().copied())
+        .unwrap_or_else(|| SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0))
+}
+
+fn split_annex_b_nals_android(bitstream: &[u8]) -> Vec<&[u8]> {
+    let mut starts: Vec<(usize, usize)> = Vec::new();
+    let mut i = 0usize;
+    let n = bitstream.len();
+    while i + 3 <= n {
+        if bitstream[i] == 0 && bitstream[i + 1] == 0 {
+            if i + 4 <= n && bitstream[i + 2] == 0 && bitstream[i + 3] == 1 {
+                starts.push((i, i + 4));
+                i += 4;
+                continue;
+            }
+            if bitstream[i + 2] == 1 {
+                starts.push((i, i + 3));
+                i += 3;
+                continue;
+            }
+        }
+        i += 1;
+    }
+    let mut out = Vec::with_capacity(starts.len());
+    for idx in 0..starts.len() {
+        let start = starts[idx].1;
+        let end = if idx + 1 < starts.len() {
+            starts[idx + 1].0
+        } else {
+            n
+        };
+        if start < end {
+            out.push(&bitstream[start..end]);
+        }
+    }
+    out
+}
+
+fn extract_sps_pps_prefix_android(bitstream: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    for nal in split_annex_b_nals_android(bitstream) {
+        if !nal.is_empty() && matches!(nal[0] & 0x1F, 7 | 8) {
+            out.extend_from_slice(&[0, 0, 0, 1]);
+            out.extend_from_slice(nal);
+        }
+    }
+    out
+}
+
+fn has_sps_pps_android(bitstream: &[u8]) -> bool {
+    split_annex_b_nals_android(bitstream)
+        .iter()
+        .any(|nal| !nal.is_empty() && matches!(nal[0] & 0x1F, 7 | 8))
+}
+
+fn has_idr_android(bitstream: &[u8]) -> bool {
+    split_annex_b_nals_android(bitstream)
+        .iter()
+        .any(|nal| !nal.is_empty() && (nal[0] & 0x1F) == 5)
+}
 
 pub const VIDEO_RING_CAPACITY: usize = 16;
 pub const AUDIO_RING_CAPACITY: usize = 24;
@@ -302,6 +479,7 @@ pub fn init_runtime(
     servers: Arc<RwLock<ServerStore>>,
     route_cache: Arc<RwLock<HashMap<String, CachedRoute>>>,
 ) {
+    ensure_crypto_providers();
     let rt = runtime();
     if let Ok(mut g) = rt.servers.lock() {
         *g = Some(servers);
@@ -370,8 +548,28 @@ pub fn start_client(cfg: ScreenClientConfig) -> Result<(), String> {
     let audio_clone = Arc::clone(&audio_ring);
     let state_clone = Arc::clone(&state);
     spawn_client_task(async move {
-        let res = run_client_loop(cfg, cmd_rx, video_clone, audio_clone, Arc::clone(&state_clone))
-            .await;
+        let caught = AssertUnwindSafe(run_client_loop(
+            cfg,
+            cmd_rx,
+            video_clone,
+            audio_clone,
+            Arc::clone(&state_clone),
+        ))
+        .catch_unwind()
+        .await;
+        let res = match caught {
+            Ok(inner) => inner,
+            Err(panic_payload) => {
+                let msg = if let Some(s) = panic_payload.downcast_ref::<&str>() {
+                    (*s).to_string()
+                } else if let Some(s) = panic_payload.downcast_ref::<String>() {
+                    s.clone()
+                } else {
+                    "Unexpected panic in screen client".to_string()
+                };
+                Err(format!("client panic: {msg}"))
+            }
+        };
         if let Ok(mut s) = state_clone.lock() {
             s.active = false;
             if let Err(err) = res {
@@ -799,7 +997,10 @@ async fn discover_stun_reflexive_addr(
             } else {
                 format!("{host_port}:3478")
             };
-            let Ok(mut addrs) = tokio::net::lookup_host(&target_str).await else {
+            let Ok(Ok(mut addrs)) =
+                tokio::time::timeout(Duration::from_millis(1200), tokio::net::lookup_host(&target_str))
+                    .await
+            else {
                 continue;
             };
             let stun_addr = match addrs.find(|a| a.is_ipv4()) {
@@ -828,6 +1029,7 @@ async fn discover_stun_reflexive_addr(
 struct ActiveClientRtc {
     rtc: Rtc,
     udp: TokioUdpSocket,
+    local_candidate_addrs: Vec<SocketAddr>,
     pending_offer: Option<SdpPendingOffer>,
     video_mid: Mid,
     audio_mid: Mid,
@@ -855,13 +1057,18 @@ impl ActiveClientRtc {
             .port();
 
         let now = Instant::now();
-        let mut rtc = Rtc::builder().build();
+        ensure_crypto_providers();
+        let mut rtc = Rtc::builder()
+            .set_stats_interval(Some(Duration::from_secs(1)))
+            .build();
 
+        let mut local_candidate_addrs: Vec<SocketAddr> = Vec::new();
         let discovered = collect_candidate_ipv4s(local_ips);
         for ip in &discovered {
             let addr = SocketAddr::new(IpAddr::V4(*ip), local_port);
             if let Ok(cand) = Candidate::host(addr, "udp") {
                 rtc.add_local_candidate(cand);
+                local_candidate_addrs.push(addr);
             }
         }
 
@@ -886,6 +1093,7 @@ impl ActiveClientRtc {
             Self {
                 rtc,
                 udp,
+                local_candidate_addrs,
                 pending_offer: Some(pending),
                 video_mid,
                 audio_mid,
@@ -1148,9 +1356,7 @@ async fn run_client_loop(
     let mut ice_servers = fetch_ice_servers(&base_url, &cfg.auth_token).await;
     let ws_url = http_to_ws_url(&base_url, &cfg.auth_token, &cfg.device_id, &cfg.device_name)?;
 
-    let (ws_stream, _) = connect_async(&ws_url)
-        .await
-        .map_err(|e| format!("Signaling WS connect failed: {e}"))?;
+    let (ws_stream, _) = connect_ws_tls_flexible(&ws_url).await?;
     let (mut ws_write, mut ws_read) = ws_stream.split();
 
     let hello = SignalingMessage::Hello {
@@ -1161,6 +1367,7 @@ async fn run_client_loop(
         protocol_version: PROTOCOL_VERSION,
         host_ready: false,
         pubkey_b64: None,
+        turbo_mode: None,
     };
     if let Ok(text) = hello.to_json() {
         let _ = ws_write.send(WsMessage::Text(text.into())).await;
@@ -1187,6 +1394,7 @@ async fn run_client_loop(
 
     let mut session_id: Option<String> = None;
     let mut active_rtc: Option<ActiveClientRtc> = None;
+    let mut pending_ice: Vec<String> = Vec::new();
     let mut offer_sent = false;
     let mut udp_buf = vec![0u8; 2048];
     let mut tick = tokio::time::interval(Duration::from_millis(20));
@@ -1270,7 +1478,7 @@ async fn run_client_loop(
                                         &cfg.device_id,
                                         &cfg.device_name,
                                     ) {
-                                        if let Ok((new_stream, _)) = connect_async(&new_ws_url).await {
+                                        if let Ok(new_stream) = connect_ws_tls_flexible(&new_ws_url).await {
                                             let (nw, nr) = new_stream.split();
                                             ws_write = nw;
                                             ws_read = nr;
@@ -1347,7 +1555,7 @@ async fn run_client_loop(
                                     s.updated_at_ms = now_unix_ms();
                                 }
                                 if !offer_sent {
-                                    if let Ok(rtc_sess) = send_offer_for_session(
+                                    match send_offer_for_session(
                                         &mut ws_write,
                                         &sid,
                                         &local_ips,
@@ -1358,8 +1566,19 @@ async fn run_client_loop(
                                     )
                                     .await
                                     {
-                                        active_rtc = Some(rtc_sess);
-                                        offer_sent = true;
+                                        Ok(mut rtc_sess) => {
+                                            for cand_str in pending_ice.drain(..) {
+                                                if let Ok(cand) = Candidate::from_sdp_string(&cand_str) {
+                                                    rtc_sess.rtc.add_remote_candidate(cand);
+                                                }
+                                            }
+                                            active_rtc = Some(rtc_sess);
+                                            offer_sent = true;
+                                        }
+                                        Err(err) => {
+                                            update_state_str(&state, "error", Some(err.clone()));
+                                            return Err(err);
+                                        }
                                     }
                                 }
                             }
@@ -1408,7 +1627,7 @@ async fn run_client_loop(
                                     s.updated_at_ms = now_unix_ms();
                                 }
                                 if !offer_sent {
-                                    let rtc_sess = send_offer_for_session(
+                                    let mut rtc_sess = send_offer_for_session(
                                         &mut ws_write,
                                         &sid,
                                         &local_ips,
@@ -1418,6 +1637,11 @@ async fn run_client_loop(
                                         &state,
                                     )
                                     .await?;
+                                    for cand_str in pending_ice.drain(..) {
+                                        if let Ok(cand) = Candidate::from_sdp_string(&cand_str) {
+                                            rtc_sess.rtc.add_remote_candidate(cand);
+                                        }
+                                    }
                                     active_rtc = Some(rtc_sess);
                                     offer_sent = true;
                                 }
@@ -1469,6 +1693,8 @@ async fn run_client_loop(
                                             .drain_outputs(&video_ring, &audio_ring, &state)
                                             .await;
                                     }
+                                } else {
+                                    pending_ice.push(candidate);
                                 }
                             }
                             SignalingMessage::MonitorList { monitors, .. } => {
@@ -1522,17 +1748,16 @@ async fn run_client_loop(
                 }
             } => {
                 if let (Ok((n, src)), Some(rtc)) = (udp_res, active_rtc.as_mut()) {
-                    if let Ok(dst) = rtc.udp.local_addr() {
-                        let tier = classify_route_tier(dst.ip(), src.ip(), false);
-                        if tier != RouteTier::Unknown {
-                            if let Ok(mut s) = state.lock() {
-                                s.route_tier = tier;
-                            }
+                    let dst = pick_matching_local_addr(&rtc.local_candidate_addrs, src.ip());
+                    let tier = classify_route_tier(dst.ip(), src.ip(), false);
+                    if tier != RouteTier::Unknown {
+                        if let Ok(mut s) = state.lock() {
+                            s.route_tier = tier;
                         }
-                        if let Ok(receive) = Receive::new(Protocol::Udp, src, dst, &udp_buf[..n]) {
-                            let _ = rtc.rtc.handle_input(Input::Receive(now, receive));
-                            let _ = rtc.drain_outputs(&video_ring, &audio_ring, &state).await;
-                        }
+                    }
+                    if let Ok(receive) = Receive::new(Protocol::Udp, src, dst, &udp_buf[..n]) {
+                        let _ = rtc.rtc.handle_input(Input::Receive(now, receive));
+                        let _ = rtc.drain_outputs(&video_ring, &audio_ring, &state).await;
                     }
                 }
             }
@@ -1922,7 +2147,27 @@ pub fn start_host(cfg: ScreenHostConfig) -> Result<(), String> {
     let state_clone = Arc::clone(&state);
     let iq_clone = Arc::clone(&input_queue);
     spawn_client_task(async move {
-        let res = run_host_loop(cfg, cmd_rx, iq_clone, Arc::clone(&state_clone)).await;
+        let caught = AssertUnwindSafe(run_host_loop(
+            cfg,
+            cmd_rx,
+            iq_clone,
+            Arc::clone(&state_clone),
+        ))
+        .catch_unwind()
+        .await;
+        let res = match caught {
+            Ok(inner) => inner,
+            Err(panic_payload) => {
+                let msg = if let Some(s) = panic_payload.downcast_ref::<&str>() {
+                    (*s).to_string()
+                } else if let Some(s) = panic_payload.downcast_ref::<String>() {
+                    s.clone()
+                } else {
+                    "Unexpected panic in screen host".to_string()
+                };
+                Err(format!("host panic: {msg}"))
+            }
+        };
         if let Ok(mut s) = state_clone.lock() {
             s.active = false;
             s.pending_confirm = None;
@@ -2041,6 +2286,34 @@ fn input_event_to_json(ev: InputEvent) -> Option<String> {
             "dx": dx,
             "dy": dy,
         }),
+        InputEvent::KeyScancode {
+            scancode,
+            pressed,
+            extended,
+        } => serde_json::json!({
+            "kind": "key_scancode",
+            "scancode": scancode,
+            "pressed": pressed,
+            "extended": extended,
+        }),
+        InputEvent::UnicodeText { text } => serde_json::json!({
+            "kind": "unicode_text",
+            "text": text,
+        }),
+        InputEvent::TouchPoint {
+            pointer_id,
+            action,
+            x_norm,
+            y_norm,
+            pressure,
+        } => serde_json::json!({
+            "kind": "touch_point",
+            "pointer_id": pointer_id,
+            "action": action as u8,
+            "x": (x_norm as f32) / (u16::MAX as f32),
+            "y": (y_norm as f32) / (u16::MAX as f32),
+            "pressure": pressure,
+        }),
         InputEvent::AndroidNav { action } => serde_json::json!({
             "kind": "android_nav",
             "action": action as u8,
@@ -2057,11 +2330,16 @@ struct ActiveHostRtc {
     session_id: String,
     rtc: Rtc,
     udp: TokioUdpSocket,
+    local_candidate_addrs: Vec<SocketAddr>,
     video_mid: Option<Mid>,
     video_pt: Option<Pt>,
+    audio_mid: Option<Mid>,
+    audio_pt: Option<Pt>,
+    audio_pts_48k: u64,
     input_cid: Option<ChannelId>,
     privacy_paused: bool,
     connected: bool,
+    needs_keyframe_resend: bool,
     started_at: Instant,
     next_deadline: Instant,
 }
@@ -2073,6 +2351,7 @@ impl ActiveHostRtc {
         local_ips: &[String],
         ice_servers: &[IceServerEntry],
     ) -> Result<(Self, String), String> {
+        ensure_crypto_providers();
         let offer = SdpOffer::from_sdp_string(sdp_offer)
             .map_err(|e| format!("Invalid SDP offer: {e}"))?;
         let udp = TokioUdpSocket::bind("0.0.0.0:0")
@@ -2084,12 +2363,16 @@ impl ActiveHostRtc {
             .port();
 
         let now = Instant::now();
-        let mut rtc = Rtc::builder().build();
+        let mut rtc = Rtc::builder()
+            .set_stats_interval(Some(Duration::from_secs(1)))
+            .build();
+        let mut local_candidate_addrs: Vec<SocketAddr> = Vec::new();
         let discovered = collect_candidate_ipv4s(local_ips);
         for ip in &discovered {
             let addr = SocketAddr::new(IpAddr::V4(*ip), local_port);
             if let Ok(cand) = Candidate::host(addr, "udp") {
                 rtc.add_local_candidate(cand);
+                local_candidate_addrs.push(addr);
             }
         }
         if let Some(mapped) = discover_stun_reflexive_addr(&udp, ice_servers).await {
@@ -2109,11 +2392,16 @@ impl ActiveHostRtc {
                 session_id,
                 rtc,
                 udp,
+                local_candidate_addrs,
                 video_mid: None,
                 video_pt: None,
+                audio_mid: None,
+                audio_pt: None,
+                audio_pts_48k: 0,
                 input_cid: None,
                 privacy_paused: false,
                 connected: false,
+                needs_keyframe_resend: true,
                 started_at: now,
                 next_deadline: now + Duration::from_millis(20),
             },
@@ -2139,6 +2427,10 @@ impl ActiveHostRtc {
                     Event::IceConnectionStateChange(st) => match st {
                         IceConnectionState::Connected | IceConnectionState::Completed => {
                             self.connected = true;
+                            self.needs_keyframe_resend = true;
+                            if let Ok(mut dq) = input_queue.lock() {
+                                dq.push_back("{\"kind\":\"request_keyframe\"}".to_string());
+                            }
                             if let Ok(mut s) = state.lock() {
                                 s.state = "streaming".to_string();
                                 s.updated_at_ms = now_unix_ms();
@@ -2161,6 +2453,23 @@ impl ActiveHostRtc {
                                     .find(|p| p.spec().codec == str0m::format::Codec::H264)
                                     .map(|p| p.pt());
                             }
+                        } else if media.kind == MediaKind::Audio && self.audio_mid.is_none() {
+                            self.audio_mid = Some(media.mid);
+                            if let Some(writer) = self.rtc.writer(media.mid) {
+                                self.audio_pt = writer
+                                    .payload_params()
+                                    .find(|p| p.spec().codec == str0m::format::Codec::Opus)
+                                    .map(|p| p.pt());
+                            }
+                        }
+                    }
+                    Event::KeyframeRequest(_) => {
+                        self.needs_keyframe_resend = true;
+                        if let Ok(mut dq) = input_queue.lock() {
+                            if dq.len() >= 64 {
+                                dq.pop_front();
+                            }
+                            dq.push_back("{\"kind\":\"request_keyframe\"}".to_string());
                         }
                     }
                     Event::ChannelOpen(cid, label) => {
@@ -2199,39 +2508,92 @@ async fn run_host_loop(
     let base_url = resolve_signaling_base_url(&cfg.backend_origin).await;
     let ice_servers = fetch_ice_servers(&base_url, &cfg.auth_token).await;
     let ws_url = http_to_host_ws_url(&base_url, &cfg.auth_token, &cfg.device_id, &cfg.device_name)?;
-
-    let (ws_stream, _) = connect_async(&ws_url)
-        .await
-        .map_err(|e| format!("Host signaling WS connect failed: {e}"))?;
-    let (mut ws_write, mut ws_read) = ws_stream.split();
-
-    let hello = SignalingMessage::Hello {
-        device_id: cfg.device_id.clone(),
-        device_name: cfg.device_name.clone(),
-        platform: PlatformKind::Android,
-        target_kind: Some(TargetKind::AndroidHost),
-        protocol_version: PROTOCOL_VERSION,
-        host_ready: true,
-        pubkey_b64: None,
-    };
-    if let Ok(text) = hello.to_json() {
-        let _ = ws_write.send(WsMessage::Text(text.into())).await;
-        if let Ok(mut s) = state.lock() {
-            s.state = "ws_connected".to_string();
-            s.last_error = None;
-            s.updated_at_ms = now_unix_ms();
-        }
-    }
+    let is_turbo_engine = cfg.engine.eq_ignore_ascii_case("shizuku")
+        || cfg.engine.eq_ignore_ascii_case("root");
 
     let mut active_rtc: Option<ActiveHostRtc> = None;
+    let mut pending_ice: HashMap<String, Vec<String>> = HashMap::new();
+    let mut cached_sps_pps: Option<Vec<u8>> = None;
+    let mut cached_last_idr: Option<Vec<u8>> = None;
+    let mut pcm_opus_enc = mousiki::Encoder::builder(
+        48_000,
+        mousiki::Channels::Stereo,
+        mousiki::Application::LowDelay,
+    )
+    .bitrate(mousiki::Bitrate::Bits(96_000))
+    .build()
+    .ok();
+    let mut pcm_residual: Vec<f32> = Vec::with_capacity(960 * 2 * 4);
+    let mut opus_scratch = vec![0u8; 4000];
     let mut udp_buf = vec![0u8; 2048];
     let mut tick = tokio::time::interval(Duration::from_millis(20));
+    let mut reconnect_delay_secs: u64 = 1;
+    let mut stop_permanently = false;
 
-    loop {
+    'reconnect: while !stop_permanently {
+        let ws_stream = match connect_ws_tls_flexible(&ws_url).await {
+            Ok(s) => {
+                reconnect_delay_secs = 1;
+                s
+            }
+            Err(err) => {
+                if let Ok(mut s) = state.lock() {
+                    s.state = "reconnecting".to_string();
+                    s.last_error = Some(err);
+                    s.updated_at_ms = now_unix_ms();
+                }
+                tokio::select! {
+                    cmd_opt = cmd_rx.recv() => {
+                        match cmd_opt {
+                            None | Some(HostCmd::Stop) => break 'reconnect,
+                            Some(HostCmd::VideoFrame { data, is_keyframe }) => {
+                                if has_sps_pps_android(&data) {
+                                    cached_sps_pps = Some(extract_sps_pps_prefix_android(&data));
+                                }
+                                if is_keyframe || has_idr_android(&data) {
+                                    cached_last_idr = Some(data);
+                                }
+                                continue 'reconnect;
+                            }
+                            Some(_) => continue 'reconnect,
+                        }
+                    }
+                    _ = tokio::time::sleep(Duration::from_secs(reconnect_delay_secs)) => {
+                        reconnect_delay_secs = (reconnect_delay_secs * 2).min(15);
+                        continue 'reconnect;
+                    }
+                }
+            }
+        };
+        let (mut ws_write, mut ws_read) = ws_stream.split();
+
+        let hello = SignalingMessage::Hello {
+            device_id: cfg.device_id.clone(),
+            device_name: cfg.device_name.clone(),
+            platform: PlatformKind::Android,
+            target_kind: Some(TargetKind::AndroidHost),
+            protocol_version: PROTOCOL_VERSION,
+            host_ready: true,
+            pubkey_b64: None,
+            turbo_mode: Some(is_turbo_engine),
+        };
+        if let Ok(text) = hello.to_json() {
+            let _ = ws_write.send(WsMessage::Text(text.into())).await;
+            if let Ok(mut s) = state.lock() {
+                s.state = "ws_connected".to_string();
+                s.last_error = None;
+                s.updated_at_ms = now_unix_ms();
+            }
+        }
+
+        loop {
         let now = Instant::now();
         tokio::select! {
             cmd_opt = cmd_rx.recv() => {
-                let Some(cmd) = cmd_opt else { break; };
+                let Some(cmd) = cmd_opt else {
+                    stop_permanently = true;
+                    break;
+                };
                 match cmd {
                     HostCmd::Stop => {
                         if let Some(rtc) = active_rtc.take() {
@@ -2243,6 +2605,7 @@ async fn run_host_loop(
                                 let _ = ws_write.send(WsMessage::Text(t.into())).await;
                             }
                         }
+                        stop_permanently = true;
                         break;
                     }
                     HostCmd::Decide { session_id, accepted, reason } => {
@@ -2265,23 +2628,90 @@ async fn run_host_loop(
                             rtc.privacy_paused = paused;
                         }
                     }
-                    HostCmd::VideoFrame { data, .. } => {
+                    HostCmd::VideoFrame { data, is_keyframe } => {
+                        if has_sps_pps_android(&data) {
+                            cached_sps_pps = Some(extract_sps_pps_prefix_android(&data));
+                        }
+                        let is_idr = is_keyframe || has_idr_android(&data);
+                        let payload = if is_idr && !has_sps_pps_android(&data) {
+                            if let Some(ref prefix) = cached_sps_pps {
+                                let mut merged = Vec::with_capacity(prefix.len() + data.len());
+                                merged.extend_from_slice(prefix);
+                                merged.extend_from_slice(&data);
+                                merged
+                            } else {
+                                data
+                            }
+                        } else {
+                            data
+                        };
+                        if is_idr && has_idr_android(&payload) {
+                            cached_last_idr = Some(payload.clone());
+                        }
                         if let Some(rtc) = active_rtc.as_mut() {
                             if rtc.connected && !rtc.privacy_paused {
                                 if let (Some(mid), Some(pt)) = (rtc.video_mid, rtc.video_pt) {
+                                    if rtc.needs_keyframe_resend && !is_idr {
+                                        if let Some(ref cached) = cached_last_idr {
+                                            let pts_90k = (rtc.started_at.elapsed().as_micros() as u64)
+                                                .saturating_mul(90) / 1000;
+                                            if let Some(writer) = rtc.rtc.writer(mid) {
+                                                let mt = MediaTime::new(pts_90k, Frequency::NINETY_KHZ);
+                                                let _ = writer.write(pt, now, mt, cached.clone());
+                                            }
+                                            rtc.needs_keyframe_resend = false;
+                                        }
+                                    }
                                     let pts_90k = (rtc.started_at.elapsed().as_micros() as u64)
                                         .saturating_mul(90) / 1000;
                                     if let Some(writer) = rtc.rtc.writer(mid) {
                                         let mt = MediaTime::new(pts_90k, Frequency::NINETY_KHZ);
-                                        let _ = writer.write(pt, now, mt, data);
+                                        let _ = writer.write(pt, now, mt, payload);
+                                    }
+                                    if is_idr {
+                                        rtc.needs_keyframe_resend = false;
                                     }
                                     rtc.drain_outputs(&input_queue, &state).await;
                                 }
                             }
                         }
                     }
-                    HostCmd::AudioPacket(_) => {
-                        // Raw PCM hook ready for pure-Rust Opus packetizer on Android host path.
+                    HostCmd::AudioPacket(data) => {
+                        if let Some(rtc) = active_rtc.as_mut() {
+                            if rtc.connected && !rtc.privacy_paused {
+                                if let (Some(mid), Some(pt)) = (rtc.audio_mid, rtc.audio_pt) {
+                                    if is_turbo_engine {
+                                        // Turbo mode (`scrcpy-server`): payload is already raw Opus frame
+                                        if let Some(writer) = rtc.rtc.writer(mid) {
+                                            let mt = MediaTime::new(rtc.audio_pts_48k, Frequency::FORTY_EIGHT_KHZ);
+                                            let _ = writer.write(pt, now, mt, data);
+                                            rtc.audio_pts_48k = rtc.audio_pts_48k.saturating_add(960);
+                                        }
+                                        rtc.drain_outputs(&input_queue, &state).await;
+                                    } else if let Some(enc) = pcm_opus_enc.as_mut() {
+                                        // Standard mode (`AudioPlaybackCapture`): 48kHz stereo 16-bit LE PCM
+                                        for chunk in data.chunks_exact(2) {
+                                            let sample = i16::from_le_bytes([chunk[0], chunk[1]]);
+                                            pcm_residual.push((sample as f32) / 32768.0);
+                                        }
+                                        let frame_len = 960 * 2;
+                                        while pcm_residual.len() >= frame_len {
+                                            if let Ok(written) = enc.encode_float(&pcm_residual[..frame_len], &mut opus_scratch) {
+                                                if written > 0 {
+                                                    if let Some(writer) = rtc.rtc.writer(mid) {
+                                                        let mt = MediaTime::new(rtc.audio_pts_48k, Frequency::FORTY_EIGHT_KHZ);
+                                                        let _ = writer.write(pt, now, mt, opus_scratch[..written].to_vec());
+                                                    }
+                                                }
+                                                rtc.audio_pts_48k = rtc.audio_pts_48k.saturating_add(960);
+                                            }
+                                            pcm_residual.drain(..frame_len);
+                                        }
+                                        rtc.drain_outputs(&input_queue, &state).await;
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -2344,6 +2774,13 @@ async fn run_host_loop(
                                     if let Ok(t) = reply.to_json() {
                                         let _ = ws_write.send(WsMessage::Text(t.into())).await;
                                     }
+                                    if let Some(queued) = pending_ice.remove(&session_id) {
+                                        for cand_str in queued {
+                                            if let Ok(cand) = Candidate::from_sdp_string(&cand_str) {
+                                                host_rtc.rtc.add_remote_candidate(cand);
+                                            }
+                                        }
+                                    }
                                     let _ = host_rtc.rtc.handle_input(Input::Timeout(Instant::now()));
                                     host_rtc.drain_outputs(&input_queue, &state).await;
                                     if let Ok(mut s) = state.lock() {
@@ -2370,12 +2807,14 @@ async fn run_host_loop(
                                 }
                             }
                         }
-                        SignalingMessage::IceCandidate { candidate, .. } => {
+                        SignalingMessage::IceCandidate { session_id, candidate, .. } => {
                             if let Some(rtc) = active_rtc.as_mut() {
                                 if let Ok(cand) = Candidate::from_sdp_string(&candidate) {
                                     rtc.rtc.add_remote_candidate(cand);
                                     rtc.drain_outputs(&input_queue, &state).await;
                                 }
+                            } else {
+                                pending_ice.entry(session_id).or_default().push(candidate);
                             }
                         }
                         SignalingMessage::PrivacyPause { paused, .. } => {
@@ -2420,16 +2859,34 @@ async fn run_host_loop(
                 }
             } => {
                 if let (Ok((n, src)), Some(rtc)) = (udp_res, active_rtc.as_mut()) {
-                    if let Ok(dst) = rtc.udp.local_addr() {
-                        if let Ok(receive) = Receive::new(Protocol::Udp, src, dst, &udp_buf[..n]) {
-                            let _ = rtc.rtc.handle_input(Input::Receive(now, receive));
-                            rtc.drain_outputs(&input_queue, &state).await;
-                        }
+                    let dst = pick_matching_local_addr(&rtc.local_candidate_addrs, src.ip());
+                    if let Ok(receive) = Receive::new(Protocol::Udp, src, dst, &udp_buf[..n]) {
+                        let _ = rtc.rtc.handle_input(Input::Receive(now, receive));
+                        rtc.drain_outputs(&input_queue, &state).await;
                     }
                 }
             }
         }
-    }
+        } // end inner select loop
+
+        if !stop_permanently {
+            if let Ok(mut s) = state.lock() {
+                s.state = "reconnecting".to_string();
+                s.updated_at_ms = now_unix_ms();
+            }
+            tokio::select! {
+                cmd_opt = cmd_rx.recv() => {
+                    match cmd_opt {
+                        None | Some(HostCmd::Stop) => break 'reconnect,
+                        Some(_) => {}
+                    }
+                }
+                _ = tokio::time::sleep(Duration::from_secs(reconnect_delay_secs)) => {
+                    reconnect_delay_secs = (reconnect_delay_secs * 2).min(15);
+                }
+            }
+        }
+    } // end 'reconnect loop
     Ok(())
 }
 

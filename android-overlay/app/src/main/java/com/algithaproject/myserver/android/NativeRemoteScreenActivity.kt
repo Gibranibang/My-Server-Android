@@ -815,7 +815,11 @@ class NativeRemoteScreenActivity : AppCompatActivity() {
             FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.START)
         )
 
-        // Bottom quick PC control bar (cutout-safe, scrollable on narrow phones)
+        // Bottom quick PC control bar (cutout-safe, non-overlapping Hide/Tools button)
+        val bottomBarRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
         bottomBarScroll = HorizontalScrollView(this).apply {
             isHorizontalScrollBarEnabled = false
             overScrollMode = View.OVER_SCROLL_NEVER
@@ -900,21 +904,28 @@ class NativeRemoteScreenActivity : AppCompatActivity() {
         addBarItem(btnStop)
 
         bottomBarScroll.addView(bottomBar)
-        overlayFrame.addView(
+        bottomBarRow.addView(
             bottomBarScroll,
-            FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL)
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginEnd = dp(8)
+            }
         )
 
         barToggleBtn = makeActionButton("Hide", COLOR_SURFACE, COLOR_MUTED).apply {
             setOnClickListener {
                 barCollapsed = !barCollapsed
-                bottomBarScroll.visibility = if (barCollapsed) View.GONE else View.VISIBLE
+                bottomBarScroll.visibility = if (barCollapsed) View.INVISIBLE else View.VISIBLE
                 text = if (barCollapsed) "Tools" else "Hide"
             }
         }
-        overlayFrame.addView(
+        bottomBarRow.addView(
             barToggleBtn,
-            FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM or Gravity.END)
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        )
+        bottomBarRow.tag = "bottomBarRow"
+        overlayFrame.addView(
+            bottomBarRow,
+            FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM)
         )
 
         rootFrame.addView(
@@ -965,16 +976,11 @@ class NativeRemoteScreenActivity : AppCompatActivity() {
             lp.marginStart = safeLeft
             zoomResetBadge.layoutParams = lp
         }
-        (bottomBarScroll.layoutParams as? FrameLayout.LayoutParams)?.let { lp ->
+        (overlayFrame.findViewWithTag<View>("bottomBarRow")?.layoutParams as? FrameLayout.LayoutParams)?.let { lp ->
             lp.bottomMargin = safeBottom
             lp.marginStart = safeLeft
-            lp.marginEnd = safeRight + dp(68)
-            bottomBarScroll.layoutParams = lp
-        }
-        (barToggleBtn.layoutParams as? FrameLayout.LayoutParams)?.let { lp ->
-            lp.bottomMargin = safeBottom + dp(4)
             lp.marginEnd = safeRight
-            barToggleBtn.layoutParams = lp
+            overlayFrame.findViewWithTag<View>("bottomBarRow")?.layoutParams = lp
         }
     }
 
@@ -1294,14 +1300,14 @@ class NativeRemoteScreenActivity : AppCompatActivity() {
                     statusBanner.text = "Reconnecting stream after network change..."
                 }
                 "declined", "revoked", "error" -> {
-                    val reason = obj.optString("last_error", state)
+                    val reason = if (obj.isNull("last_error")) state else obj.optString("last_error", state).ifBlank { state }
                     statusPill.text = state.uppercase()
                     updatePillTone(statusPill, COLOR_DANGER, Color.WHITE)
                     statusBanner.visibility = View.VISIBLE
                     statusBanner.text = "Stream ended: $reason"
                 }
                 else -> {
-                    val lastErr = obj.optString("last_error", "")
+                    val lastErr = if (obj.isNull("last_error")) "" else obj.optString("last_error", "").trim()
                     statusPill.text = when (state) {
                         "offer_sent" -> "OFFER"
                         "ice_checking" -> "ICE"
@@ -1310,7 +1316,7 @@ class NativeRemoteScreenActivity : AppCompatActivity() {
                     updatePillTone(statusPill, COLOR_BLUE, COLOR_ACCENT_INK)
                     statusBanner.visibility = View.VISIBLE
                     statusBanner.text = when {
-                        lastErr.isNotBlank() -> "$state: $lastErr"
+                        lastErr.isNotBlank() && lastErr != "null" -> "$state: $lastErr"
                         state == "offer_sent" -> "Offer sent, waiting for Host SDP answer..."
                         state == "ice_checking" -> "Answer received, checking direct ICE/UDP path..."
                         state == "negotiating" -> "Creating WebRTC offer..."
@@ -1473,7 +1479,11 @@ class NativeRemoteScreenActivity : AppCompatActivity() {
                         if (inBuf != null && inBuf.capacity() >= payloadLen) {
                             inBuf.clear()
                             inBuf.put(packet, 12, payloadLen)
-                            val codecFlags = if (isConfig) MediaCodec.BUFFER_FLAG_CODEC_CONFIG else 0
+                            val codecFlags = when {
+                                isConfig && !isKey -> MediaCodec.BUFFER_FLAG_CODEC_CONFIG
+                                isKey -> MediaCodec.BUFFER_FLAG_KEY_FRAME
+                                else -> 0
+                            }
                             decoder.queueInputBuffer(inIdx, 0, payloadLen, ptsUs, codecFlags)
                         } else {
                             decoder.queueInputBuffer(inIdx, 0, 0, ptsUs, 0)

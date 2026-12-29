@@ -48,22 +48,40 @@ object ScrcpyShizukuHost {
     var lastError: String = ""
         private set
 
+    @Volatile
+    private var videoWidth: Int = 720
+
+    @Volatile
+    private var videoHeight: Int = 1280
+
+    @Volatile
+    private var curPointerX: Float = 0.5f
+
+    @Volatile
+    private var curPointerY: Float = 0.5f
+
+    @Volatile
+    private var pointerPressed: Boolean = false
+
     fun isTurboAvailable(): Boolean {
         return PrivilegedBridge.isShizukuAuthorized() || PrivilegedBridge.isRootAvailable()
     }
 
     fun isRunning(): Boolean = running.get()
 
-    private fun extractAndVerifyServerJar(context: Context): File? {
+    private fun extractAndVerifyServerJar(context: Context, execMode: String): String? {
         return try {
-            val outFile = File(context.codeCacheDir, "scrcpy-server-v$SCRCPY_VERSION.jar")
+            val cacheFile = File(context.codeCacheDir, "scrcpy-server-v$SCRCPY_VERSION.jar")
+            if (cacheFile.exists()) {
+                try { cacheFile.setWritable(true, true) } catch (_: Throwable) {}
+            }
             context.assets.open(SCRCPY_ASSET_NAME).use { input ->
-                FileOutputStream(outFile).use { output ->
+                FileOutputStream(cacheFile).use { output ->
                     input.copyTo(output)
                 }
             }
             val digest = MessageDigest.getInstance("SHA-256")
-            outFile.inputStream().use { stream ->
+            cacheFile.inputStream().use { stream ->
                 val buf = ByteArray(16 * 1024)
                 while (true) {
                     val n = stream.read(buf)
@@ -73,15 +91,29 @@ object ScrcpyShizukuHost {
             }
             val actualHex = digest.digest().joinToString("") { "%02x".format(it) }
             if (!actualHex.equals(SCRCPY_SERVER_SHA256, ignoreCase = true)) {
-                outFile.delete()
+                cacheFile.delete()
                 lastError = "scrcpy-server SHA-256 mismatch"
                 return null
             }
+            // Enforce Android 14+ ART W^X read-only permissions (0444) and copy to /data/local/tmp
+            // so Shizuku (uid=2000) and Root can read it reliably without app-private denials.
+            val tmpPath = "/data/local/tmp/myserver-scrcpy-server-v$SCRCPY_VERSION.jar"
             try {
-                outFile.setReadable(true, false)
+                cacheFile.setReadable(true, false)
+                cacheFile.setWritable(false, false)
             } catch (_: Throwable) {
             }
-            outFile
+            val copiedOk = PrivilegedBridge.runShellCommand(
+                execMode,
+                "rm -f '$tmpPath' && cp '${cacheFile.absolutePath}' '$tmpPath' && chmod 0444 '$tmpPath'"
+            )
+            if (copiedOk) {
+                val hashOut = PrivilegedBridge.runShellCommandOutput(execMode, "sha256sum '$tmpPath'") ?: ""
+                if (hashOut.contains(SCRCPY_SERVER_SHA256, ignoreCase = true)) {
+                    return tmpPath
+                }
+            }
+            cacheFile.absolutePath
         } catch (t: Throwable) {
             lastError = "extract scrcpy-server failed: ${t.message ?: t.javaClass.simpleName}"
             null
@@ -95,8 +127,7 @@ object ScrcpyShizukuHost {
             PrivilegedBridge.isRootAvailable() -> PrivilegedBridge.MODE_ROOT
             else -> return false
         }
-        val jarFile = extractAndVerifyServerJar(context) ?: return false
-        val serverPath = jarFile.absolutePath
+        val serverPath = extractAndVerifyServerJar(context, execMode) ?: return false
 
         if (!ScreenStreamHostBridge.startHost(hostConfigJson)) {
             lastError = "Rust host engine failed to start"
@@ -118,7 +149,7 @@ object ScrcpyShizukuHost {
             append(" cleanup=true")
             append(" send_device_meta=false")
             append(" send_frame_meta=true")
-            append(" send_dummy_byte=true")
+            append(" send_dummy_byte=false")
             append(" scid=00001337")
         }
 
@@ -194,12 +225,8 @@ object ScrcpyShizukuHost {
 
         try {
             val vs = videoSocket ?: return
-            val dis = DataInputStream(vs.inputStream)
-            // Dummy byte sent on the first socket (videoSocket) when send_dummy_byte=true
-            dis.readByte()
-
-            // scrcpy-server tunnel_forward socket order with audio=true & control=true:
-            // 1) videoSocket  2) audioSocket  3) controlSocket
+            // Connect all 3 tunnel_forward sockets in strict order BEFORE reading headers:
+            // 1) videoSocket (already connected above)  2) audioSocket  3) controlSocket
             try {
                 val asock = LocalSocket()
                 asock.connect(LocalSocketAddress("scrcpy_00001337", LocalSocketAddress.Namespace.ABSTRACT))
@@ -216,10 +243,15 @@ object ScrcpyShizukuHost {
             } catch (_: Throwable) {
             }
 
+            val dis = DataInputStream(vs.inputStream)
             // Read video stream header (codec_id u32 + width u32 + height u32)
             dis.readInt()
-            dis.readInt()
-            dis.readInt()
+            val vw = dis.readInt()
+            val vh = dis.readInt()
+            if (vw > 0 && vh > 0) {
+                videoWidth = vw
+                videoHeight = vh
+            }
 
             while (running.get()) {
                 val ptsAndFlags = dis.readLong()
@@ -244,21 +276,151 @@ object ScrcpyShizukuHost {
         audioThread = Thread({
             try {
                 val adis = DataInputStream(sock.inputStream)
-                // Audio header: codec_id u32
-                adis.readInt()
+                // Audio header: codec_id u32 ("opus" = 0x6f707573)
+                val codecId = adis.readInt()
+                if (codecId != 0x6f707573) {
+                    return@Thread
+                }
                 while (running.get()) {
-                    adis.readLong() // ptsAndFlags
+                    val ptsAndFlags = adis.readLong()
                     val len = adis.readInt()
                     if (len <= 0 || len > 512 * 1024) continue
                     val data = ByteArray(len)
                     adis.readFully(data)
-                    ScreenStreamHostBridge.pushAudioPacket(data)
+                    // Skip OpusHead / codec config packets (bit 63 = PACKET_FLAG_CONFIG)
+                    val isConfig = (ptsAndFlags and (1L shl 63)) != 0L
+                    if (!isConfig) {
+                        ScreenStreamHostBridge.pushAudioPacket(data)
+                    }
                 }
             } catch (_: Throwable) {
             }
         }, "MyServer-ScrcpyAudio").apply {
             isDaemon = true
             start()
+        }
+    }
+
+    private fun writeTouchEvent(out: DataOutputStream, action: Int, xNorm: Float, yNorm: Float, pressure: Int, actionButton: Int, buttons: Int) {
+        val w = videoWidth.coerceAtLeast(1)
+        val h = videoHeight.coerceAtLeast(1)
+        val x = (xNorm.coerceIn(0f, 1f) * (w - 1)).toInt().coerceIn(0, w - 1)
+        val y = (yNorm.coerceIn(0f, 1f) * (h - 1)).toInt().coerceIn(0, h - 1)
+        synchronized(out) {
+            out.writeByte(2) // SC_CONTROL_MSG_TYPE_INJECT_TOUCH_EVENT
+            out.writeByte(action)
+            out.writeLong(0L) // pointerId
+            out.writeInt(x)
+            out.writeInt(y)
+            out.writeShort(w)
+            out.writeShort(h)
+            out.writeShort(pressure)
+            out.writeInt(actionButton)
+            out.writeInt(buttons)
+            out.flush()
+        }
+    }
+
+    private fun writeScrollEvent(out: DataOutputStream, xNorm: Float, yNorm: Float, dx: Int, dy: Int) {
+        val w = videoWidth.coerceAtLeast(1)
+        val h = videoHeight.coerceAtLeast(1)
+        val x = (xNorm.coerceIn(0f, 1f) * (w - 1)).toInt().coerceIn(0, w - 1)
+        val y = (yNorm.coerceIn(0f, 1f) * (h - 1)).toInt().coerceIn(0, h - 1)
+        val hscroll = (dx.toFloat() / 120f).coerceIn(-1f, 1f)
+        val vscroll = (dy.toFloat() / 120f).coerceIn(-1f, 1f)
+        val hFixed = (hscroll * 32767f).toInt().coerceIn(-32768, 32767)
+        val vFixed = (vscroll * 32767f).toInt().coerceIn(-32768, 32767)
+        synchronized(out) {
+            out.writeByte(3) // SC_CONTROL_MSG_TYPE_INJECT_SCROLL_EVENT
+            out.writeInt(x)
+            out.writeInt(y)
+            out.writeShort(w)
+            out.writeShort(h)
+            out.writeShort(hFixed)
+            out.writeShort(vFixed)
+            out.writeInt(0) // buttons
+            out.flush()
+        }
+    }
+
+    private fun mapScancodeToAndroidKeyCode(scancode: Int, extended: Boolean): Int {
+        if (extended) {
+            return when (scancode) {
+                0x48 -> android.view.KeyEvent.KEYCODE_DPAD_UP
+                0x50 -> android.view.KeyEvent.KEYCODE_DPAD_DOWN
+                0x4B -> android.view.KeyEvent.KEYCODE_DPAD_LEFT
+                0x4D -> android.view.KeyEvent.KEYCODE_DPAD_RIGHT
+                0x47 -> android.view.KeyEvent.KEYCODE_MOVE_HOME
+                0x4F -> android.view.KeyEvent.KEYCODE_MOVE_END
+                0x49 -> android.view.KeyEvent.KEYCODE_PAGE_UP
+                0x51 -> android.view.KeyEvent.KEYCODE_PAGE_DOWN
+                0x52 -> android.view.KeyEvent.KEYCODE_INSERT
+                0x53 -> android.view.KeyEvent.KEYCODE_FORWARD_DEL
+                0x5B, 0x5C -> android.view.KeyEvent.KEYCODE_HOME
+                0x1D -> android.view.KeyEvent.KEYCODE_CTRL_RIGHT
+                0x38 -> android.view.KeyEvent.KEYCODE_ALT_RIGHT
+                else -> -1
+            }
+        }
+        return when (scancode) {
+            0x01 -> android.view.KeyEvent.KEYCODE_ESCAPE
+            0x02 -> android.view.KeyEvent.KEYCODE_1
+            0x03 -> android.view.KeyEvent.KEYCODE_2
+            0x04 -> android.view.KeyEvent.KEYCODE_3
+            0x05 -> android.view.KeyEvent.KEYCODE_4
+            0x06 -> android.view.KeyEvent.KEYCODE_5
+            0x07 -> android.view.KeyEvent.KEYCODE_6
+            0x08 -> android.view.KeyEvent.KEYCODE_7
+            0x09 -> android.view.KeyEvent.KEYCODE_8
+            0x0A -> android.view.KeyEvent.KEYCODE_9
+            0x0B -> android.view.KeyEvent.KEYCODE_0
+            0x0C -> android.view.KeyEvent.KEYCODE_MINUS
+            0x0D -> android.view.KeyEvent.KEYCODE_EQUALS
+            0x0E -> android.view.KeyEvent.KEYCODE_DEL
+            0x0F -> android.view.KeyEvent.KEYCODE_TAB
+            0x10 -> android.view.KeyEvent.KEYCODE_Q
+            0x11 -> android.view.KeyEvent.KEYCODE_W
+            0x12 -> android.view.KeyEvent.KEYCODE_E
+            0x13 -> android.view.KeyEvent.KEYCODE_R
+            0x14 -> android.view.KeyEvent.KEYCODE_T
+            0x15 -> android.view.KeyEvent.KEYCODE_Y
+            0x16 -> android.view.KeyEvent.KEYCODE_U
+            0x17 -> android.view.KeyEvent.KEYCODE_I
+            0x18 -> android.view.KeyEvent.KEYCODE_O
+            0x19 -> android.view.KeyEvent.KEYCODE_P
+            0x1A -> android.view.KeyEvent.KEYCODE_LEFT_BRACKET
+            0x1B -> android.view.KeyEvent.KEYCODE_RIGHT_BRACKET
+            0x1C -> android.view.KeyEvent.KEYCODE_ENTER
+            0x1D -> android.view.KeyEvent.KEYCODE_CTRL_LEFT
+            0x1E -> android.view.KeyEvent.KEYCODE_A
+            0x1F -> android.view.KeyEvent.KEYCODE_S
+            0x20 -> android.view.KeyEvent.KEYCODE_D
+            0x21 -> android.view.KeyEvent.KEYCODE_F
+            0x22 -> android.view.KeyEvent.KEYCODE_G
+            0x23 -> android.view.KeyEvent.KEYCODE_H
+            0x24 -> android.view.KeyEvent.KEYCODE_J
+            0x25 -> android.view.KeyEvent.KEYCODE_K
+            0x26 -> android.view.KeyEvent.KEYCODE_L
+            0x27 -> android.view.KeyEvent.KEYCODE_SEMICOLON
+            0x28 -> android.view.KeyEvent.KEYCODE_APOSTROPHE
+            0x29 -> android.view.KeyEvent.KEYCODE_GRAVE
+            0x2A -> android.view.KeyEvent.KEYCODE_SHIFT_LEFT
+            0x2B -> android.view.KeyEvent.KEYCODE_BACKSLASH
+            0x2C -> android.view.KeyEvent.KEYCODE_Z
+            0x2D -> android.view.KeyEvent.KEYCODE_X
+            0x2E -> android.view.KeyEvent.KEYCODE_C
+            0x2F -> android.view.KeyEvent.KEYCODE_V
+            0x30 -> android.view.KeyEvent.KEYCODE_B
+            0x31 -> android.view.KeyEvent.KEYCODE_N
+            0x32 -> android.view.KeyEvent.KEYCODE_M
+            0x33 -> android.view.KeyEvent.KEYCODE_COMMA
+            0x34 -> android.view.KeyEvent.KEYCODE_PERIOD
+            0x35 -> android.view.KeyEvent.KEYCODE_SLASH
+            0x36 -> android.view.KeyEvent.KEYCODE_SHIFT_RIGHT
+            0x38 -> android.view.KeyEvent.KEYCODE_ALT_LEFT
+            0x39 -> android.view.KeyEvent.KEYCODE_SPACE
+            0x3A -> android.view.KeyEvent.KEYCODE_CAPS_LOCK
+            else -> -1
         }
     }
 
@@ -274,6 +436,92 @@ object ScrcpyShizukuHost {
                     val out = controlOut ?: continue
                     val obj = org.json.JSONObject(raw)
                     when (obj.optString("kind")) {
+                        "move_abs" -> {
+                            curPointerX = obj.optDouble("x", 0.5).toFloat().coerceIn(0f, 1f)
+                            curPointerY = obj.optDouble("y", 0.5).toFloat().coerceIn(0f, 1f)
+                            if (pointerPressed) {
+                                writeTouchEvent(out, android.view.MotionEvent.ACTION_MOVE, curPointerX, curPointerY, 0xFFFF, 0, android.view.MotionEvent.BUTTON_PRIMARY)
+                            }
+                        }
+                        "mouse_btn" -> {
+                            val pressed = obj.optBoolean("pressed", false)
+                            val btn = obj.optInt("button", 0)
+                            if (btn == 1 && !pressed) {
+                                synchronized(out) {
+                                    out.writeByte(0)
+                                    out.writeByte(android.view.KeyEvent.ACTION_DOWN)
+                                    out.writeInt(android.view.KeyEvent.KEYCODE_BACK)
+                                    out.writeInt(0)
+                                    out.writeInt(0)
+                                    out.writeByte(0)
+                                    out.writeByte(android.view.KeyEvent.ACTION_UP)
+                                    out.writeInt(android.view.KeyEvent.KEYCODE_BACK)
+                                    out.writeInt(0)
+                                    out.writeInt(0)
+                                    out.flush()
+                                }
+                            } else {
+                                pointerPressed = pressed
+                                val action = if (pressed) android.view.MotionEvent.ACTION_DOWN else android.view.MotionEvent.ACTION_UP
+                                val pressure = if (pressed) 0xFFFF else 0
+                                val buttons = if (pressed) android.view.MotionEvent.BUTTON_PRIMARY else 0
+                                writeTouchEvent(out, action, curPointerX, curPointerY, pressure, android.view.MotionEvent.BUTTON_PRIMARY, buttons)
+                            }
+                        }
+                        "touch_point" -> {
+                            val tx = obj.optDouble("x", 0.5).toFloat().coerceIn(0f, 1f)
+                            val ty = obj.optDouble("y", 0.5).toFloat().coerceIn(0f, 1f)
+                            val tact = obj.optInt("action", 1)
+                            val mAction = when (tact) {
+                                0 -> android.view.MotionEvent.ACTION_DOWN
+                                2 -> android.view.MotionEvent.ACTION_UP
+                                3 -> android.view.MotionEvent.ACTION_CANCEL
+                                else -> android.view.MotionEvent.ACTION_MOVE
+                            }
+                            val pressure = if (tact == 2 || tact == 3) 0 else 0xFFFF
+                            writeTouchEvent(out, mAction, tx, ty, pressure, 0, if (pressure > 0) android.view.MotionEvent.BUTTON_PRIMARY else 0)
+                        }
+                        "scroll" -> {
+                            val dx = obj.optInt("dx", 0)
+                            val dy = obj.optInt("dy", 0)
+                            writeScrollEvent(out, curPointerX, curPointerY, dx, dy)
+                        }
+                        "key_scancode" -> {
+                            val sc = obj.optInt("scancode", 0)
+                            val ext = obj.optBoolean("extended", false)
+                            val pressed = obj.optBoolean("pressed", false)
+                            val keyCode = mapScancodeToAndroidKeyCode(sc, ext)
+                            if (keyCode > 0) {
+                                synchronized(out) {
+                                    out.writeByte(0) // SC_CONTROL_MSG_TYPE_INJECT_KEYCODE
+                                    out.writeByte(if (pressed) android.view.KeyEvent.ACTION_DOWN else android.view.KeyEvent.ACTION_UP)
+                                    out.writeInt(keyCode)
+                                    out.writeInt(0)
+                                    out.writeInt(0)
+                                    out.flush()
+                                }
+                            }
+                        }
+                        "unicode_text" -> {
+                            val text = obj.optString("text", "")
+                            if (text.isNotEmpty()) {
+                                val utf8 = text.toByteArray(Charsets.UTF_8)
+                                if (utf8.size <= 300) {
+                                    synchronized(out) {
+                                        out.writeByte(1) // SC_CONTROL_MSG_TYPE_INJECT_TEXT
+                                        out.writeInt(utf8.size)
+                                        out.write(utf8)
+                                        out.flush()
+                                    }
+                                }
+                            }
+                        }
+                        "release_all" -> {
+                            if (pointerPressed) {
+                                pointerPressed = false
+                                writeTouchEvent(out, android.view.MotionEvent.ACTION_UP, curPointerX, curPointerY, 0, 0, 0)
+                            }
+                        }
                         "android_nav" -> {
                             // Inject Android keycode via scrcpy control protocol (type 0 = INJECT_KEYCODE)
                             val keyCode = when (obj.optInt("action", 0)) {
