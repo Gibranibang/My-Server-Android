@@ -7068,7 +7068,7 @@ class MainActivity : TauriActivity() {
             token: String,
             endpointPath: String,
             file: File,
-            session: TransferSession,
+            session: TransferSession? = null,
             destPath: String = "",
             onBytesSent: ((Long) -> Unit)? = null
         ): Pair<Boolean, String> {
@@ -7087,7 +7087,7 @@ class MainActivity : TauriActivity() {
                     setRequestProperty("Content-Type", "multipart/form-data; boundary=$boundary")
                 }
                 conn = activeConn
-                session.activeConn.set(activeConn)
+                session?.activeConn?.set(activeConn)
                 val safeName = file.name.replace("\"", "_")
                 val mime = resolveMimeTypeForFile(file).let { if (it == "*/*") "application/octet-stream" else it }
                 val head = buildString {
@@ -7107,7 +7107,7 @@ class MainActivity : TauriActivity() {
                     FileInputStream(file).use { fis ->
                         val buf = ByteArray(65536)
                         while (true) {
-                            if (session.cancelled.get()) {
+                            if (session?.cancelled?.get() == true) {
                                 try { activeConn.disconnect() } catch (_: Exception) {}
                                 return false to "Cancelled"
                             }
@@ -7127,9 +7127,9 @@ class MainActivity : TauriActivity() {
                 } catch (_: Exception) { "{}" }
                 (code in 200..299) to body
             } catch (ex: Exception) {
-                false to (if (session.cancelled.get()) "Cancelled" else (ex.message ?: "Upload failed"))
+                false to (if (session?.cancelled?.get() == true) "Cancelled" else (ex.message ?: "Upload failed"))
             } finally {
-                session.activeConn.compareAndSet(conn, null)
+                session?.activeConn?.compareAndSet(conn, null)
                 try { conn?.disconnect() } catch (_: Exception) {}
             }
         }
