@@ -80,6 +80,7 @@ required_perms = [
     ("android.permission.FOREGROUND_SERVICE", None),
     ("android.permission.FOREGROUND_SERVICE_DATA_SYNC", None),
     ("android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK", None),
+    ("android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION", None),
     ("android.permission.FOREGROUND_SERVICE_SPECIAL_USE", None),
     ("android.permission.POST_NOTIFICATIONS", None),
     ("android.permission.SYSTEM_ALERT_WINDOW", None),
@@ -247,6 +248,31 @@ if app_el is not None:
         md = ET.SubElement(svc, "meta-data")
         md.set(attr("name"), "android.accessibilityservice")
         md.set(attr("resource"), "@xml/clipboard_accessibility_config")
+
+    screen_cap_svc = None
+    for s_el in app_el.findall("service"):
+        if s_el.get(attr("name")) == ".ScreenCaptureService":
+            screen_cap_svc = s_el
+            break
+    if screen_cap_svc is None:
+        screen_cap_svc = ET.SubElement(app_el, "service")
+        screen_cap_svc.set(attr("name"), ".ScreenCaptureService")
+    screen_cap_svc.set(attr("enabled"), "true")
+    screen_cap_svc.set(attr("exported"), "false")
+    screen_cap_svc.set(attr("foregroundServiceType"), "mediaProjection")
+
+    if ".ScreenControlAccessibilityService" not in existing_services:
+        svc = ET.SubElement(app_el, "service")
+        svc.set(attr("name"), ".ScreenControlAccessibilityService")
+        svc.set(attr("label"), "My-Server Remote Control")
+        svc.set(attr("permission"), "android.permission.BIND_ACCESSIBILITY_SERVICE")
+        svc.set(attr("exported"), "false")
+        inf = ET.SubElement(svc, "intent-filter")
+        a = ET.SubElement(inf, "action")
+        a.set(attr("name"), "android.accessibilityservice.AccessibilityService")
+        md = ET.SubElement(svc, "meta-data")
+        md.set(attr("name"), "android.accessibilityservice")
+        md.set(attr("resource"), "@xml/screen_control_accessibility_config")
 
     if ".ClipboardTileService" not in existing_services:
         svc = ET.SubElement(app_el, "service")

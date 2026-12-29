@@ -95,6 +95,16 @@ jobs:
       - name: Apply MyServer Android overlay (Manifest, NativeBackupService, SDK 35)
         run: bash scripts/apply-android-overlay.sh
 
+      - name: Download and verify scrcpy-server v5.2 (Apache-2.0) for Remote Phone Turbo Mode
+        run: |
+          ASSETS_DIR="src-tauri/gen/android/app/src/main/assets"
+          mkdir -p "${ASSETS_DIR}"
+          SCRCPY_URL="https://github.com/Genymobile/scrcpy/releases/download/v5.2/scrcpy-server-v5.2"
+          SCRCPY_SHA256="24c077cb675b72adfa759e9d46a561585201a999fba172e196de85c71aae7e56"
+          curl -fsSL "${SCRCPY_URL}" -o "${ASSETS_DIR}/scrcpy-server"
+          echo "${SCRCPY_SHA256}  ${ASSETS_DIR}/scrcpy-server" | sha256sum -c -
+          ls -lh "${ASSETS_DIR}/scrcpy-server"
+
       - name: Build Android APK
         run: |
           PROFILE="${{ inputs.build_profile || 'release' }}"

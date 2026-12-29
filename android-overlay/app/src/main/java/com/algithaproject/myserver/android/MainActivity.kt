@@ -128,6 +128,7 @@ class MainActivity : TauriActivity() {
         private const val REQ_BACKUP_TREE_PICKER = 4115
         private const val REQ_AUDIO_RECORD_PERM = 4119
         private const val REQ_CAMERA_PERM = 4120
+        private const val REQ_SCREEN_CAPTURE = 4125
         private const val REQ_MOBILE_SHARE_TREE_PICKER = 9304
         private const val DOWNLOAD_CHANNEL_ID = "myserver_downloads"
         private val downloadNotifSeq = AtomicInteger(5200)
@@ -146,6 +147,7 @@ class MainActivity : TauriActivity() {
         @Volatile private var activeSelfUpdateSessionId: Int = -1
         @Volatile private var pendingSelfUpdateWaitingPerm: Boolean = false
         @Volatile private var pendingSelfUpdateArgs: Triple<String, String, String>? = null
+        @Volatile private var pendingScreenHostConfigJson: String = "{}"
         private val AUDIO_COVER_SIDECARS = arrayOf(
             "cover.jpg", "cover.jpeg", "cover.png", "cover.webp",
             "folder.jpg", "folder.jpeg", "folder.png", "folder.webp",
@@ -740,6 +742,27 @@ class MainActivity : TauriActivity() {
                 }
             } else {
                 Toast.makeText(this, "Pick a folder inside internal storage (/storage/emulated/0)", Toast.LENGTH_SHORT).show()
+            }
+        } else if (requestCode == REQ_SCREEN_CAPTURE) {
+            if (resultCode == RESULT_OK && data != null) {
+                val cfgJson = pendingScreenHostConfigJson
+                val svcIntent = Intent(this, ScreenCaptureService::class.java).apply {
+                    action = ScreenCaptureService.ACTION_START
+                    putExtra(ScreenCaptureService.EXTRA_RESULT_CODE, resultCode)
+                    putExtra(ScreenCaptureService.EXTRA_RESULT_DATA, data)
+                    putExtra(ScreenCaptureService.EXTRA_CONFIG_JSON, cfgJson)
+                }
+                try {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                        startForegroundService(svcIntent)
+                    } else {
+                        startService(svcIntent)
+                    }
+                    notifyScreenHostStatusChanged()
+                } catch (_: Throwable) {
+                }
+            } else {
+                notifyScreenHostStatusChanged()
             }
         } else if (requestCode == REQ_MOBILE_SHARE_TREE_PICKER && resultCode == RESULT_OK) {
             val treeUri = data?.data ?: return
@@ -5217,6 +5240,163 @@ class MainActivity : TauriActivity() {
                 true
             } catch (_: Throwable) {
                 false
+            }
+        }
+
+        private fun notifyScreenHostStatusChanged() {
+            activity.runOnUiThread {
+                try {
+                    activity.activeWebView?.evaluateJavascript(
+                        "window.dispatchEvent(new CustomEvent('myserver:screen-host-status-changed'));",
+                        null
+                    )
+                } catch (_: Throwable) {
+                }
+            }
+        }
+
+        @JavascriptInterface
+        fun getScreenHostStatusJson(): String {
+            return try {
+                val engine = when {
+                    ScrcpyShizukuHost.isRunning() -> ScrcpyShizukuHost.activeMode
+                    ScreenCaptureService.isRunning -> ScreenCaptureService.activeEngine
+                    else -> if (ScrcpyShizukuHost.isTurboAvailable()) "turbo_ready" else "standard"
+                }
+                val running = ScrcpyShizukuHost.isRunning() || ScreenCaptureService.isRunning
+                val hostStateObj = try {
+                    JSONObject(ScreenStreamHostBridge.getHostStateJson())
+                } catch (_: Throwable) {
+                    JSONObject()
+                }
+                JSONObject().apply {
+                    put("running", running)
+                    put("engine", engine)
+                    put("privacyPaused", ScreenCaptureService.isPrivacyPaused)
+                    put("turboAvailable", ScrcpyShizukuHost.isTurboAvailable())
+                    put("shizukuAuthorized", PrivilegedBridge.isShizukuAuthorized())
+                    put("shizukuRunning", PrivilegedBridge.isShizukuRunning())
+                    put("rootAvailable", PrivilegedBridge.isRootAvailable())
+                    put("accessibilityEnabled", ScreenControlAccessibilityService.isEnabledInSettings(activity))
+                    put("accessibilityConnected", ScreenControlAccessibilityService.isServiceConnected)
+                    put("secureFlagWarning", ScreenCaptureService.secureFlagWarning)
+                    put("thermalThrottled", ScreenCaptureService.thermalThrottled)
+                    put("hostState", hostStateObj)
+                }.toString()
+            } catch (_: Throwable) {
+                "{}"
+            }
+        }
+
+        @JavascriptInterface
+        fun startScreenHost(configJson: String): Boolean {
+            return try {
+                val obj = if (configJson.isNotBlank()) JSONObject(configJson) else JSONObject()
+                val ipsArr = JSONArray()
+                for (ip in ScreenStreamNativeBridge.collectLocalIpv4Addresses()) {
+                    ipsArr.put(ip)
+                }
+                obj.put("localIps", ipsArr)
+                if (!obj.has("platform")) obj.put("platform", "android")
+                val preferStandard = obj.optBoolean("forceStandard", false)
+                val enriched = obj.toString()
+
+                if (!preferStandard && ScrcpyShizukuHost.isTurboAvailable()) {
+                    val ok = ScrcpyShizukuHost.start(activity.applicationContext, enriched)
+                    if (ok) {
+                        notifyScreenHostStatusChanged()
+                        return true
+                    }
+                }
+
+                pendingScreenHostConfigJson = enriched
+                activity.runOnUiThread {
+                    try {
+                        val mpm = activity.getSystemService(Context.MEDIA_PROJECTION_SERVICE) as? android.media.projection.MediaProjectionManager
+                        if (mpm != null) {
+                            @Suppress("DEPRECATION")
+                            activity.startActivityForResult(mpm.createScreenCaptureIntent(), REQ_SCREEN_CAPTURE)
+                        }
+                    } catch (_: Throwable) {
+                    }
+                }
+                true
+            } catch (_: Throwable) {
+                false
+            }
+        }
+
+        @JavascriptInterface
+        fun stopScreenHost() {
+            try {
+                ScrcpyShizukuHost.stop()
+            } catch (_: Throwable) {
+            }
+            try {
+                val stopIntent = Intent(activity, ScreenCaptureService::class.java).apply {
+                    action = ScreenCaptureService.ACTION_STOP
+                }
+                activity.startService(stopIntent)
+            } catch (_: Throwable) {
+            }
+            try {
+                ScreenStreamHostBridge.stopHost()
+            } catch (_: Throwable) {
+            }
+            notifyScreenHostStatusChanged()
+        }
+
+        @JavascriptInterface
+        fun setScreenHostPrivacyPause(paused: Boolean) {
+            try {
+                ScreenStreamHostBridge.setPrivacyPaused(paused)
+                if (ScreenCaptureService.isRunning && ScreenCaptureService.isPrivacyPaused != paused) {
+                    val i = Intent(activity, ScreenCaptureService::class.java).apply {
+                        action = ScreenCaptureService.ACTION_TOGGLE_PRIVACY
+                    }
+                    activity.startService(i)
+                }
+            } catch (_: Throwable) {
+            }
+            notifyScreenHostStatusChanged()
+        }
+
+        @JavascriptInterface
+        fun decideScreenHostSession(sessionId: String, accepted: Boolean, reason: String): Boolean {
+            return try {
+                ScreenStreamHostBridge.decideHostSession(sessionId, accepted, reason)
+            } catch (_: Throwable) {
+                false
+            }
+        }
+
+        @JavascriptInterface
+        fun openScreenControlAccessibilitySettings() {
+            activity.runOnUiThread {
+                try {
+                    val intent = Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS).apply {
+                        flags = Intent.FLAG_ACTIVITY_NEW_TASK
+                    }
+                    activity.startActivity(intent)
+                } catch (_: Throwable) {
+                }
+            }
+        }
+
+        @JavascriptInterface
+        fun requestShizukuForScreenHost() {
+            PrivilegedBridge.requestShizukuPermission { granted ->
+                activity.runOnUiThread {
+                    try {
+                        Toast.makeText(
+                            activity.applicationContext,
+                            if (granted) "Shizuku authorized for Turbo mode" else "Shizuku not running or denied",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    } catch (_: Throwable) {
+                    }
+                    notifyScreenHostStatusChanged()
+                }
             }
         }
 

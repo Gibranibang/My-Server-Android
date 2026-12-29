@@ -27,9 +27,9 @@ use std::collections::{HashMap, VecDeque};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-use str0m::change::{SdpAnswer, SdpPendingOffer};
+use str0m::change::{SdpAnswer, SdpOffer, SdpPendingOffer};
 use str0m::channel::ChannelId;
-use str0m::media::{Direction, KeyframeRequestKind, MediaKind, Mid};
+use str0m::media::{Direction, Frequency, KeyframeRequestKind, MediaKind, MediaTime, Mid, Pt};
 use str0m::net::{Protocol, Receive};
 use str0m::{Candidate, Event, IceConnectionState, Input, Output, Rtc};
 use tokio::net::UdpSocket as TokioUdpSocket;
@@ -282,6 +282,7 @@ struct ScreenStreamRuntime {
     servers: Mutex<Option<Arc<RwLock<ServerStore>>>>,
     route_cache: Mutex<Option<Arc<RwLock<HashMap<String, CachedRoute>>>>>,
     active_session: Mutex<Option<SessionHandle>>,
+    active_host: Mutex<Option<HostHandle>>,
     tokio_rt: Mutex<Option<tokio::runtime::Runtime>>,
 }
 
@@ -292,6 +293,7 @@ fn runtime() -> &'static ScreenStreamRuntime {
         servers: Mutex::new(None),
         route_cache: Mutex::new(None),
         active_session: Mutex::new(None),
+        active_host: Mutex::new(None),
         tokio_rt: Mutex::new(None),
     })
 }
@@ -1655,6 +1657,709 @@ mod jni_bridge {
         let json = get_state_json();
         make_jstring(&env, &json)
     }
+
+    // ---- Android Host Mode (`ScreenStreamHostBridge`) ----
+    #[no_mangle]
+    pub extern "system" fn Java_com_algithaproject_myserver_android_ScreenStreamHostBridge_nativeStartHost(
+        mut env: JNIEnv,
+        _class: JClass,
+        config_json: JString,
+    ) -> jboolean {
+        let raw = read_jstring(&mut env, &config_json);
+        let parsed: ScreenHostConfig = match serde_json::from_str(&raw) {
+            Ok(c) => c,
+            Err(_) => return JNI_FALSE,
+        };
+        if start_host(parsed).is_ok() {
+            JNI_TRUE
+        } else {
+            JNI_FALSE
+        }
+    }
+
+    #[no_mangle]
+    pub extern "system" fn Java_com_algithaproject_myserver_android_ScreenStreamHostBridge_nativeStopHost(
+        _env: JNIEnv,
+        _class: JClass,
+    ) {
+        stop_host();
+    }
+
+    #[no_mangle]
+    pub extern "system" fn Java_com_algithaproject_myserver_android_ScreenStreamHostBridge_nativeDecideHostSession(
+        mut env: JNIEnv,
+        _class: JClass,
+        session_id: JString,
+        accepted: jboolean,
+        reason: JString,
+    ) -> jboolean {
+        let sid = read_jstring(&mut env, &session_id);
+        let rsn = read_jstring(&mut env, &reason);
+        if decide_host_session(sid, accepted == JNI_TRUE, rsn) {
+            JNI_TRUE
+        } else {
+            JNI_FALSE
+        }
+    }
+
+    #[no_mangle]
+    pub extern "system" fn Java_com_algithaproject_myserver_android_ScreenStreamHostBridge_nativeSetHostPrivacyPaused(
+        _env: JNIEnv,
+        _class: JClass,
+        paused: jboolean,
+    ) {
+        set_host_privacy_paused(paused == JNI_TRUE);
+    }
+
+    #[no_mangle]
+    pub extern "system" fn Java_com_algithaproject_myserver_android_ScreenStreamHostBridge_nativePushHostVideoFrame(
+        env: JNIEnv,
+        _class: JClass,
+        data: JByteArray,
+        is_keyframe: jboolean,
+    ) {
+        if let Ok(bytes) = env.convert_byte_array(data) {
+            push_host_video_frame(bytes, is_keyframe == JNI_TRUE);
+        }
+    }
+
+    #[no_mangle]
+    pub extern "system" fn Java_com_algithaproject_myserver_android_ScreenStreamHostBridge_nativePushHostAudioPacket(
+        env: JNIEnv,
+        _class: JClass,
+        data: JByteArray,
+    ) {
+        if let Ok(bytes) = env.convert_byte_array(data) {
+            push_host_audio_packet(bytes);
+        }
+    }
+
+    #[no_mangle]
+    pub extern "system" fn Java_com_algithaproject_myserver_android_ScreenStreamHostBridge_nativePollHostInputEvent(
+        env: JNIEnv,
+        _class: JClass,
+    ) -> jstring {
+        match poll_host_input_event() {
+            Some(json) => make_jstring(&env, &json),
+            None => std::ptr::null_mut(),
+        }
+    }
+
+    #[no_mangle]
+    pub extern "system" fn Java_com_algithaproject_myserver_android_ScreenStreamHostBridge_nativeGetHostStateJson(
+        env: JNIEnv,
+        _class: JClass,
+    ) -> jstring {
+        let json = get_host_state_json();
+        make_jstring(&env, &json)
+    }
+}
+
+// =====================================================================
+// Android Host Publisher (`Android -> PC & Web`, shared by Standard & Turbo)
+// =====================================================================
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScreenHostConfig {
+    #[serde(default)]
+    pub backend_origin: String,
+    pub auth_token: String,
+    pub device_id: String,
+    #[serde(default = "default_device_name")]
+    pub device_name: String,
+    #[serde(default = "default_engine")]
+    pub engine: String,
+    #[serde(default)]
+    pub local_ips: Vec<String>,
+}
+
+fn default_engine() -> String {
+    "standard".to_string()
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct HostSessionSnapshot {
+    pub active: bool,
+    pub state: String,
+    pub engine: String,
+    pub privacy_paused: bool,
+    pub session_id: Option<String>,
+    pub peer_name: Option<String>,
+    pub pending_confirm: Option<PendingConfirmInfo>,
+    pub last_error: Option<String>,
+    pub updated_at_ms: u64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct PendingConfirmInfo {
+    pub session_id: String,
+    pub client_device_id: String,
+    pub client_name: String,
+    pub mode: String,
+}
+
+impl Default for HostSessionSnapshot {
+    fn default() -> Self {
+        Self {
+            active: false,
+            state: "idle".to_string(),
+            engine: "standard".to_string(),
+            privacy_paused: false,
+            session_id: None,
+            peer_name: None,
+            pending_confirm: None,
+            last_error: None,
+            updated_at_ms: now_unix_ms(),
+        }
+    }
+}
+
+enum HostCmd {
+    VideoFrame { data: Vec<u8>, is_keyframe: bool },
+    AudioPacket(Vec<u8>),
+    Decide { session_id: String, accepted: bool, reason: String },
+    PrivacyPaused(bool),
+    Stop,
+}
+
+struct HostHandle {
+    cmd_tx: mpsc::UnboundedSender<HostCmd>,
+    input_queue: Arc<Mutex<VecDeque<String>>>,
+    state: Arc<Mutex<HostSessionSnapshot>>,
+}
+
+pub fn http_to_host_ws_url(
+    http_base: &str,
+    token: &str,
+    device_id: &str,
+    device_name: &str,
+) -> Result<String, String> {
+    let trimmed = http_base.trim().trim_end_matches('/');
+    if trimmed.is_empty() {
+        return Err("Empty signaling base URL.".to_string());
+    }
+    let ws_base = if let Some(rest) = trimmed.strip_prefix("https://") {
+        format!("wss://{rest}")
+    } else if let Some(rest) = trimmed.strip_prefix("http://") {
+        format!("ws://{rest}")
+    } else if trimmed.starts_with("wss://") || trimmed.starts_with("ws://") {
+        trimmed.to_string()
+    } else {
+        format!("wss://{trimmed}")
+    };
+    let mut url = Url::parse(&format!("{ws_base}/api/v1/screen-stream/ws"))
+        .map_err(|e| format!("Invalid host signaling WS URL '{ws_base}': {e}"))?;
+    {
+        let mut q = url.query_pairs_mut();
+        q.append_pair("token", token);
+        q.append_pair("device_id", device_id);
+        q.append_pair("device_name", device_name);
+        q.append_pair("platform", "android");
+        q.append_pair("role", "both");
+        q.append_pair("target_kind", "android_host");
+    }
+    Ok(url.to_string())
+}
+
+pub fn start_host(cfg: ScreenHostConfig) -> Result<(), String> {
+    if cfg.auth_token.trim().is_empty() {
+        return Err("Missing auth token for Android host.".to_string());
+    }
+    stop_host();
+
+    let mut init_state = HostSessionSnapshot::default();
+    init_state.active = true;
+    init_state.state = "ready".to_string();
+    init_state.engine = cfg.engine.clone();
+
+    let state = Arc::new(Mutex::new(init_state));
+    let input_queue = Arc::new(Mutex::new(VecDeque::with_capacity(64)));
+    let (cmd_tx, cmd_rx) = mpsc::unbounded_channel::<HostCmd>();
+
+    let handle = HostHandle {
+        cmd_tx,
+        input_queue: Arc::clone(&input_queue),
+        state: Arc::clone(&state),
+    };
+    if let Ok(mut g) = runtime().active_host.lock() {
+        *g = Some(handle);
+    }
+
+    let state_clone = Arc::clone(&state);
+    let iq_clone = Arc::clone(&input_queue);
+    spawn_client_task(async move {
+        let res = run_host_loop(cfg, cmd_rx, iq_clone, Arc::clone(&state_clone)).await;
+        if let Ok(mut s) = state_clone.lock() {
+            s.active = false;
+            s.pending_confirm = None;
+            if let Err(err) = res {
+                s.last_error = Some(err);
+                s.state = "error".to_string();
+            } else {
+                s.state = "idle".to_string();
+            }
+            s.updated_at_ms = now_unix_ms();
+        }
+    });
+    Ok(())
+}
+
+pub fn stop_host() {
+    let prev = runtime().active_host.lock().ok().and_then(|mut g| g.take());
+    if let Some(handle) = prev {
+        let _ = handle.cmd_tx.send(HostCmd::Stop);
+        if let Ok(mut s) = handle.state.lock() {
+            s.active = false;
+            s.state = "idle".to_string();
+            s.pending_confirm = None;
+            s.updated_at_ms = now_unix_ms();
+        }
+    }
+}
+
+pub fn decide_host_session(session_id: String, accepted: bool, reason: String) -> bool {
+    if let Ok(g) = runtime().active_host.lock() {
+        if let Some(h) = g.as_ref() {
+            return h
+                .cmd_tx
+                .send(HostCmd::Decide {
+                    session_id,
+                    accepted,
+                    reason,
+                })
+                .is_ok();
+        }
+    }
+    false
+}
+
+pub fn set_host_privacy_paused(paused: bool) {
+    if let Ok(g) = runtime().active_host.lock() {
+        if let Some(h) = g.as_ref() {
+            if let Ok(mut s) = h.state.lock() {
+                s.privacy_paused = paused;
+                s.updated_at_ms = now_unix_ms();
+            }
+            let _ = h.cmd_tx.send(HostCmd::PrivacyPaused(paused));
+        }
+    }
+}
+
+pub fn push_host_video_frame(data: Vec<u8>, is_keyframe: bool) {
+    if let Ok(g) = runtime().active_host.lock() {
+        if let Some(h) = g.as_ref() {
+            let _ = h.cmd_tx.send(HostCmd::VideoFrame { data, is_keyframe });
+        }
+    }
+}
+
+pub fn push_host_audio_packet(data: Vec<u8>) {
+    if let Ok(g) = runtime().active_host.lock() {
+        if let Some(h) = g.as_ref() {
+            let _ = h.cmd_tx.send(HostCmd::AudioPacket(data));
+        }
+    }
+}
+
+pub fn poll_host_input_event() -> Option<String> {
+    let q = runtime()
+        .active_host
+        .lock()
+        .ok()
+        .and_then(|g| g.as_ref().map(|h| Arc::clone(&h.input_queue)))?;
+    q.lock().ok().and_then(|mut dq| dq.pop_front())
+}
+
+pub fn get_host_state_snapshot() -> HostSessionSnapshot {
+    if let Ok(g) = runtime().active_host.lock() {
+        if let Some(h) = g.as_ref() {
+            if let Ok(s) = h.state.lock() {
+                return s.clone();
+            }
+        }
+    }
+    HostSessionSnapshot::default()
+}
+
+pub fn get_host_state_json() -> String {
+    serde_json::to_string(&get_host_state_snapshot()).unwrap_or_else(|_| "{}".to_string())
+}
+
+fn input_event_to_json(ev: InputEvent) -> Option<String> {
+    let val = match ev {
+        InputEvent::MoveAbs { x_norm, y_norm } => serde_json::json!({
+            "kind": "move_abs",
+            "x": (x_norm as f32) / (u16::MAX as f32),
+            "y": (y_norm as f32) / (u16::MAX as f32),
+        }),
+        InputEvent::MoveRel { dx, dy } => serde_json::json!({
+            "kind": "move_rel",
+            "dx": dx,
+            "dy": dy,
+        }),
+        InputEvent::MouseBtn { button, pressed } => serde_json::json!({
+            "kind": "mouse_btn",
+            "button": button as u8,
+            "pressed": pressed,
+        }),
+        InputEvent::Scroll { dx, dy } => serde_json::json!({
+            "kind": "scroll",
+            "dx": dx,
+            "dy": dy,
+        }),
+        InputEvent::AndroidNav { action } => serde_json::json!({
+            "kind": "android_nav",
+            "action": action as u8,
+        }),
+        InputEvent::ReleaseAll => serde_json::json!({
+            "kind": "release_all",
+        }),
+        _ => return None,
+    };
+    Some(val.to_string())
+}
+
+struct ActiveHostRtc {
+    session_id: String,
+    rtc: Rtc,
+    udp: TokioUdpSocket,
+    video_mid: Option<Mid>,
+    video_pt: Option<Pt>,
+    input_cid: Option<ChannelId>,
+    privacy_paused: bool,
+    connected: bool,
+    started_at: Instant,
+    next_deadline: Instant,
+}
+
+impl ActiveHostRtc {
+    async fn accept_offer(
+        session_id: String,
+        sdp_offer: &str,
+        local_ips: &[String],
+        ice_servers: &[IceServerEntry],
+    ) -> Result<(Self, String), String> {
+        let offer = SdpOffer::from_sdp_string(sdp_offer)
+            .map_err(|e| format!("Invalid SDP offer: {e}"))?;
+        let udp = TokioUdpSocket::bind("0.0.0.0:0")
+            .await
+            .map_err(|e| format!("Host UDP bind failed: {e}"))?;
+        let local_port = udp
+            .local_addr()
+            .map_err(|e| format!("Host UDP local_addr failed: {e}"))?
+            .port();
+
+        let now = Instant::now();
+        let mut rtc = Rtc::builder().build();
+        let discovered = collect_candidate_ipv4s(local_ips);
+        for ip in &discovered {
+            let addr = SocketAddr::new(IpAddr::V4(*ip), local_port);
+            if let Ok(cand) = Candidate::host(addr, "udp") {
+                rtc.add_local_candidate(cand);
+            }
+        }
+        if let Some(mapped) = discover_stun_reflexive_addr(&udp, ice_servers).await {
+            let base_ip = discovered.first().copied().unwrap_or(Ipv4Addr::UNSPECIFIED);
+            let base = SocketAddr::new(IpAddr::V4(base_ip), local_port);
+            if let Ok(srflx) = Candidate::server_reflexive(mapped, base, "udp") {
+                rtc.add_local_candidate(srflx);
+            }
+        }
+        let answer = rtc
+            .sdp_api()
+            .accept_offer(offer)
+            .map_err(|e| format!("Host accept_offer failed: {e}"))?;
+
+        Ok((
+            Self {
+                session_id,
+                rtc,
+                udp,
+                video_mid: None,
+                video_pt: None,
+                input_cid: None,
+                privacy_paused: false,
+                connected: false,
+                started_at: now,
+                next_deadline: now + Duration::from_millis(20),
+            },
+            answer.to_sdp_string(),
+        ))
+    }
+
+    async fn drain_outputs(
+        &mut self,
+        input_queue: &Arc<Mutex<VecDeque<String>>>,
+        state: &Arc<Mutex<HostSessionSnapshot>>,
+    ) {
+        loop {
+            match self.rtc.poll_output() {
+                Ok(Output::Timeout(deadline)) => {
+                    self.next_deadline = deadline;
+                    break;
+                }
+                Ok(Output::Transmit(tx)) => {
+                    let _ = self.udp.send_to(&tx.contents, tx.destination).await;
+                }
+                Ok(Output::Event(ev)) => match ev {
+                    Event::IceConnectionStateChange(st) => match st {
+                        IceConnectionState::Connected | IceConnectionState::Completed => {
+                            self.connected = true;
+                            if let Ok(mut s) = state.lock() {
+                                s.state = "streaming".to_string();
+                                s.updated_at_ms = now_unix_ms();
+                            }
+                        }
+                        IceConnectionState::Disconnected => {
+                            self.connected = false;
+                            if let Ok(mut dq) = input_queue.lock() {
+                                dq.push_back("{\"kind\":\"release_all\"}".to_string());
+                            }
+                        }
+                        _ => {}
+                    },
+                    Event::MediaAdded(media) => {
+                        if media.kind == MediaKind::Video && self.video_mid.is_none() {
+                            self.video_mid = Some(media.mid);
+                            if let Some(writer) = self.rtc.writer(media.mid) {
+                                self.video_pt = writer
+                                    .payload_params()
+                                    .find(|p| p.spec().codec == str0m::format::Codec::H264)
+                                    .map(|p| p.pt());
+                            }
+                        }
+                    }
+                    Event::ChannelOpen(cid, label) => {
+                        if label.eq_ignore_ascii_case("input") {
+                            self.input_cid = Some(cid);
+                        }
+                    }
+                    Event::ChannelData(data) => {
+                        if (Some(data.id) == self.input_cid || data.binary) && !self.privacy_paused {
+                            if let Ok(pkt) = InputPacket::decode(&data.data) {
+                                if let Some(json) = input_event_to_json(pkt.event) {
+                                    if let Ok(mut dq) = input_queue.lock() {
+                                        if dq.len() >= 64 {
+                                            dq.pop_front();
+                                        }
+                                        dq.push_back(json);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    _ => {}
+                },
+                Err(_) => break,
+            }
+        }
+    }
+}
+
+async fn run_host_loop(
+    cfg: ScreenHostConfig,
+    mut cmd_rx: mpsc::UnboundedReceiver<HostCmd>,
+    input_queue: Arc<Mutex<VecDeque<String>>>,
+    state: Arc<Mutex<HostSessionSnapshot>>,
+) -> Result<(), String> {
+    let base_url = resolve_signaling_base_url(&cfg.backend_origin).await;
+    let ice_servers = fetch_ice_servers(&base_url, &cfg.auth_token).await;
+    let ws_url = http_to_host_ws_url(&base_url, &cfg.auth_token, &cfg.device_id, &cfg.device_name)?;
+
+    let (ws_stream, _) = connect_async(&ws_url)
+        .await
+        .map_err(|e| format!("Host signaling WS connect failed: {e}"))?;
+    let (mut ws_write, mut ws_read) = ws_stream.split();
+
+    let hello = SignalingMessage::Hello {
+        device_id: cfg.device_id.clone(),
+        device_name: cfg.device_name.clone(),
+        platform: PlatformKind::Android,
+        target_kind: Some(TargetKind::AndroidHost),
+        protocol_version: PROTOCOL_VERSION,
+        host_ready: true,
+        pubkey_b64: None,
+    };
+    if let Ok(text) = hello.to_json() {
+        let _ = ws_write.send(WsMessage::Text(text.into())).await;
+    }
+
+    let mut active_rtc: Option<ActiveHostRtc> = None;
+    let mut udp_buf = vec![0u8; 2048];
+    let mut tick = tokio::time::interval(Duration::from_millis(20));
+
+    loop {
+        let now = Instant::now();
+        tokio::select! {
+            cmd_opt = cmd_rx.recv() => {
+                let Some(cmd) = cmd_opt else { break; };
+                match cmd {
+                    HostCmd::Stop => {
+                        if let Some(rtc) = active_rtc.take() {
+                            let kick = SignalingMessage::SessionKick {
+                                session_id: rtc.session_id,
+                                reason: Some("host_stopped".to_string()),
+                            };
+                            if let Ok(t) = kick.to_json() {
+                                let _ = ws_write.send(WsMessage::Text(t.into())).await;
+                            }
+                        }
+                        break;
+                    }
+                    HostCmd::Decide { session_id, accepted, reason } => {
+                        if let Ok(mut s) = state.lock() {
+                            s.pending_confirm = None;
+                            s.updated_at_ms = now_unix_ms();
+                        }
+                        let msg = SignalingMessage::HostDecision {
+                            session_id,
+                            accepted,
+                            reason: if reason.is_empty() { None } else { Some(reason) },
+                            granted_mode: Some(PermissionMode::Control),
+                        };
+                        if let Ok(t) = msg.to_json() {
+                            let _ = ws_write.send(WsMessage::Text(t.into())).await;
+                        }
+                    }
+                    HostCmd::PrivacyPaused(paused) => {
+                        if let Some(rtc) = active_rtc.as_mut() {
+                            rtc.privacy_paused = paused;
+                        }
+                    }
+                    HostCmd::VideoFrame { data, .. } => {
+                        if let Some(rtc) = active_rtc.as_mut() {
+                            if rtc.connected && !rtc.privacy_paused {
+                                if let (Some(mid), Some(pt)) = (rtc.video_mid, rtc.video_pt) {
+                                    let pts_90k = (rtc.started_at.elapsed().as_micros() as u64)
+                                        .saturating_mul(90) / 1000;
+                                    if let Some(writer) = rtc.rtc.writer(mid) {
+                                        let mt = MediaTime::new(pts_90k, Frequency::NINETY_KHZ);
+                                        let _ = writer.write(pt, now, mt, data);
+                                    }
+                                    rtc.drain_outputs(&input_queue, &state).await;
+                                }
+                            }
+                        }
+                    }
+                    HostCmd::AudioPacket(_) => {
+                        // Raw PCM hook ready for pure-Rust Opus packetizer on Android host path.
+                    }
+                }
+            }
+
+            ws_opt = ws_read.next() => {
+                let Some(Ok(WsMessage::Text(text))) = ws_opt else {
+                    if matches!(ws_opt, Some(Ok(WsMessage::Close(_))) | None) {
+                        break;
+                    }
+                    continue;
+                };
+                if let Ok(val) = serde_json::from_str::<Value>(&text) {
+                    let msg_type = val.get("type").and_then(|v| v.as_str()).unwrap_or("");
+                    if msg_type == "ping" {
+                        let pong = serde_json::json!({ "type": "pong", "ts": now_unix_ms() / 1000 });
+                        let _ = ws_write.send(WsMessage::Text(pong.to_string().into())).await;
+                        continue;
+                    }
+                    if msg_type == "host_confirm_request" {
+                        let sid = val.get("session_id").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                        let cid = val.get("client_device_id").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                        let cname = val.get("client_name").and_then(|v| v.as_str()).unwrap_or("Guest").to_string();
+                        let mode = val.get("mode").and_then(|v| v.as_str()).unwrap_or("view_only").to_string();
+                        if let Ok(mut s) = state.lock() {
+                            s.pending_confirm = Some(PendingConfirmInfo {
+                                session_id: sid,
+                                client_device_id: cid,
+                                client_name: cname,
+                                mode,
+                            });
+                            s.updated_at_ms = now_unix_ms();
+                        }
+                        continue;
+                    }
+                }
+                if let Ok(sig) = SignalingMessage::from_json(&text) {
+                    match sig {
+                        SignalingMessage::SdpOffer { session_id, sdp } => {
+                            if let Ok((mut host_rtc, answer_sdp)) =
+                                ActiveHostRtc::accept_offer(session_id.clone(), &sdp, &cfg.local_ips, &ice_servers).await
+                            {
+                                host_rtc.drain_outputs(&input_queue, &state).await;
+                                let reply = SignalingMessage::SdpAnswer {
+                                    session_id: session_id.clone(),
+                                    sdp: answer_sdp,
+                                };
+                                if let Ok(t) = reply.to_json() {
+                                    let _ = ws_write.send(WsMessage::Text(t.into())).await;
+                                }
+                                if let Ok(mut s) = state.lock() {
+                                    s.session_id = Some(session_id);
+                                    s.state = "connecting".to_string();
+                                    s.updated_at_ms = now_unix_ms();
+                                }
+                                active_rtc = Some(host_rtc);
+                            }
+                        }
+                        SignalingMessage::IceCandidate { candidate, .. } => {
+                            if let Some(rtc) = active_rtc.as_mut() {
+                                if let Ok(cand) = Candidate::from_sdp_string(&candidate) {
+                                    rtc.rtc.add_remote_candidate(cand);
+                                    rtc.drain_outputs(&input_queue, &state).await;
+                                }
+                            }
+                        }
+                        SignalingMessage::PrivacyPause { paused, .. } => {
+                            if let Some(rtc) = active_rtc.as_mut() {
+                                rtc.privacy_paused = paused;
+                            }
+                            if let Ok(mut s) = state.lock() {
+                                s.privacy_paused = paused;
+                                s.updated_at_ms = now_unix_ms();
+                            }
+                        }
+                        SignalingMessage::SessionKick { .. } | SignalingMessage::SessionRevoked { .. } => {
+                            active_rtc = None;
+                            if let Ok(mut dq) = input_queue.lock() {
+                                dq.push_back("{\"kind\":\"release_all\"}".to_string());
+                            }
+                            if let Ok(mut s) = state.lock() {
+                                s.session_id = None;
+                                s.state = "ready".to_string();
+                                s.updated_at_ms = now_unix_ms();
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+
+            _ = tick.tick(), if active_rtc.is_some() => {
+                if let Some(rtc) = active_rtc.as_mut() {
+                    if now >= rtc.next_deadline {
+                        let _ = rtc.rtc.handle_input(Input::Timeout(now));
+                    }
+                    rtc.drain_outputs(&input_queue, &state).await;
+                }
+            }
+
+            udp_res = async {
+                match active_rtc.as_ref() {
+                    Some(rtc) => rtc.udp.recv_from(&mut udp_buf).await,
+                    None => std::future::pending().await,
+                }
+            } => {
+                if let (Ok((n, src)), Some(rtc)) = (udp_res, active_rtc.as_mut()) {
+                    if let Ok(dst) = rtc.udp.local_addr() {
+                        if let Ok(receive) = Receive::new(Protocol::Udp, src, dst, &udp_buf[..n]) {
+                            let _ = rtc.rtc.handle_input(Input::Receive(now, receive));
+                            rtc.drain_outputs(&input_queue, &state).await;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
