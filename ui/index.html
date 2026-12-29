@@ -18628,11 +18628,11 @@
                   <h2 class="t-heading" id="lblSettingsUpdateTitle" style="margin:0; font-size:15px;">App &amp; Backend Updates</h2>
                 </div>
               </div>
-              <span class="status-pill neutral mono" id="androidAppVersionChip">v1.8.11</span>
+              <span class="status-pill neutral mono" id="androidAppVersionChip">v1.8.12</span>
             </div>
             <div class="sheet-field-group">
               <div class="sheet-field-head">
-                <div class="switch-info"><strong>MyServer Android</strong><span id="androidAppUpdateDetail">Installed: v1.8.11</span></div>
+                <div class="switch-info"><strong>MyServer Android</strong><span id="androidAppUpdateDetail">Installed: v1.8.12</span></div>
               </div>
               <div id="androidAppUpdateBtns" class="settings-btn-flex-row">
                 <button type="button" class="btn-sm primary" onclick="checkAndroidAppUpdate()">Check Update</button>
@@ -19588,7 +19588,7 @@
             </span>
             <div style="display:flex;flex-direction:column;gap:2px;min-width:0;">
               <strong id="androidUpdatePromptHeading">My-Server Android</strong>
-              <span class="t-meta" id="androidUpdatePromptMeta">Installed v1.8.11</span>
+              <span class="t-meta" id="androidUpdatePromptMeta">Installed v1.8.12</span>
             </div>
           </div>
           <div class="t-meta" id="androidUpdatePromptNotes" style="line-height:1.48;white-space:pre-line;">A new version of My-Server Android is ready to install.</div>
@@ -36750,7 +36750,7 @@
         device_name: osLabel,
         device_type: devType,
         app_version: (typeof getInstalledAndroidAppVersion === 'function' && getInstalledAndroidAppVersion())
-          || (typeof FALLBACK_ANDROID_APP_VERSION !== 'undefined' ? FALLBACK_ANDROID_APP_VERSION : '1.8.11'),
+          || (typeof FALLBACK_ANDROID_APP_VERSION !== 'undefined' ? FALLBACK_ANDROID_APP_VERSION : '1.8.12'),
         channel: 'web_session',
         browser_name: nativeDevId ? 'MyServer App' : browser,
         device_fingerprint: computeCrossBrowserDeviceFingerprint(),
@@ -44999,7 +44999,7 @@
       } catch (_) {}
     };
 
-    const FALLBACK_ANDROID_APP_VERSION = '1.8.11';
+    const FALLBACK_ANDROID_APP_VERSION = '1.8.12';
     const AUTO_CHECK_UPDATE_KEY = 'myserver_auto_check_update_v1';
     const AUTO_UPDATE_TS_ANDROID_KEY = 'myserver_auto_update_ts_android_v2';
     const AUTO_UPDATE_TS_BACKEND_KEY = 'myserver_auto_update_ts_backend_v2';
@@ -45310,17 +45310,30 @@
       }
     };
 
-    function openAndroidApkDownload() {
+    async function openAndroidApkDownload() {
       const bridge = window.MyServerNativeAndroid;
       if (_selfUpdateBusy && bridge && typeof bridge.cancelSelfUpdate === 'function') {
         bridge.cancelSelfUpdate();
         return;
       }
-      const url = latestAndroidApkUrl || 'https://github.com/Gibranibang/My-Server-Android/releases/latest';
+      let url = latestAndroidApkUrl || 'https://github.com/Gibranibang/My-Server-Android/releases/latest';
+      let name = latestAndroidApkName || 'MyServer-Android-update.apk';
+      let sha = (latestAndroidApkSha256 || '').trim();
+      if (!sha || !/^(sha256:)?[0-9a-f]{64}$/i.test(sha)) {
+        try {
+          const fresh = await fetchAndroidReleaseMeta();
+          if (fresh && fresh.download_url) url = fresh.download_url;
+          if (fresh && fresh.apk_name) name = fresh.apk_name;
+          if (fresh && fresh.sha256) sha = String(fresh.sha256).trim();
+          latestAndroidApkUrl = url;
+          latestAndroidApkName = name;
+          latestAndroidApkSha256 = sha;
+        } catch (_) {}
+      }
       const isDirectApk = /^https:\/\//i.test(url) && /\.apk(\?|$)/i.test(url);
       if (isDirectApk && bridge && typeof bridge.downloadAndInstallSelfUpdate === 'function') {
         _selfUpdateBusy = true;
-        bridge.downloadAndInstallSelfUpdate(url, latestAndroidApkName || 'MyServer-Android-update.apk', latestAndroidApkSha256 || '');
+        bridge.downloadAndInstallSelfUpdate(url, name, sha);
         return;
       }
       if (bridge && typeof bridge.openExternalUrl === 'function') {
@@ -45431,7 +45444,7 @@
         if (silent) {
           try {
             const cached = JSON.parse(localStorage.getItem(ANDROID_UPDATE_CACHE_KEY) || 'null');
-            if (cached && cached.data && (Date.now() - Number(cached.ts || 0)) < ANDROID_UPDATE_CACHE_TTL_MS) {
+            if (cached && cached.data && cached.data.sha256 && (Date.now() - Number(cached.ts || 0)) < ANDROID_UPDATE_CACHE_TTL_MS) {
               rel = cached.data;
             }
           } catch (_) {}

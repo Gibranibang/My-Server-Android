@@ -184,6 +184,11 @@ async fn check_android_app_update() -> Result<serde_json::Value, String> {
     if let Ok(resp) = client.get(manifest_url).send().await {
         if resp.status().is_success() {
             if let Ok(val) = resp.json::<serde_json::Value>().await {
+                let raw_sha = val
+                    .get("sha256")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .trim();
                 let raw_ver = val
                     .get("version")
                     .and_then(|v| v.as_str())
@@ -207,7 +212,7 @@ async fn check_android_app_update() -> Result<serde_json::Value, String> {
                 } else {
                     tag.trim_start_matches('v').to_string()
                 };
-                if !tag.is_empty() {
+                if !tag.is_empty() && !raw_sha.is_empty() {
                     let apk_name = val
                         .get("apk_name")
                         .and_then(|v| v.as_str())
@@ -287,17 +292,37 @@ async fn check_android_app_update() -> Result<serde_json::Value, String> {
                                 let html_url = format!(
                                     "https://github.com/Gibranibang/My-Server-Android/releases/tag/{tag}"
                                 );
-                                return Ok(serde_json::json!({
-                                    "ok": true,
-                                    "source": "redirect",
-                                    "tag_name": tag,
-                                    "version": ver,
-                                    "apk_name": apk_name,
-                                    "download_url": download_url,
-                                    "sha256": "",
-                                    "html_url": html_url,
-                                    "notes": ""
-                                }));
+                                // Fetch tag-scoped manifest to recover the real SHA-256 checksum
+                                let mut sha256 = String::new();
+                                let tag_manifest_url = format!(
+                                    "https://github.com/Gibranibang/My-Server-Android/releases/download/{tag}/android_manifest.json"
+                                );
+                                if let Ok(mresp) = client.get(&tag_manifest_url).send().await {
+                                    if mresp.status().is_success() {
+                                        if let Ok(mval) = mresp.json::<serde_json::Value>().await {
+                                            sha256 = mval
+                                                .get("sha256")
+                                                .and_then(|v| v.as_str())
+                                                .unwrap_or("")
+                                                .trim()
+                                                .to_string();
+                                        }
+                                    }
+                                }
+                                if !sha256.is_empty() {
+                                    return Ok(serde_json::json!({
+                                        "ok": true,
+                                        "source": "redirect_manifest",
+                                        "tag_name": tag,
+                                        "version": ver,
+                                        "apk_name": apk_name,
+                                        "download_url": download_url,
+                                        "sha256": sha256,
+                                        "html_url": html_url,
+                                        "notes": ""
+                                    }));
+                                }
+                                // Fall through to API fallback so SHA-256 digest is populated
                             }
                         }
                     }
