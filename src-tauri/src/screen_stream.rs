@@ -1356,7 +1356,7 @@ async fn run_client_loop(
                             }
                             continue;
                         }
-                        "host_confirm_pending" => {
+                        "host_confirm_pending" | "session_pending" => {
                             let sid = parsed_val
                                 .get("session_id")
                                 .and_then(|v| v.as_str())
@@ -2261,6 +2261,21 @@ async fn run_host_loop(
                         let _ = ws_write.send(WsMessage::Text(pong.to_string().into())).await;
                         continue;
                     }
+                    if msg_type == "welcome" || msg_type == "devices_update" || msg_type == "pong" {
+                        continue;
+                    }
+                    if msg_type == "error" {
+                        let emsg = val
+                            .get("message")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("Signaling error")
+                            .to_string();
+                        if let Ok(mut s) = state.lock() {
+                            s.last_error = Some(emsg);
+                            s.updated_at_ms = now_unix_ms();
+                        }
+                        continue;
+                    }
                     if msg_type == "host_confirm_request" {
                         let sid = val.get("session_id").and_then(|v| v.as_str()).unwrap_or("").to_string();
                         let cid = val.get("client_device_id").and_then(|v| v.as_str()).unwrap_or("").to_string();
@@ -2324,6 +2339,7 @@ async fn run_host_loop(
                             }
                             if let Ok(mut s) = state.lock() {
                                 s.session_id = None;
+                                s.pending_confirm = None;
                                 s.state = "ready".to_string();
                                 s.updated_at_ms = now_unix_ms();
                             }
