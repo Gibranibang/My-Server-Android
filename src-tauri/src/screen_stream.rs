@@ -285,19 +285,15 @@ struct ScreenStreamRuntime {
     tokio_rt: Mutex<Option<tokio::runtime::Runtime>>,
 }
 
-static RUNTIME: OnceLock<Arc<ScreenStreamRuntime>> = OnceLock::new();
+static RUNTIME: OnceLock<ScreenStreamRuntime> = OnceLock::new();
 
-fn runtime() -> Arc<ScreenStreamRuntime> {
-    RUNTIME
-        .get_or_init(|| {
-            Arc::new(ScreenStreamRuntime {
-                servers: Mutex::new(None),
-                route_cache: Mutex::new(None),
-                active_session: Mutex::new(None),
-                tokio_rt: Mutex::new(None),
-            })
-        })
-        .clone()
+fn runtime() -> &'static ScreenStreamRuntime {
+    RUNTIME.get_or_init(|| ScreenStreamRuntime {
+        servers: Mutex::new(None),
+        route_cache: Mutex::new(None),
+        active_session: Mutex::new(None),
+        tokio_rt: Mutex::new(None),
+    })
 }
 
 pub fn init_runtime(
@@ -857,7 +853,7 @@ impl ActiveClientRtc {
             .port();
 
         let now = Instant::now();
-        let mut rtc = Rtc::builder().build(now);
+        let mut rtc = Rtc::builder().build();
 
         let discovered = collect_candidate_ipv4s(local_ips);
         for ip in &discovered {
