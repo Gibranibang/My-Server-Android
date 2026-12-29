@@ -3254,45 +3254,33 @@ class NativeVideoPlayerActivity : AppCompatActivity() {
                         Toast.makeText(applicationContext, "No Desktop connected", Toast.LENGTH_SHORT).show()
                         return@runOnUiThread
                     }
-                    val labels = mutableListOf<String>()
-                    val actions = mutableListOf<() -> Unit>()
-                    for (d in ownDevices) {
-                        labels.add("My Device: ${d.deviceName}")
-                        actions.add {
+                    showDesktopTargetBottomSheet(
+                        title = "Open on Desktop",
+                        subtitle = item.name,
+                        ownDevices = ownDevices,
+                        otherByOwner = otherByOwner,
+                        onPickOwn = { d ->
                             dispatchDesktopContinue(item.relativePath, d.deviceId, d.deviceName, startSec, "")
-                        }
-                    }
-                    for ((owner, devs) in otherByOwner) {
-                        val label = if (devs.size == 1) {
-                            "Other User: @$owner (${devs[0].deviceName})"
-                        } else {
-                            "Other User: @$owner (${devs.size} devices)"
-                        }
-                        labels.add(label)
-                        actions.add {
+                        },
+                        onPickOther = { owner, devs ->
                             if (devs.size == 1) {
                                 confirmCrossDesktopSend(item.relativePath, devs[0], startSec)
                             } else {
-                                val devLabels = devs.map { it.deviceName }.toTypedArray()
-                                AlertDialog.Builder(this)
-                                    .setTitle("@$owner Devices")
-                                    .setItems(devLabels) { subDlg, whichDev ->
-                                        subDlg.dismiss()
-                                        confirmCrossDesktopSend(item.relativePath, devs[whichDev], startSec)
+                                showDesktopTargetBottomSheet(
+                                    title = "@$owner Devices",
+                                    subtitle = item.name,
+                                    ownDevices = emptyList(),
+                                    otherByOwner = mapOf(owner to devs),
+                                    expandAll = true,
+                                    onPickOwn = {},
+                                    onPickOther = { _, _ -> },
+                                    onPickSingleOther = { d ->
+                                        confirmCrossDesktopSend(item.relativePath, d, startSec)
                                     }
-                                    .setNegativeButton("Cancel", null)
-                                    .show()
+                                )
                             }
                         }
-                    }
-                    AlertDialog.Builder(this)
-                        .setTitle("Open on Desktop")
-                        .setItems(labels.toTypedArray()) { dlg, which ->
-                            dlg.dismiss()
-                            actions[which].invoke()
-                        }
-                        .setNegativeButton("Cancel", null)
-                        .show()
+                    )
                 }
             } catch (_: Exception) {
                 runOnUiThread {
@@ -3304,16 +3292,327 @@ class NativeVideoPlayerActivity : AppCompatActivity() {
         }.start()
     }
 
+    private fun showDesktopTargetBottomSheet(
+        title: String,
+        subtitle: String,
+        ownDevices: List<DesktopTargetEntry>,
+        otherByOwner: Map<String, List<DesktopTargetEntry>>,
+        expandAll: Boolean = false,
+        onPickOwn: (DesktopTargetEntry) -> Unit,
+        onPickOther: (String, List<DesktopTargetEntry>) -> Unit,
+        onPickSingleOther: ((DesktopTargetEntry) -> Unit)? = null
+    ) {
+        val dlg = android.app.Dialog(this)
+        dlg.requestWindowFeature(android.view.Window.FEATURE_NO_TITLE)
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(10), dp(16), dp(22))
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#0D0F10"))
+                cornerRadii = floatArrayOf(
+                    dp(28).toFloat(), dp(28).toFloat(),
+                    dp(28).toFloat(), dp(28).toFloat(),
+                    0f, 0f, 0f, 0f
+                )
+            }
+        }
+        // Drag handle
+        root.addView(View(this).apply {
+            background = GradientDrawable().apply {
+                setColor(Color.argb(56, 255, 255, 255))
+                cornerRadius = dp(999).toFloat()
+            }
+        }, LinearLayout.LayoutParams(dp(40), dp(4)).apply {
+            gravity = Gravity.CENTER_HORIZONTAL
+            bottomMargin = dp(12)
+        })
+
+        val totalCount = ownDevices.size + otherByOwner.values.sumOf { it.size }
+        val hdr = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val titleWrap = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        titleWrap.addView(TextView(this).apply {
+            text = title
+            setTextColor(Color.parseColor("#F4F6F8"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 20f)
+            typeface = Typeface.DEFAULT_BOLD
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+        })
+        titleWrap.addView(TextView(this).apply {
+            text = totalCount.toString()
+            setTextColor(Color.parseColor("#EEF8D8"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            typeface = dotoTypeface
+            fontFeatureSettings = "tnum"
+            setPadding(dp(9), dp(3), dp(9), dp(3))
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#243310"))
+                cornerRadius = dp(999).toFloat()
+            }
+        }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            marginStart = dp(8)
+        })
+        hdr.addView(titleWrap, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        hdr.addView(TextView(this).apply {
+            text = "\u2715"
+            gravity = Gravity.CENTER
+            setTextColor(Color.parseColor("#F4F6F8"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#1F2326"))
+                cornerRadius = dp(999).toFloat()
+                setStroke(dp(1), Color.argb(20, 255, 255, 255))
+            }
+            setOnClickListener { dlg.dismiss() }
+        }, LinearLayout.LayoutParams(dp(38), dp(38)))
+        root.addView(hdr)
+
+        // File banner card
+        root.addView(LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(12), dp(12), dp(12), dp(12))
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#16191B"))
+                cornerRadius = dp(18).toFloat()
+                setStroke(dp(1), Color.argb(20, 255, 255, 255))
+            }
+            addView(ImageView(context).apply {
+                setImageResource(R.drawable.ic_vp_desktop)
+                setColorFilter(Color.parseColor("#A6D957"))
+                setPadding(dp(9), dp(9), dp(9), dp(9))
+                background = GradientDrawable().apply {
+                    setColor(Color.parseColor("#243310"))
+                    cornerRadius = dp(12).toFloat()
+                }
+            }, LinearLayout.LayoutParams(dp(38), dp(38)))
+            addView(LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
+                addView(TextView(context).apply {
+                    text = subtitle.ifEmpty { "Media file" }
+                    setTextColor(Color.parseColor("#F4F6F8"))
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+                    typeface = Typeface.DEFAULT_BOLD
+                    maxLines = 1
+                    ellipsize = TextUtils.TruncateAt.END
+                })
+                addView(TextView(context).apply {
+                    text = "Choose a target Desktop"
+                    setTextColor(Color.parseColor("#9BA3AB"))
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+                })
+            }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginStart = dp(10)
+            })
+        }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            topMargin = dp(12)
+            bottomMargin = dp(10)
+        })
+
+        fun addDeviceRow(container: LinearLayout, primary: String, badgeText: String, isOnline: Boolean, onClick: () -> Unit) {
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(12), dp(12), dp(12), dp(12))
+                background = GradientDrawable().apply {
+                    setColor(Color.parseColor("#16191B"))
+                    cornerRadius = dp(18).toFloat()
+                    setStroke(dp(1), Color.argb(20, 255, 255, 255))
+                }
+                setOnClickListener {
+                    dlg.dismiss()
+                    onClick()
+                }
+            }
+            row.addView(ImageView(this).apply {
+                setImageResource(R.drawable.ic_vp_desktop)
+                setColorFilter(Color.parseColor(if (isOnline) "#A6D957" else "#9BA3AB"))
+                setPadding(dp(8), dp(8), dp(8), dp(8))
+                background = GradientDrawable().apply {
+                    setColor(Color.parseColor(if (isOnline) "#243310" else "#1F2326"))
+                    cornerRadius = dp(12).toFloat()
+                }
+            }, LinearLayout.LayoutParams(dp(36), dp(36)))
+            row.addView(TextView(this).apply {
+                text = primary
+                setTextColor(Color.parseColor("#F4F6F8"))
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+                typeface = Typeface.DEFAULT_BOLD
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+            }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginStart = dp(10)
+                marginEnd = dp(8)
+            })
+            row.addView(TextView(this).apply {
+                text = badgeText
+                setTextColor(Color.parseColor(if (isOnline) "#EEF8D8" else "#9BA3AB"))
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+                typeface = Typeface.DEFAULT_BOLD
+                setPadding(dp(9), dp(4), dp(9), dp(4))
+                background = GradientDrawable().apply {
+                    setColor(Color.parseColor(if (isOnline) "#243310" else "#1F2326"))
+                    cornerRadius = dp(999).toFloat()
+                }
+            })
+            container.addView(row, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                bottomMargin = dp(8)
+            })
+        }
+
+        val listWrap = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        if (ownDevices.isNotEmpty()) {
+            listWrap.addView(TextView(this).apply {
+                text = "MY DEVICES"
+                setTextColor(Color.parseColor("#9BA3AB"))
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+                typeface = Typeface.DEFAULT_BOLD
+                letterSpacing = 0.06f
+            }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                bottomMargin = dp(6)
+            })
+            for (d in ownDevices) {
+                addDeviceRow(listWrap, d.deviceName, "● Online", true) { onPickOwn(d) }
+            }
+        }
+        if (otherByOwner.isNotEmpty()) {
+            listWrap.addView(TextView(this).apply {
+                text = "OTHER ACCOUNTS"
+                setTextColor(Color.parseColor("#9BA3AB"))
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+                typeface = Typeface.DEFAULT_BOLD
+                letterSpacing = 0.06f
+            }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = if (ownDevices.isNotEmpty()) dp(6) else 0
+                bottomMargin = dp(6)
+            })
+            for ((owner, devs) in otherByOwner) {
+                if (expandAll && onPickSingleOther != null) {
+                    for (d in devs) {
+                        addDeviceRow(listWrap, d.deviceName, "Approval", false) { onPickSingleOther(d) }
+                    }
+                } else {
+                    val primary = if (devs.size == 1) "@$owner · ${devs[0].deviceName}" else "@$owner"
+                    val badge = if (devs.size == 1) "Approval" else "${devs.size} devices ›"
+                    addDeviceRow(listWrap, primary, badge, false) { onPickOther(owner, devs) }
+                }
+            }
+        }
+        val scroll = ScrollView(this).apply { addView(listWrap) }
+        root.addView(scroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+
+        root.addView(TextView(this).apply {
+            text = "Cancel"
+            gravity = Gravity.CENTER
+            setTextColor(Color.parseColor("#F4F6F8"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+            typeface = Typeface.DEFAULT_BOLD
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#1F2326"))
+                cornerRadius = dp(999).toFloat()
+                setStroke(dp(1), Color.argb(20, 255, 255, 255))
+            }
+            setOnClickListener { dlg.dismiss() }
+        }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(44)).apply {
+            topMargin = dp(8)
+        })
+
+        dlg.setContentView(root)
+        dlg.window?.apply {
+            setBackgroundDrawable(android.graphics.drawable.ColorDrawable(Color.TRANSPARENT))
+            setGravity(Gravity.BOTTOM)
+            setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        }
+        dlg.show()
+    }
+
     private fun confirmCrossDesktopSend(relPath: String, target: DesktopTargetEntry, startSec: Long) {
-        AlertDialog.Builder(this)
-            .setTitle("Confirm Send to Other Account")
-            .setMessage("Send video to ${target.deviceName} (@${target.ownerUsername})? The recipient has 60 seconds to approve.")
-            .setPositiveButton("Send Request") { dlg, _ ->
+        val dlg = android.app.Dialog(this)
+        dlg.requestWindowFeature(android.view.Window.FEATURE_NO_TITLE)
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(12), dp(16), dp(22))
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#0D0F10"))
+                cornerRadii = floatArrayOf(
+                    dp(28).toFloat(), dp(28).toFloat(),
+                    dp(28).toFloat(), dp(28).toFloat(),
+                    0f, 0f, 0f, 0f
+                )
+            }
+        }
+        root.addView(View(this).apply {
+            background = GradientDrawable().apply {
+                setColor(Color.argb(56, 255, 255, 255))
+                cornerRadius = dp(999).toFloat()
+            }
+        }, LinearLayout.LayoutParams(dp(40), dp(4)).apply {
+            gravity = Gravity.CENTER_HORIZONTAL
+            bottomMargin = dp(12)
+        })
+        root.addView(TextView(this).apply {
+            text = "Send to Other Account"
+            setTextColor(Color.parseColor("#F4F6F8"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 19f)
+            typeface = Typeface.DEFAULT_BOLD
+        })
+        root.addView(TextView(this).apply {
+            text = "Send video to ${target.deviceName} (@${target.ownerUsername})? The recipient has 60 seconds to approve."
+            setTextColor(Color.parseColor("#9BA3AB"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
+            setPadding(dp(14), dp(14), dp(14), dp(14))
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#16191B"))
+                cornerRadius = dp(18).toFloat()
+                setStroke(dp(1), Color.argb(20, 255, 255, 255))
+            }
+        }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            topMargin = dp(12)
+            bottomMargin = dp(14)
+        })
+        val btnRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        btnRow.addView(TextView(this).apply {
+            text = "Cancel"
+            gravity = Gravity.CENTER
+            setTextColor(Color.parseColor("#F4F6F8"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+            typeface = Typeface.DEFAULT_BOLD
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#1F2326"))
+                cornerRadius = dp(999).toFloat()
+                setStroke(dp(1), Color.argb(20, 255, 255, 255))
+            }
+            setOnClickListener { dlg.dismiss() }
+        }, LinearLayout.LayoutParams(0, dp(44), 1f).apply { marginEnd = dp(8) })
+        btnRow.addView(TextView(this).apply {
+            text = "Send Request"
+            gravity = Gravity.CENTER
+            setTextColor(Color.parseColor("#111D04"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+            typeface = Typeface.DEFAULT_BOLD
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#A6D957"))
+                cornerRadius = dp(999).toFloat()
+            }
+            setOnClickListener {
                 dlg.dismiss()
                 dispatchDesktopContinue(relPath, target.deviceId, target.deviceName, startSec, target.ownerUsername)
             }
-            .setNegativeButton("Cancel", null)
-            .show()
+        }, LinearLayout.LayoutParams(0, dp(44), 1f))
+        root.addView(btnRow)
+        dlg.setContentView(root)
+        dlg.window?.apply {
+            setBackgroundDrawable(android.graphics.drawable.ColorDrawable(Color.TRANSPARENT))
+            setGravity(Gravity.BOTTOM)
+            setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        }
+        dlg.show()
     }
 
     private fun dispatchDesktopContinue(

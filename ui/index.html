@@ -16528,6 +16528,88 @@
         font-size: 11.5px !important;
       }
     }
+    /* === Redesigns: Upload Dest Sheet, Full-Screen Remote Control Main Menu, Open on Desktop, Android Update Prompt === */
+    #uploadDestModal .modal-dialog,
+    #androidUpdatePromptModal .modal-dialog,
+    #desktopTargetPickerModal .modal-dialog {
+      background: var(--canvas) !important;
+      border: none !important;
+      box-shadow: 0 -10px 40px rgba(0, 0, 0, 0.24) !important;
+    }
+    @media (max-width: 860px) {
+      #uploadDestModal, #androidUpdatePromptModal, #desktopTargetPickerModal { align-items: flex-end !important; padding: 0 !important; }
+      #uploadDestModal .modal-dialog, #androidUpdatePromptModal .modal-dialog, #desktopTargetPickerModal .modal-dialog { width: 100% !important; max-width: 100% !important; border-radius: 28px 28px 0 0 !important; }
+    }
+    @media (min-width: 861px) {
+      #uploadDestModal .modal-dialog { border-radius: 26px !important; max-width: 560px !important; box-shadow: 0 24px 60px rgba(0, 0, 0, 0.28) !important; }
+      #androidUpdatePromptModal .modal-dialog, #desktopTargetPickerModal .modal-dialog { border-radius: 26px !important; max-width: 480px !important; box-shadow: 0 24px 60px rgba(0, 0, 0, 0.28) !important; }
+      #uploadDestModal .sheet-handle, #androidUpdatePromptModal .sheet-handle, #desktopTargetPickerModal .sheet-handle { display: none !important; }
+    }
+    #uploadDestModal .modal-header, #androidUpdatePromptModal .modal-header, #desktopTargetPickerModal .modal-header {
+      background: transparent !important; border-bottom: none !important; padding: 14px 18px 8px !important;
+    }
+    #uploadDestModal .modal-body { padding: 4px 16px 14px !important; gap: 12px !important; }
+    #uploadDestModal .upload-quick-chips { display: grid !important; grid-template-columns: repeat(3, minmax(0, 1fr)) !important; gap: 10px !important; }
+    #uploadDestModal .upload-quick-btn {
+      background: var(--card) !important; border: none !important; border-radius: 18px !important;
+      padding: 12px 10px !important; box-shadow: var(--shadow-card) !important; min-width: 0 !important;
+      display: flex !important; flex-direction: column !important; align-items: center !important; justify-content: flex-start !important;
+      gap: 8px !important; max-height: none !important; height: auto !important;
+    }
+    html[data-theme="dark"] #uploadDestModal .upload-quick-btn { border: 1px solid var(--line) !important; box-shadow: none !important; }
+    #uploadDestModal .upload-quick-btn .file-badge { background: var(--accent-card) !important; color: var(--accent-card-ink) !important; width: 38px !important; height: 38px !important; border-radius: 12px !important; }
+    #uploadDestModal .upload-quick-label { font-size: 11.5px !important; line-height: 1.3 !important; font-weight: 700 !important; text-align: center !important; display: -webkit-box !important; -webkit-line-clamp: 2 !important; -webkit-box-orient: vertical !important; overflow: hidden !important; overflow-wrap: anywhere !important; color: var(--ink) !important; }
+    #uploadDestModal .upload-browser-card { background: var(--card) !important; border-radius: 20px !important; padding: 10px 14px !important; box-shadow: var(--shadow-card) !important; display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+    html[data-theme="dark"] #uploadDestModal .upload-browser-card { border: 1px solid var(--line) !important; box-shadow: none !important; }
+    #uploadDestModal .picker-nav-bar { padding: 2px 0 8px !important; border-bottom: 1px solid var(--line); }
+    #uploadDestModal .gallery-folder-tree { min-height: 110px !important; max-height: 34dvh !important; overflow-y: auto !important; }
+    #uploadDestModal .modal-footer, #androidUpdatePromptModal .modal-footer {
+      background: var(--canvas) !important; border-top: none !important; padding: 10px 16px calc(16px + env(safe-area-inset-bottom, 0px)) !important;
+      display: flex !important; gap: 10px !important;
+    }
+    #uploadDestModal .modal-footer > .btn, #androidUpdatePromptModal .modal-footer > .btn { flex: 1 1 0 !important; min-height: 44px !important; border-radius: 999px !important; font-weight: 700 !important; box-shadow: none !important; }
+    #uploadDestModal .modal-footer > .btn-sec, #androidUpdatePromptModal .modal-footer > .btn-sec { background: var(--card) !important; border: none !important; color: var(--ink) !important; }
+    html[data-theme="dark"] #uploadDestModal .modal-footer > .btn-sec, html[data-theme="dark"] #androidUpdatePromptModal .modal-footer > .btn-sec { background: var(--card-alt) !important; border: 1px solid var(--line) !important; }
+    #androidUpdatePromptModal .update-prompt-card { background: var(--card); border-radius: 20px; padding: 14px; box-shadow: var(--shadow-card); display: flex; flex-direction: column; gap: 10px; }
+    html[data-theme="dark"] #androidUpdatePromptModal .update-prompt-card { border: 1px solid var(--line); box-shadow: none; }
+    #androidUpdatePromptModal .update-prompt-head { display: flex; align-items: center; gap: 12px; min-width: 0; }
+    #androidUpdatePromptModal .update-prompt-icon { width: 42px; height: 42px; border-radius: 14px; background: var(--accent-card); color: var(--accent-card-ink); display: inline-flex; align-items: center; justify-content: center; flex: 0 0 42px; }
+    #androidUpdatePromptModal .update-progress-wrap { width: 100%; height: 8px; border-radius: 999px; background: var(--card-alt); overflow: hidden; }
+    #androidUpdatePromptModal .update-progress-fill { height: 100%; border-radius: 999px; background: var(--brand-green); transition: width 180ms ease; }
+    #androidUpdatePromptModal #btnPromptDownloadAndroidUpdate.danger { background: var(--danger-bg) !important; color: var(--danger-ink) !important; }
+
+    /* Full-Screen Remote Control MAIN MENU ONLY (NEVER touches .is-gamepad-fullscreen!) */
+    #remoteTouchpadModal:not(.is-gamepad-fullscreen) { padding: 0 !important; align-items: stretch !important; justify-content: stretch !important; background: var(--canvas) !important; }
+    #remoteTouchpadModal:not(.is-gamepad-fullscreen) .modal-dialog { width: 100vw !important; max-width: 100vw !important; height: 100vh !important; height: 100dvh !important; max-height: 100dvh !important; border-radius: 0 !important; border: none !important; margin: 0 !important; background: var(--canvas) !important; box-shadow: none !important; display: flex !important; flex-direction: column !important; }
+    #remoteTouchpadModal:not(.is-gamepad-fullscreen) .rc-fs-topbar { display: flex !important; align-items: center !important; justify-content: space-between !important; gap: 12px !important; border-bottom: none !important; background: transparent !important; padding: calc(12px + env(safe-area-inset-top, 0px)) 16px 10px !important; max-width: 960px; width: 100%; margin: 0 auto; box-sizing: border-box; }
+    #remoteTouchpadModal:not(.is-gamepad-fullscreen) .rc-fs-topbar-left { display: flex; align-items: center; gap: 12px; min-width: 0; }
+    #remoteTouchpadModal:not(.is-gamepad-fullscreen) .rc-fs-back-btn { width: 44px !important; height: 44px !important; border-radius: 50% !important; background: var(--card) !important; color: var(--ink) !important; border: none !important; box-shadow: var(--shadow-card) !important; display: inline-flex; align-items: center; justify-content: center; flex: 0 0 44px; }
+    html[data-theme="dark"] #remoteTouchpadModal:not(.is-gamepad-fullscreen) .rc-fs-back-btn { border: 1px solid var(--line) !important; box-shadow: none !important; }
+    #remoteTouchpadModal:not(.is-gamepad-fullscreen) .rc-fs-title { font-family: var(--font-doto), var(--font-display), sans-serif !important; font-weight: 800 !important; font-size: 24px !important; letter-spacing: -0.02em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    #remoteTouchpadModal:not(.is-gamepad-fullscreen) .rc-top-status-pill { flex-shrink: 0; font-size: 11.5px; font-weight: 700; padding: 6px 12px; border-radius: 999px; background: var(--accent-card); color: var(--accent-card-ink); }
+    #remoteTouchpadModal:not(.is-gamepad-fullscreen) .rc-top-status-pill.neutral { background: var(--card); color: var(--ink-muted); }
+    #remoteTouchpadModal:not(.is-gamepad-fullscreen) .rc-fs-body { flex: 1 1 auto !important; min-height: 0 !important; overflow-y: auto !important; padding: 4px 16px calc(24px + env(safe-area-inset-bottom, 0px)) !important; }
+    #remoteTouchpadModal:not(.is-gamepad-fullscreen) .rc-fs-inner { max-width: 920px; width: 100%; margin: 0 auto; display: flex; flex-direction: column; gap: 14px; }
+    #remoteTouchpadModal:not(.is-gamepad-fullscreen) .rc-conn-card { background: var(--card); border-radius: 20px; padding: 14px; box-shadow: var(--shadow-card); display: flex; flex-direction: column; gap: 8px; }
+    html[data-theme="dark"] #remoteTouchpadModal:not(.is-gamepad-fullscreen) .rc-conn-card { border: 1px solid var(--line); box-shadow: none; }
+    #remoteTouchpadModal:not(.is-gamepad-fullscreen) .rc-icon-circle-sm { width: 40px; height: 40px; border: none; background: var(--card-alt); color: var(--ink); }
+    #remoteTouchpadModal:not(.is-gamepad-fullscreen) #btnRemoteConnectToggle { min-height: 40px; padding: 0 18px; border-radius: 999px; font-weight: 700; border: none; box-shadow: none; }
+    #remoteTouchpadModal:not(.is-gamepad-fullscreen) #btnRemoteConnectToggle.is-connected { background: var(--danger-bg) !important; color: var(--danger-ink) !important; }
+    #remoteTouchpadModal:not(.is-gamepad-fullscreen) #remoteControlStage { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+    #remoteTouchpadModal:not(.is-gamepad-fullscreen) .rc-layouts-card { background: var(--card); border-radius: 20px; padding: 6px 14px; box-shadow: var(--shadow-card); }
+    html[data-theme="dark"] #remoteTouchpadModal:not(.is-gamepad-fullscreen) .rc-layouts-card { border: 1px solid var(--line); box-shadow: none; }
+    #remoteTouchpadModal:not(.is-gamepad-fullscreen) .xb-shell { border: none !important; border-radius: 22px !important; background: var(--card) !important; box-shadow: var(--shadow-card) !important; padding: 14px !important; min-height: 460px !important; }
+    html[data-theme="dark"] #remoteTouchpadModal:not(.is-gamepad-fullscreen) .xb-shell { border: 1px solid var(--line) !important; box-shadow: none !important; }
+    #remoteTouchpadModal:not(.is-gamepad-fullscreen) .xb-canvas { min-height: 360px !important; overflow: hidden !important; }
+
+    /* Unified Bottom Sheet: Open on Desktop Target Picker */
+    #desktopTargetPickerModal .modal-body { padding: 4px 16px calc(22px + env(safe-area-inset-bottom, 0px)) !important; gap: 10px !important; }
+    #desktopTargetPickerModal .dtp-file-banner { border: none !important; border-radius: 18px !important; background: var(--card) !important; box-shadow: var(--shadow-card) !important; padding: 12px 14px !important; }
+    #desktopTargetPickerModal .dtp-file-icon { background: var(--accent-card) !important; color: var(--accent-card-ink) !important; width: 38px !important; height: 38px !important; border-radius: 12px !important; }
+    #desktopTargetPickerModal .dtp-device-btn { border: none !important; border-radius: 18px !important; background: var(--card) !important; box-shadow: var(--shadow-card) !important; padding: 12px 14px !important; min-height: 54px !important; }
+    html[data-theme="dark"] #desktopTargetPickerModal .dtp-file-banner, html[data-theme="dark"] #desktopTargetPickerModal .dtp-device-btn { border: 1px solid var(--line) !important; box-shadow: none !important; }
+    #desktopTargetPickerModal .dtp-online-dot { background: var(--brand-green) !important; box-shadow: 0 0 0 3px color-mix(in srgb, var(--brand-green) 22%, transparent); }
+    #desktopTargetPickerModal .dtp-empty { border: none !important; border-radius: 18px !important; background: var(--card) !important; color: var(--ink-muted) !important; }
   </style>
   <link rel="stylesheet" href="/android-modules.css">
   <link rel="stylesheet" href="/music-player.css">
@@ -18516,11 +18598,11 @@
                   <h2 class="t-heading" id="lblSettingsUpdateTitle" style="margin:0; font-size:15px;">App &amp; Backend Updates</h2>
                 </div>
               </div>
-              <span class="status-pill neutral mono" id="androidAppVersionChip">v1.8.4</span>
+              <span class="status-pill neutral mono" id="androidAppVersionChip">v1.8.5</span>
             </div>
             <div class="sheet-field-group">
               <div class="sheet-field-head">
-                <div class="switch-info"><strong>MyServer Android</strong><span id="androidAppUpdateDetail">Installed: v1.8.4</span></div>
+                <div class="switch-info"><strong>MyServer Android</strong><span id="androidAppUpdateDetail">Installed: v1.8.5</span></div>
               </div>
               <div id="androidAppUpdateBtns" class="settings-btn-flex-row">
                 <button type="button" class="btn-sm primary" onclick="checkAndroidAppUpdate()">Check Update</button>
@@ -19407,28 +19489,34 @@
   </div>
 
   <!-- Home Quick Upload Destination Modal (v2.2.0) -->
-  <div class="modal-backdrop" id="uploadDestModal" role="dialog" aria-modal="true">
+  <div class="modal-backdrop" id="uploadDestModal" role="dialog" aria-modal="true" onclick="if (event.target === this) closeUploadDestModal()">
     <div class="modal-dialog wide" onclick="stopSheetProp(event)">
+      <div class="sheet-handle" aria-hidden="true"></div>
       <div class="modal-header">
-        <span class="t-heading" id="lblUploadDestTitle">Choose Upload Destination</span>
-        <button type="button" class="icon-btn" id="btnCloseUploadDestModal" aria-label="Close" onclick="closeUploadDestModal()">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>
+        <div style="display:flex;align-items:center;gap:8px;min-width:0;">
+          <span class="t-heading" id="lblUploadDestTitle">Choose Upload Destination</span>
+          <span class="sheet-count-pill tabular-nums" id="uploadDestCountPill">0</span>
+        </div>
+        <button type="button" class="icon-sm-btn sheet-close-btn" id="btnCloseUploadDestModal" aria-label="Close" onclick="closeUploadDestModal()">
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>
         </button>
       </div>
       <div class="modal-body">
         <div class="alert-inline" id="uploadDestError" role="alert"></div>
         <div class="t-meta" id="uploadDestFilesCount"></div>
         <div class="upload-quick-section" id="uploadDestQuickSection">
-          <span class="form-label" id="lblUploadQuickPicks">Quick Destinations</span>
+          <span class="notif-section-label" id="lblUploadQuickPicks">Quick Destinations</span>
           <div class="upload-quick-chips" id="uploadQuickChips"></div>
         </div>
-        <div class="picker-nav-bar">
-          <button type="button" class="icon-btn" id="btnUploadDestUp" aria-label="Parent folder" onclick="navigateUploadPickerUp()">
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 18-6-6 6-6"/></svg>
-          </button>
-          <div class="picker-crumbs" id="uploadDestBreadcrumb"></div>
+        <div class="upload-browser-card">
+          <div class="picker-nav-bar">
+            <button type="button" class="icon-btn" id="btnUploadDestUp" aria-label="Parent folder" onclick="navigateUploadPickerUp()">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 18-6-6 6-6"/></svg>
+            </button>
+            <div class="picker-crumbs" id="uploadDestBreadcrumb"></div>
+          </div>
+          <div class="gallery-folder-tree" id="uploadDestFolderList"></div>
         </div>
-        <div class="gallery-folder-tree" id="uploadDestFolderList"></div>
       </div>
       <div class="modal-footer">
         <button type="button" class="btn btn-sec" id="btnCancelUploadDest" onclick="closeUploadDestModal()">Close</button>
@@ -19437,52 +19525,99 @@
     </div>
   </div>
 
-  <!-- Remote Control & Xbox Controller Modal -->
-  <div class="modal-backdrop" id="remoteTouchpadModal" role="dialog" aria-modal="true" onclick="if (event.target === this) closeRemoteTouchpadModal()">
-    <div class="modal-dialog wide" onclick="stopSheetProp(event)">
+  <!-- Android App Update Prompt Sheet (Home Popup) -->
+  <div class="modal-backdrop" id="androidUpdatePromptModal" role="dialog" aria-modal="true" onclick="if (event.target === this) dismissAndroidUpdatePrompt(false)">
+    <div class="modal-dialog" onclick="stopSheetProp(event)">
+      <div class="sheet-handle" aria-hidden="true"></div>
       <div class="modal-header">
-        <span class="t-heading" id="lblRemoteTouchpadTitle">Remote Control</span>
-        <button type="button" class="icon-btn" aria-label="Close" onclick="closeRemoteTouchpadModal()">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>
+        <div style="display:flex;align-items:center;gap:8px;min-width:0;">
+          <span class="t-heading" id="lblAndroidUpdatePromptTitle">App Update Available</span>
+          <span class="sheet-count-pill tabular-nums" id="androidUpdatePromptVerPill">v0.0.0</span>
+        </div>
+        <button type="button" class="icon-sm-btn sheet-close-btn" aria-label="Close" onclick="dismissAndroidUpdatePrompt(false)">
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>
         </button>
       </div>
       <div class="modal-body" style="display:flex;flex-direction:column;gap:12px;">
-        <div class="rc-conn-bar" style="display:flex;flex-direction:column;gap:6px;">
-          <div class="rc-conn-row">
-            <span class="select-pill-wrap">
-              <select id="remoteTargetSelect" class="settings-select" aria-label="Remote target device" onchange="onRemoteTargetSelectionChange()"></select>
-              <svg class="select-pill-chevron" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+        <div class="update-prompt-card">
+          <div class="update-prompt-head">
+            <span class="update-prompt-icon" aria-hidden="true">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M5 20h14"/></svg>
             </span>
-            <button type="button" class="rc-icon-circle-sm" aria-label="Refresh target devices" title="Refresh" onclick="refreshRemoteTargets()">
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg>
-            </button>
-            <button type="button" class="btn-sm primary" id="btnRemoteConnectToggle" onclick="toggleRemoteControlSession()">Connect</button>
+            <div style="display:flex;flex-direction:column;gap:2px;min-width:0;">
+              <strong id="androidUpdatePromptHeading">My-Server Android</strong>
+              <span class="t-meta" id="androidUpdatePromptMeta">Installed v1.8.5</span>
+            </div>
           </div>
-          <span class="t-meta" id="remoteConnStatus" style="font-size:11.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">Disconnected. Turn on Remote Control in Desktop Settings first.</span>
+          <div class="t-meta" id="androidUpdatePromptNotes" style="line-height:1.48;white-space:pre-line;">A new version of My-Server Android is ready to install.</div>
+          <div id="androidUpdatePromptProgressWrap" class="update-progress-wrap" style="display:none;">
+            <div id="androidUpdatePromptProgressFill" class="update-progress-fill" style="width:0%;"></div>
+          </div>
+          <div class="t-meta" id="androidUpdatePromptStatus" style="display:none;"></div>
         </div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-sec" id="btnSkipAndroidUpdate" onclick="dismissAndroidUpdatePrompt(true)">Skip</button>
+        <button type="button" class="btn btn-primary" id="btnPromptDownloadAndroidUpdate" onclick="openAndroidApkDownload()">Download</button>
+      </div>
+    </div>
+  </div>
 
-        <div class="segmented-bar" id="rcSegmentedBar" role="tablist" aria-label="Remote Control views" style="margin-bottom:4px;">
-          <span class="segmented-pill-bg" aria-hidden="true"></span>
-          <button type="button" class="segmented-btn is-active" id="btnRemoteTabControl" role="tab" aria-selected="true" aria-pressed="true" onclick="switchRemoteModalTab('control')">Control</button>
-          <button type="button" class="segmented-btn" id="btnRemoteTabLayouts" role="tab" aria-selected="false" aria-pressed="false" onclick="switchRemoteModalTab('layouts')">Layouts</button>
+  <!-- Remote Control & Xbox Controller (Full-Screen Workspace View) -->
+  <div class="modal-backdrop" id="remoteTouchpadModal" role="dialog" aria-modal="true" onclick="if (event.target === this) closeRemoteTouchpadModal()">
+    <div class="modal-dialog wide" onclick="stopSheetProp(event)">
+      <div class="modal-header rc-fs-topbar">
+        <div class="rc-fs-topbar-left">
+          <button type="button" class="v3-circle-btn rc-fs-back-btn" aria-label="Back" onclick="closeRemoteTouchpadModal()">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 18-6-6 6-6"/></svg>
+          </button>
+          <span class="t-heading rc-fs-title" id="lblRemoteTouchpadTitle">Remote Control</span>
         </div>
+        <span class="status-pill neutral rc-top-status-pill" id="remoteTopStatusPill">Offline</span>
+      </div>
+      <div class="modal-body rc-fs-body">
+        <div class="rc-fs-inner">
+          <div class="rc-conn-bar rc-conn-card">
+            <div class="rc-conn-row">
+              <span class="select-pill-wrap">
+                <select id="remoteTargetSelect" class="settings-select" aria-label="Remote target device" onchange="onRemoteTargetSelectionChange()"></select>
+                <svg class="select-pill-chevron" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+              </span>
+              <button type="button" class="rc-icon-circle-sm" aria-label="Refresh target devices" title="Refresh" onclick="refreshRemoteTargets()">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg>
+              </button>
+              <button type="button" class="btn-sm primary" id="btnRemoteConnectToggle" onclick="toggleRemoteControlSession()">Connect</button>
+            </div>
+            <span class="t-meta" id="remoteConnStatus" style="font-size:11.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">Disconnected. Turn on Remote Control in Desktop Settings first.</span>
+          </div>
 
-        <div class="rc-panel is-active" id="remotePanelControl" role="tabpanel">
-          <div id="remoteControlStage" style="display:flex;flex-direction:column;gap:10px;min-width:0;"></div>
-        </div>
+          <div class="segmented-bar" id="rcSegmentedBar" role="tablist" aria-label="Remote Control views">
+            <span class="segmented-pill-bg" aria-hidden="true"></span>
+            <button type="button" class="segmented-btn is-active" id="btnRemoteTabControl" role="tab" aria-selected="true" aria-pressed="true" onclick="switchRemoteModalTab('control')">Control</button>
+            <button type="button" class="segmented-btn" id="btnRemoteTabLayouts" role="tab" aria-selected="false" aria-pressed="false" onclick="switchRemoteModalTab('layouts')">Layouts</button>
+          </div>
 
-        <div class="rc-panel" id="remotePanelLayouts" role="tabpanel">
-          <div class="rc-layout-grid" id="remoteLayoutChooserList"></div>
-          <div class="switch-row">
-            <div class="switch-info"><strong id="lblRemoteSpeedLabel">Cursor Sensitivity</strong><span>Touchpad &amp; air-mouse pointer speed</span></div>
-            <span class="select-pill-wrap">
-              <select id="remoteSensitivitySelect" class="settings-select" aria-label="Cursor sensitivity" onchange="saveRemoteSensitivityPref()">
-                <option value="0.9">Slow (0.9x)</option>
-                <option value="1.4" selected>Normal (1.4x)</option>
-                <option value="2.1">Fast (2.1x)</option>
-              </select>
-              <svg class="select-pill-chevron" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
-            </span>
+          <div class="rc-panel is-active" id="remotePanelControl" role="tabpanel">
+            <div id="remoteControlStage"></div>
+          </div>
+
+          <div class="rc-panel" id="remotePanelLayouts" role="tabpanel">
+            <div class="rc-layouts-card">
+              <div class="rc-layout-grid" id="remoteLayoutChooserList"></div>
+            </div>
+            <div class="rc-layouts-card">
+              <div class="switch-row" style="border-bottom:none;padding:4px 0;">
+                <div class="switch-info"><strong id="lblRemoteSpeedLabel">Cursor Sensitivity</strong><span>Touchpad &amp; air-mouse pointer speed</span></div>
+                <span class="select-pill-wrap">
+                  <select id="remoteSensitivitySelect" class="settings-select" aria-label="Cursor sensitivity" onchange="saveRemoteSensitivityPref()">
+                    <option value="0.9">Slow (0.9x)</option>
+                    <option value="1.4" selected>Normal (1.4x)</option>
+                    <option value="2.1">Fast (2.1x)</option>
+                  </select>
+                  <svg class="select-pill-chevron" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+                </span>
+              </div>
+            </div>
           </div>
         </div>
       </div>
@@ -29515,29 +29650,44 @@
       let modal = desktopTargetPickerModalRef;
       if (!modal) {
         modal = document.createElement('div');
+        modal.id = 'desktopTargetPickerModal';
         modal.className = 'modal-backdrop';
         modal.setAttribute('role', 'dialog');
         modal.setAttribute('aria-modal', 'true');
-        modal.onclick = (ev) => { if (ev.target === modal) modal.classList.remove('active'); };
+        modal.onclick = (ev) => {
+          if (ev.target === modal) {
+            modal.classList.remove('active');
+            if (typeof syncOverlayScrollLock === 'function') syncOverlayScrollLock();
+          }
+        };
         modal.innerHTML = `<div class="modal-dialog" onclick="stopSheetProp(event)">
+          <div class="sheet-handle" aria-hidden="true"></div>
           <div class="modal-header">
-            <span class="t-heading js-dtp-title">Open on Desktop</span>
-            <button type="button" class="icon-btn js-dtp-close" aria-label="Close">
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>
+            <div style="display:flex;align-items:center;gap:8px;min-width:0;">
+              <span class="t-heading js-dtp-title">Open on Desktop</span>
+              <span class="sheet-count-pill tabular-nums js-dtp-count">0</span>
+            </div>
+            <button type="button" class="icon-sm-btn sheet-close-btn js-dtp-close" aria-label="Close">
+              <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>
             </button>
           </div>
           <div class="modal-body js-dtp-list"></div>
         </div>`;
-        modal.querySelector('.js-dtp-close').onclick = () => modal.classList.remove('active');
+        modal.querySelector('.js-dtp-close').onclick = () => {
+          modal.classList.remove('active');
+          if (typeof syncOverlayScrollLock === 'function') syncOverlayScrollLock();
+        };
         document.body.appendChild(modal);
         desktopTargetPickerModalRef = modal;
         document.addEventListener('keydown', (ev) => {
           if (ev.key === 'Escape' && modal.classList.contains('active')) {
             modal.classList.remove('active');
+            if (typeof syncOverlayScrollLock === 'function') syncOverlayScrollLock();
           }
         });
       }
       const titleEl = modal.querySelector('.js-dtp-title');
+      const countEl = modal.querySelector('.js-dtp-count');
       const listEl = modal.querySelector('.js-dtp-list');
 
       const rawTargets = Array.isArray(data && data.targets) ? data.targets : [];
@@ -29554,6 +29704,10 @@
           grouped[u].push(tObj);
         });
         otherAccounts = Object.keys(grouped).sort().map((u) => ({ username: u, devices: grouped[u] }));
+      }
+      if (countEl) {
+        const totalDevs = ownDevices.length + otherAccounts.reduce((acc, a) => acc + ((a && Array.isArray(a.devices)) ? a.devices.length : 0), 0);
+        countEl.textContent = String(totalDevs);
       }
       const expandedAccounts = new Set();
 
@@ -29658,6 +29812,7 @@
             );
             btn.onclick = () => {
               modal.classList.remove('active');
+              if (typeof syncOverlayScrollLock === 'function') syncOverlayScrollLock();
               dispatchTarget(tgt.device_id, tgt.device_name || '', '');
             };
             listEl.appendChild(btn);
@@ -29765,6 +29920,7 @@
         sendBtn.textContent = currentLang === 'id' ? 'Kirim' : 'Send';
         sendBtn.onclick = () => {
           modal.classList.remove('active');
+          if (typeof syncOverlayScrollLock === 'function') syncOverlayScrollLock();
           dispatchTarget(tgt.device_id, tgt.device_name || '', ownerUsername);
         };
         row.appendChild(backBtn);
@@ -29774,6 +29930,7 @@
 
       renderPickerList();
       modal.classList.add('active');
+      if (typeof syncOverlayScrollLock === 'function') syncOverlayScrollLock();
     }
 
     async function launchDesktopTargetFlow(item, pickerMode = 'open') {
@@ -32741,6 +32898,10 @@
         document.getElementById('devicesModal')?.classList.contains('active') ||
         document.getElementById('backupsModal')?.classList.contains('active') ||
         document.getElementById('vmsModal')?.classList.contains('active') ||
+        document.getElementById('uploadDestModal')?.classList.contains('active') ||
+        document.getElementById('remoteTouchpadModal')?.classList.contains('active') ||
+        document.getElementById('desktopTargetPickerModal')?.classList.contains('active') ||
+        document.getElementById('androidUpdatePromptModal')?.classList.contains('active') ||
         document.getElementById('actionSheetBackdrop')?.classList.contains('active') ||
         document.getElementById('sshTerminalModal')?.classList.contains('active') ||
         document.getElementById('accountSettingsModal')?.classList.contains('active')
@@ -36025,12 +36186,15 @@
     async function openUploadDestModal() {
       const modal = document.getElementById('uploadDestModal');
       const countEl = document.getElementById('uploadDestFilesCount');
+      const pillEl = document.getElementById('uploadDestCountPill');
       const errEl = document.getElementById('uploadDestError');
       if (!modal) return;
       if (errEl) { errEl.textContent = ''; errEl.classList.remove('visible'); }
       if (countEl) countEl.textContent = t('uploadSelectedCountFmt', { count: pendingUploadFiles.length });
+      if (pillEl) pillEl.textContent = String(pendingUploadFiles.length);
       renderUploadQuickChips();
       modal.classList.add('active');
+      if (typeof syncOverlayScrollLock === 'function') syncOverlayScrollLock();
       pushSpaOverlayState('modal:uploadDest');
       await browseUploadPickerPath('');
     }
@@ -36039,6 +36203,7 @@
       const modal = document.getElementById('uploadDestModal');
       if (modal) modal.classList.remove('active');
       syncViewerBodyLock();
+      if (typeof syncOverlayScrollLock === 'function') syncOverlayScrollLock();
       pendingUploadFiles = [];
     }
 
@@ -36539,7 +36704,7 @@
         device_name: osLabel,
         device_type: devType,
         app_version: (typeof getInstalledAndroidAppVersion === 'function' && getInstalledAndroidAppVersion())
-          || (typeof FALLBACK_ANDROID_APP_VERSION !== 'undefined' ? FALLBACK_ANDROID_APP_VERSION : '1.8.4'),
+          || (typeof FALLBACK_ANDROID_APP_VERSION !== 'undefined' ? FALLBACK_ANDROID_APP_VERSION : '1.8.5'),
         channel: 'web_session',
         browser_name: nativeDevId ? 'MyServer App' : browser,
         device_fingerprint: computeCrossBrowserDeviceFingerprint(),
@@ -40283,8 +40448,18 @@
     function updateRemoteStatusUi(msg, connected) {
       const st = document.getElementById('remoteConnStatus');
       const btn = document.getElementById('btnRemoteConnectToggle');
+      const pill = document.getElementById('remoteTopStatusPill');
       if (st) st.textContent = msg;
-      if (btn) btn.textContent = connected ? 'Disconnect' : 'Connect';
+      if (btn) {
+        btn.textContent = connected ? 'Disconnect' : 'Connect';
+        btn.classList.toggle('is-connected', Boolean(connected));
+        btn.classList.toggle('danger', Boolean(connected));
+        btn.classList.toggle('primary', !connected);
+      }
+      if (pill) {
+        pill.textContent = connected ? 'Connected' : 'Offline';
+        pill.classList.toggle('neutral', !connected);
+      }
       const xbDot = document.querySelector('#xbStatusDot');
       const xbTxt = document.querySelector('#xbStatusText');
       if (xbDot) xbDot.style.background = connected ? 'var(--ok-ink)' : 'var(--danger)';
@@ -44641,6 +44816,7 @@
       renderRemoteLayoutChooser();
       renderRemoteStage();
       document.getElementById('remoteTouchpadModal')?.classList.add('active');
+      if (typeof syncOverlayScrollLock === 'function') syncOverlayScrollLock();
       try { pushSpaOverlayState('modal:remoteTouchpad'); } catch (_) {}
       const targets = await refreshRemoteTargets();
       if (targets.length === 1 && (!remoteCtrlWs || remoteCtrlWs.readyState !== WebSocket.OPEN)) {
@@ -44658,6 +44834,7 @@
       setGamepadFullscreen(false);
       disconnectRemoteControlSession();
       document.getElementById('remoteTouchpadModal')?.classList.remove('active');
+      if (typeof syncOverlayScrollLock === 'function') syncOverlayScrollLock();
     }
 
     function getClipboardPrefs() {
@@ -44776,7 +44953,7 @@
       } catch (_) {}
     };
 
-    const FALLBACK_ANDROID_APP_VERSION = '1.8.4';
+    const FALLBACK_ANDROID_APP_VERSION = '1.8.5';
     const AUTO_CHECK_UPDATE_KEY = 'myserver_auto_check_update_v1';
     const AUTO_UPDATE_TS_ANDROID_KEY = 'myserver_auto_update_ts_android_v2';
     const AUTO_UPDATE_TS_BACKEND_KEY = 'myserver_auto_update_ts_backend_v2';
@@ -45007,11 +45184,17 @@
       const dlBtn = document.getElementById('btnDownloadAndroidApk');
       const wrap = document.getElementById('androidAppUpdateProgressWrap');
       const fill = document.getElementById('androidAppUpdateProgressFill');
+      const pWrap = document.getElementById('androidUpdatePromptProgressWrap');
+      const pFill = document.getElementById('androidUpdatePromptProgressFill');
+      const pStatus = document.getElementById('androidUpdatePromptStatus');
+      const pDlBtn = document.getElementById('btnPromptDownloadAndroidUpdate');
 
       if (state === 'starting' || state === 'downloading' || state === 'verifying' || state === 'staging') {
         _selfUpdateBusy = true;
         if (wrap) wrap.style.display = 'block';
         if (fill) fill.style.width = `${state === 'starting' ? 2 : pct}%`;
+        if (pWrap) pWrap.style.display = 'block';
+        if (pFill) pFill.style.width = `${state === 'starting' ? 2 : pct}%`;
         if (dlBtn) {
           dlBtn.style.display = 'inline-flex';
           dlBtn.disabled = state === 'staging';
@@ -45019,14 +45202,23 @@
           dlBtn.classList.add('danger');
           dlBtn.textContent = state === 'staging' ? 'Preparing...' : 'Cancel';
         }
+        if (pDlBtn) {
+          pDlBtn.disabled = state === 'staging';
+          pDlBtn.classList.remove('btn-primary');
+          pDlBtn.classList.add('danger');
+          pDlBtn.textContent = state === 'staging' ? 'Preparing...' : 'Cancel';
+        }
         if (detail) {
           const sizeTxt = (dl > 0 && tot > 0) ? ` (${formatSelfUpdateMb(dl)} / ${formatSelfUpdateMb(tot)})` : '';
           detail.textContent = (msg || `Downloading update (${pct}%)...`) + sizeTxt;
+          if (pStatus) { pStatus.style.display = 'block'; pStatus.textContent = detail.textContent; }
         }
       } else if (state === 'confirming') {
         _selfUpdateBusy = false;
         if (wrap) wrap.style.display = 'block';
         if (fill) fill.style.width = '100%';
+        if (pWrap) pWrap.style.display = 'block';
+        if (pFill) pFill.style.width = '100%';
         if (dlBtn) {
           dlBtn.style.display = 'inline-flex';
           dlBtn.disabled = false;
@@ -45034,21 +45226,39 @@
           dlBtn.classList.add('primary');
           dlBtn.textContent = 'Update Now';
         }
+        if (pDlBtn) {
+          pDlBtn.disabled = false;
+          pDlBtn.classList.remove('danger');
+          pDlBtn.classList.add('btn-primary');
+          pDlBtn.textContent = 'Download';
+        }
         if (detail) detail.textContent = msg || 'Tap Update in the system installer...';
+        if (pStatus) { pStatus.style.display = 'block'; pStatus.textContent = msg || 'Tap Update in the system installer...'; }
       } else if (state === 'needs_permission') {
         resetSelfUpdateUi();
+        if (pWrap) pWrap.style.display = 'none';
+        if (pDlBtn) { pDlBtn.disabled = false; pDlBtn.classList.remove('danger'); pDlBtn.classList.add('btn-primary'); pDlBtn.textContent = 'Download'; }
+        if (pStatus) { pStatus.style.display = 'block'; pStatus.textContent = msg || "Enable 'Install unknown apps' to continue."; }
         if (dlBtn) dlBtn.style.display = 'inline-flex';
         if (detail) detail.textContent = msg || "Enable 'Install unknown apps' to continue.";
       } else if (state === 'done') {
         resetSelfUpdateUi();
+        if (pWrap) pWrap.style.display = 'none';
+        if (pStatus) { pStatus.style.display = 'block'; pStatus.textContent = msg || 'Update installed successfully.'; }
         if (dlBtn) dlBtn.style.display = 'none';
         if (detail) detail.textContent = msg || 'Update installed successfully.';
       } else if (state === 'cancelled') {
         resetSelfUpdateUi();
+        if (pWrap) pWrap.style.display = 'none';
+        if (pDlBtn) { pDlBtn.disabled = false; pDlBtn.classList.remove('danger'); pDlBtn.classList.add('btn-primary'); pDlBtn.textContent = 'Download'; }
+        if (pStatus) { pStatus.style.display = 'block'; pStatus.textContent = msg || 'Update cancelled.'; }
         if (dlBtn) dlBtn.style.display = 'inline-flex';
         if (detail) detail.textContent = msg || 'Update cancelled.';
       } else if (state === 'error') {
         resetSelfUpdateUi();
+        if (pWrap) pWrap.style.display = 'none';
+        if (pDlBtn) { pDlBtn.disabled = false; pDlBtn.classList.remove('danger'); pDlBtn.classList.add('btn-primary'); pDlBtn.textContent = 'Download'; }
+        if (pStatus) { pStatus.style.display = 'block'; pStatus.textContent = `Update failed: ${msg || 'Unknown error'}`; }
         if (dlBtn) dlBtn.style.display = 'inline-flex';
         if (detail) detail.textContent = `Update failed: ${msg || 'Unknown error'}`;
       }
@@ -45074,6 +45284,37 @@
       }
     }
 
+    const ANDROID_UPDATE_SKIP_KEY = 'myserver_android_update_skipped_ver_v1';
+    let _pendingAndroidUpdatePopup = null;
+
+    function openAndroidUpdatePrompt(info) {
+      const data = info || _pendingAndroidUpdatePopup;
+      if (!data) return;
+      _pendingAndroidUpdatePopup = data;
+      const modal = document.getElementById('androidUpdatePromptModal');
+      if (!modal) return;
+      const verPill = document.getElementById('androidUpdatePromptVerPill');
+      const meta = document.getElementById('androidUpdatePromptMeta');
+      const notes = document.getElementById('androidUpdatePromptNotes');
+      if (verPill) verPill.textContent = String(data.latestTag || '');
+      if (meta) meta.textContent = `Installed ${data.installedVer} -> New ${data.latestTag}`;
+      if (notes) {
+        const cleanBody = String(data.notes || '').replace(/^#+\s*/gm, '').trim();
+        notes.textContent = cleanBody ? cleanBody.slice(0, 320) : 'A new version of My-Server Android is ready to install.';
+      }
+      modal.classList.add('active');
+      if (typeof syncOverlayScrollLock === 'function') syncOverlayScrollLock();
+    }
+
+    function dismissAndroidUpdatePrompt(skipThisVersion) {
+      const modal = document.getElementById('androidUpdatePromptModal');
+      if (modal) modal.classList.remove('active');
+      if (skipThisVersion && _pendingAndroidUpdatePopup && _pendingAndroidUpdatePopup.latestTag) {
+        try { localStorage.setItem(ANDROID_UPDATE_SKIP_KEY, String(_pendingAndroidUpdatePopup.latestTag)); } catch (_) {}
+      }
+      if (typeof syncOverlayScrollLock === 'function') syncOverlayScrollLock();
+    }
+
     async function checkAndroidAppUpdate(silent = false) {
       const installedVer = getInstalledAndroidAppVersion();
       const chip = document.getElementById('androidAppVersionChip');
@@ -45097,9 +45338,13 @@
           const msg = `New Android version available: ${latestTag} (installed: ${installedVer})`;
           if (detail) detail.textContent = msg;
           if (dlBtn) dlBtn.style.display = 'inline-flex';
+          const popupPayload = { latestTag, installedVer, notes: String(rel.body || '') };
+          _pendingAndroidUpdatePopup = popupPayload;
+          let skippedVer = '';
+          try { skippedVer = String(localStorage.getItem(ANDROID_UPDATE_SKIP_KEY) || '').trim(); } catch (_) {}
           const dk = `android-update:${latestTag}`;
-          const notifTitle = t('settingsUpdateTitle') || 'App & Backend Updates';
-          const notifOpts = { center: true, category: 'system', dedupeKey: dk, action: { view: 'settings' } };
+          const notifTitle = t('settingsUpdateTitle') || 'App Update Available';
+          const notifOpts = { center: true, category: 'system', dedupeKey: dk, action: { type: 'android_update', version: latestTag } };
           if (!silent || !_autoUpdateNotifiedKeys.has(dk)) {
             _autoUpdateNotifiedKeys.add(dk);
             if (typeof authToken === 'undefined' || !authToken) {
@@ -45110,6 +45355,9 @@
             } else if (typeof v3PushNotification === 'function') {
               v3PushNotification(notifTitle, msg, 'info', notifOpts);
             }
+          }
+          if ((!silent || skippedVer !== latestTag) && !document.documentElement.classList.contains('is-auth-active')) {
+            openAndroidUpdatePrompt(popupPayload);
           }
         } else {
           if (detail) detail.textContent = `You are running the latest MyServer Android version (${installedVer}).`;
@@ -47083,6 +47331,14 @@
     function _v3RunNotifAction(action) {
       if (!action || typeof action !== 'object') return false;
       v3CloseNotifCenter();
+      if (action.type === 'android_update') {
+        if (typeof openAndroidUpdatePrompt === 'function' && _pendingAndroidUpdatePopup) {
+          openAndroidUpdatePrompt(_pendingAndroidUpdatePopup);
+        } else if (typeof openAndroidApkDownload === 'function') {
+          openAndroidApkDownload();
+        }
+        return true;
+      }
       if (action.modal === 'quickShare' && typeof openQuickShareHubModal === 'function') {
         openQuickShareHubModal('inbox');
         return true;
@@ -47691,6 +47947,39 @@
         row.appendChild(mainBtn);
         row.appendChild(delBtn);
         card.appendChild(row);
+        if (n.action && n.action.type === 'android_update') {
+          const actRow = document.createElement('div');
+          actRow.className = 'settings-btn-flex-row';
+          actRow.style.marginTop = '2px';
+          const skipB = document.createElement('button');
+          skipB.type = 'button';
+          skipB.className = 'btn-sm';
+          skipB.textContent = 'Skip';
+          skipB.onclick = (ev) => {
+            ev.stopPropagation();
+            if (n.action.version) {
+              try { localStorage.setItem(ANDROID_UPDATE_SKIP_KEY, String(n.action.version)); } catch (_) {}
+            }
+            v3AnimateDismissNotifCard(card, n.id, 1);
+          };
+          const dlB = document.createElement('button');
+          dlB.type = 'button';
+          dlB.className = 'btn-sm primary';
+          dlB.textContent = 'Download';
+          dlB.onclick = (ev) => {
+            ev.stopPropagation();
+            v3MarkNotifRead(n.id);
+            v3CloseNotifCenter();
+            if (typeof openAndroidUpdatePrompt === 'function' && _pendingAndroidUpdatePopup) {
+              openAndroidUpdatePrompt(_pendingAndroidUpdatePopup);
+            } else if (typeof openAndroidApkDownload === 'function') {
+              openAndroidApkDownload();
+            }
+          };
+          actRow.appendChild(skipB);
+          actRow.appendChild(dlB);
+          card.appendChild(actRow);
+        }
         if (typeof v3AttachNotifSwipeDismiss === 'function') v3AttachNotifSwipeDismiss(card, n.id);
         histEl.appendChild(card);
       });
