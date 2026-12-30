@@ -601,7 +601,12 @@ class ScrcpyHostInstance(
                 val code = proc.waitFor()
                 if (running.get() && instanceRunId.get() == myRunId) {
                     lastError = if (errOut.isNotEmpty()) {
-                        errOut.lineSequence().lastOrNull()?.take(180) ?: "scrcpy-server exited ($code)"
+                        val lines = errOut.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.toList()
+                        val keyLine = lines.firstOrNull {
+                            it.contains("Exception") || it.contains("Error") || it.contains("ERROR") ||
+                                it.contains("Failed") || it.contains("Permission") || it.contains("denied")
+                        }
+                        (keyLine ?: lines.lastOrNull() ?: "scrcpy-server exited ($code)").take(180)
                     } else if (lastStdoutLine.isNotEmpty()) {
                         lastStdoutLine
                     } else {
@@ -1726,8 +1731,13 @@ object ScrcpySessionManager {
             spec = spec,
             onTerminated = { endedId, endedInst ->
                 val removed = sessions.remove(endedId, endedInst)
-                if (removed && endedId == MAIN_STREAM_ID && endedInst.lastStopReason.isNotEmpty()) {
-                    lastStopReason = endedInst.lastStopReason
+                if (endedId == MAIN_STREAM_ID) {
+                    if (endedInst.lastError.isNotEmpty()) {
+                        lastError = endedInst.lastError
+                    }
+                    if (removed && endedInst.lastStopReason.isNotEmpty()) {
+                        lastStopReason = endedInst.lastStopReason
+                    }
                 }
                 val ctx = appContext
                 if (activeCount() == 0 && ctx != null) {

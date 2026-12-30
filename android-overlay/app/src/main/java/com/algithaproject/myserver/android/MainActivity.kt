@@ -5291,8 +5291,16 @@ class MainActivity : TauriActivity() {
                     put("keyboardMode", ScrcpyShizukuHost.keyboardMode)
                     put("audioError", ScrcpyShizukuHost.audioError)
                     put("controlError", ScrcpyShizukuHost.controlError)
-                    put("scrcpyLastError", ScrcpyShizukuHost.lastError)
-                    put("lastStopReason", ScrcpyShizukuHost.lastStopReason)
+                    val stopRsn = ScrcpyShizukuHost.lastStopReason
+                    val displayErr = ScrcpyShizukuHost.lastError.ifEmpty {
+                        if (!running && stopRsn.isNotEmpty() && stopRsn != "manual_stop" && stopRsn != "notification_stop") {
+                            "Stopped: $stopRsn"
+                        } else {
+                            ""
+                        }
+                    }
+                    put("scrcpyLastError", displayErr)
+                    put("lastStopReason", stopRsn)
                     put("hostState", hostStateObj)
                 }.toString()
             } catch (_: Throwable) {
