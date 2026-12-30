@@ -3703,7 +3703,7 @@ async fn run_host_loop(
                                 }
                             }
                         }
-                        SignalingMessage::SessionKick { reason, .. } | SignalingMessage::SessionRevoked { reason, .. } => {
+                        SignalingMessage::SessionKick { reason, .. } => {
                             active_rtc = None;
                             if let Ok(mut dq) = input_queue.lock() {
                                 dq.push_back("{\"kind\":\"release_all\"}".to_string());
@@ -3720,6 +3720,30 @@ async fn run_host_loop(
                                         "type": "virtual_stop_self",
                                         "stream_id": stream_id,
                                         "reason": reason.unwrap_or_else(|| "viewer_closed".to_string())
+                                    })
+                                    .to_string(),
+                                );
+                                stop_permanently = true;
+                                break;
+                            }
+                        }
+                        SignalingMessage::SessionRevoked { reason, .. } => {
+                            active_rtc = None;
+                            if let Ok(mut dq) = input_queue.lock() {
+                                dq.push_back("{\"kind\":\"release_all\"}".to_string());
+                            }
+                            if let Ok(mut s) = state.lock() {
+                                s.session_id = None;
+                                s.pending_confirm = None;
+                                s.state = "ready".to_string();
+                                s.updated_at_ms = now_unix_ms();
+                            }
+                            if is_virtual {
+                                push_host_signal_event(
+                                    serde_json::json!({
+                                        "type": "virtual_stop_self",
+                                        "stream_id": stream_id,
+                                        "reason": if reason.is_empty() { "session_revoked".to_string() } else { reason }
                                     })
                                     .to_string(),
                                 );
