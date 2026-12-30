@@ -97,16 +97,15 @@ class TurboScreenHostService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_STOP -> {
-                if (ScrcpyShizukuHost.isRunning()) {
-                    ScrcpyShizukuHost.stop(fromService = true)
+                if (ScrcpySessionManager.activeCount() > 0) {
+                    ScrcpySessionManager.stopAll(fromService = true)
                 }
                 shutdownService()
                 return START_NOT_STICKY
             }
             ACTION_TOGGLE_PRIVACY -> {
-                val nextPaused = !ScrcpyShizukuHost.isPrivacyPaused
-                ScreenStreamHostBridge.setPrivacyPaused(nextPaused)
-                ScrcpyShizukuHost.setPrivacyPaused(nextPaused)
+                val nextPaused = !ScrcpySessionManager.anyPrivacyPaused()
+                ScrcpySessionManager.setPrivacyPausedAll(nextPaused)
                 updateNotification()
                 return START_STICKY
             }
@@ -184,15 +183,17 @@ class TurboScreenHostService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        val modeLabel = if (ScrcpyShizukuHost.activeMode.equals(PrivilegedBridge.MODE_ROOT, ignoreCase = true)) {
+        val activeStreams = ScrcpySessionManager.activeCount()
+        val anyPaused = ScrcpySessionManager.anyPrivacyPaused()
+        val modeLabel = if (ScrcpySessionManager.primaryActiveMode().equals(PrivilegedBridge.MODE_ROOT, ignoreCase = true)) {
             "Root"
         } else {
             "Shizuku"
         }
-        val statusText = if (ScrcpyShizukuHost.isPrivacyPaused) {
-            "Privacy Pause active (screen blacked out)"
-        } else {
-            "Sharing phone screen (Turbo · $modeLabel)"
+        val statusText = when {
+            anyPaused -> "Privacy Pause active (screen blacked out)"
+            activeStreams > 1 -> "Sharing $activeStreams screens (Turbo · $modeLabel)"
+            else -> "Sharing phone screen (Turbo · $modeLabel)"
         }
 
         return NotificationCompat.Builder(this, CHANNEL_ID)
@@ -204,7 +205,7 @@ class TurboScreenHostService : Service() {
             .setContentIntent(openPi)
             .addAction(
                 android.R.drawable.ic_lock_lock,
-                if (ScrcpyShizukuHost.isPrivacyPaused) "Resume" else "Privacy Pause",
+                if (anyPaused) "Resume" else "Privacy Pause",
                 privacyPi
             )
             .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Stop", stopPi)
@@ -296,8 +297,8 @@ class TurboScreenHostService : Service() {
             releaseWifiLock()
             releaseWakeLock()
         }
-        if (ScrcpyShizukuHost.isRunning()) {
-            ScrcpyShizukuHost.stop(fromService = true)
+        if (ScrcpySessionManager.activeCount() > 0) {
+            ScrcpySessionManager.stopAll(fromService = true)
         }
         super.onDestroy()
     }

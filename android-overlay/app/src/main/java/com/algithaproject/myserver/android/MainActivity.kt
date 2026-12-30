@@ -5283,8 +5283,12 @@ class MainActivity : TauriActivity() {
                     put("thermalThrottled", ScreenCaptureService.thermalThrottled)
                     put("turboServiceRunning", TurboScreenHostService.isRunning)
                     put("activeScid", ScrcpyShizukuHost.activeScid)
+                    put("activeStreamCount", ScrcpySessionManager.activeCount())
+                    put("maxStreams", ScrcpySessionManager.MAX_CONCURRENT_STREAMS)
+                    put("streams", JSONArray(ScrcpySessionManager.getStatusJson()))
                     put("audioStatus", ScrcpyShizukuHost.audioStatus)
                     put("controlStatus", ScrcpyShizukuHost.controlStatus)
+                    put("keyboardMode", ScrcpyShizukuHost.keyboardMode)
                     put("audioError", ScrcpyShizukuHost.audioError)
                     put("controlError", ScrcpyShizukuHost.controlError)
                     put("scrcpyLastError", ScrcpyShizukuHost.lastError)
@@ -5344,7 +5348,7 @@ class MainActivity : TauriActivity() {
         @JavascriptInterface
         fun stopScreenHost() {
             try {
-                ScrcpyShizukuHost.stop()
+                ScrcpySessionManager.stopAll()
             } catch (_: Throwable) {
             }
             try {

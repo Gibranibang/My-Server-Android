@@ -511,7 +511,8 @@ struct ScreenStreamRuntime {
     servers: Mutex<Option<Arc<RwLock<ServerStore>>>>,
     route_cache: Mutex<Option<Arc<RwLock<HashMap<String, CachedRoute>>>>>,
     active_session: Mutex<Option<SessionHandle>>,
-    active_host: Mutex<Option<HostHandle>>,
+    active_hosts: Mutex<HashMap<String, HostHandle>>,
+    host_signal_queue: Mutex<VecDeque<String>>,
     tokio_rt: Mutex<Option<tokio::runtime::Runtime>>,
 }
 
@@ -522,7 +523,8 @@ fn runtime() -> &'static ScreenStreamRuntime {
         servers: Mutex::new(None),
         route_cache: Mutex::new(None),
         active_session: Mutex::new(None),
-        active_host: Mutex::new(None),
+        active_hosts: Mutex::new(HashMap::new()),
+        host_signal_queue: Mutex::new(VecDeque::with_capacity(64)),
         tokio_rt: Mutex::new(None),
     })
 }
@@ -669,12 +671,17 @@ pub fn notify_network_changed(local_ips: Vec<String>, reason: String) -> bool {
         }
     }
     let mut host_ok = false;
-    if let Ok(guard) = rt.active_host.lock() {
-        if let Some(handle) = guard.as_ref() {
-            host_ok = handle
+    if let Ok(guard) = rt.active_hosts.lock() {
+        for handle in guard.values() {
+            if handle
                 .cmd_tx
-                .send(HostCmd::NetworkChanged { local_ips })
-                .is_ok();
+                .send(HostCmd::NetworkChanged {
+                    local_ips: local_ips.clone(),
+                })
+                .is_ok()
+            {
+                host_ok = true;
+            }
         }
     }
     client_ok || host_ok
@@ -2106,11 +2113,174 @@ mod jni_bridge {
         let json = get_host_state_json();
         make_jstring(&env, &json)
     }
+
+    // ---- Android Multi-Stream Host Mode (`ScreenStreamMultiHostBridge`) ----
+    #[no_mangle]
+    pub extern "system" fn Java_com_algithaproject_myserver_android_ScreenStreamMultiHostBridge_nativeStartHostStream(
+        mut env: JNIEnv,
+        _class: JClass,
+        stream_id: JString,
+        config_json: JString,
+    ) -> jboolean {
+        let sid = read_jstring(&mut env, &stream_id);
+        let raw = read_jstring(&mut env, &config_json);
+        let mut parsed: ScreenHostConfig = match serde_json::from_str(&raw) {
+            Ok(c) => c,
+            Err(_) => return JNI_FALSE,
+        };
+        if !sid.trim().is_empty() {
+            parsed.stream_id = sid;
+        }
+        if start_host_stream(parsed).is_ok() {
+            JNI_TRUE
+        } else {
+            JNI_FALSE
+        }
+    }
+
+    #[no_mangle]
+    pub extern "system" fn Java_com_algithaproject_myserver_android_ScreenStreamMultiHostBridge_nativeStopHostStream(
+        mut env: JNIEnv,
+        _class: JClass,
+        stream_id: JString,
+    ) {
+        let sid = read_jstring(&mut env, &stream_id);
+        stop_host_stream(&sid);
+    }
+
+    #[no_mangle]
+    pub extern "system" fn Java_com_algithaproject_myserver_android_ScreenStreamMultiHostBridge_nativePushStreamVideoFrame(
+        mut env: JNIEnv,
+        _class: JClass,
+        stream_id: JString,
+        data: JByteArray,
+        is_keyframe: jboolean,
+    ) {
+        let sid = read_jstring(&mut env, &stream_id);
+        if let Ok(bytes) = env.convert_byte_array(data) {
+            push_host_video_frame_for(&sid, bytes, is_keyframe == JNI_TRUE);
+        }
+    }
+
+    #[no_mangle]
+    pub extern "system" fn Java_com_algithaproject_myserver_android_ScreenStreamMultiHostBridge_nativePushStreamAudioPacket(
+        mut env: JNIEnv,
+        _class: JClass,
+        stream_id: JString,
+        data: JByteArray,
+    ) {
+        let sid = read_jstring(&mut env, &stream_id);
+        if let Ok(bytes) = env.convert_byte_array(data) {
+            push_host_audio_packet_for(&sid, bytes);
+        }
+    }
+
+    #[no_mangle]
+    pub extern "system" fn Java_com_algithaproject_myserver_android_ScreenStreamMultiHostBridge_nativePollStreamInputEvent(
+        mut env: JNIEnv,
+        _class: JClass,
+        stream_id: JString,
+    ) -> jstring {
+        let sid = read_jstring(&mut env, &stream_id);
+        match poll_host_input_event_for(&sid) {
+            Some(json) => make_jstring(&env, &json),
+            None => std::ptr::null_mut(),
+        }
+    }
+
+    #[no_mangle]
+    pub extern "system" fn Java_com_algithaproject_myserver_android_ScreenStreamMultiHostBridge_nativeSetStreamPrivacyPaused(
+        mut env: JNIEnv,
+        _class: JClass,
+        stream_id: JString,
+        paused: jboolean,
+    ) {
+        let sid = read_jstring(&mut env, &stream_id);
+        set_host_privacy_paused_for(&sid, paused == JNI_TRUE);
+    }
+
+    #[no_mangle]
+    pub extern "system" fn Java_com_algithaproject_myserver_android_ScreenStreamMultiHostBridge_nativeGetAllHostStreamsJson(
+        env: JNIEnv,
+        _class: JClass,
+    ) -> jstring {
+        let json = get_all_host_streams_json();
+        make_jstring(&env, &json)
+    }
+
+    #[no_mangle]
+    pub extern "system" fn Java_com_algithaproject_myserver_android_ScreenStreamMultiHostBridge_nativeStopAllHostStreams(
+        _env: JNIEnv,
+        _class: JClass,
+    ) {
+        stop_all_host_streams();
+    }
+
+    #[no_mangle]
+    pub extern "system" fn Java_com_algithaproject_myserver_android_ScreenStreamMultiHostBridge_nativePollHostSignalEvent(
+        env: JNIEnv,
+        _class: JClass,
+    ) -> jstring {
+        match poll_host_signal_event() {
+            Some(json) => make_jstring(&env, &json),
+            None => std::ptr::null_mut(),
+        }
+    }
+
+    #[no_mangle]
+    pub extern "system" fn Java_com_algithaproject_myserver_android_ScreenStreamMultiHostBridge_nativeSendHostSignalJson(
+        mut env: JNIEnv,
+        _class: JClass,
+        json: JString,
+    ) -> jboolean {
+        let raw = read_jstring(&mut env, &json);
+        if send_host_signal_json(raw) {
+            JNI_TRUE
+        } else {
+            JNI_FALSE
+        }
+    }
 }
 
 // =====================================================================
 // Android Host Publisher (`Android -> PC & Web`, shared by Standard & Turbo)
 // =====================================================================
+const MAIN_STREAM_ID: &str = "main";
+
+pub fn sanitize_stream_id(raw: &str) -> String {
+    let cleaned: String = raw
+        .trim()
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+        .take(28)
+        .collect();
+    if cleaned.is_empty() {
+        MAIN_STREAM_ID.to_string()
+    } else {
+        cleaned
+    }
+}
+
+pub fn effective_host_device_id(device_id: &str, stream_id: &str) -> String {
+    let sid = sanitize_stream_id(stream_id);
+    if sid == MAIN_STREAM_ID {
+        device_id.trim().chars().take(80).collect()
+    } else {
+        let suffix = format!("_s_{sid}");
+        let max_base = 80usize.saturating_sub(suffix.len());
+        let base: String = device_id.trim().chars().take(max_base).collect();
+        format!("{base}{suffix}")
+    }
+}
+
+fn default_stream_id() -> String {
+    MAIN_STREAM_ID.to_string()
+}
+
+fn default_display_mode() -> String {
+    "main".to_string()
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ScreenHostConfig {
@@ -2124,6 +2294,25 @@ pub struct ScreenHostConfig {
     pub engine: String,
     #[serde(default)]
     pub local_ips: Vec<String>,
+    #[serde(default = "default_stream_id")]
+    pub stream_id: String,
+    #[serde(default = "default_display_mode")]
+    pub display_mode: String,
+    #[serde(default)]
+    pub app_package: Option<String>,
+    #[serde(default)]
+    pub app_label: Option<String>,
+    #[serde(default)]
+    pub request_client_id: Option<String>,
+    #[serde(default)]
+    pub audio_enabled: Option<bool>,
+}
+
+impl ScreenHostConfig {
+    pub fn effective_audio_enabled(&self) -> bool {
+        self.audio_enabled
+            .unwrap_or_else(|| !self.display_mode.eq_ignore_ascii_case("virtual"))
+    }
 }
 
 fn default_engine() -> String {
@@ -2132,6 +2321,10 @@ fn default_engine() -> String {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct HostSessionSnapshot {
+    pub stream_id: String,
+    pub display_mode: String,
+    pub app_package: Option<String>,
+    pub audio_enabled: bool,
     pub active: bool,
     pub state: String,
     pub engine: String,
@@ -2154,6 +2347,10 @@ pub struct PendingConfirmInfo {
 impl Default for HostSessionSnapshot {
     fn default() -> Self {
         Self {
+            stream_id: MAIN_STREAM_ID.to_string(),
+            display_mode: "main".to_string(),
+            app_package: None,
+            audio_enabled: true,
             active: false,
             state: "idle".to_string(),
             engine: "standard".to_string(),
@@ -2371,6 +2568,7 @@ enum HostCmd {
     Decide { session_id: String, accepted: bool, reason: String },
     PrivacyPaused(bool),
     NetworkChanged { local_ips: Vec<String> },
+    SendSignalJson(String),
     Stop,
 }
 
@@ -2387,6 +2585,18 @@ pub fn http_to_host_ws_url(
     token: &str,
     device_id: &str,
     device_name: &str,
+) -> Result<String, String> {
+    http_to_host_ws_url_with_meta(http_base, token, device_id, device_name, "main", None, None)
+}
+
+pub fn http_to_host_ws_url_with_meta(
+    http_base: &str,
+    token: &str,
+    device_id: &str,
+    device_name: &str,
+    display_mode: &str,
+    parent_host_device_id: Option<&str>,
+    app_package: Option<&str>,
 ) -> Result<String, String> {
     let trimmed = http_base.trim().trim_end_matches('/');
     if trimmed.is_empty() {
@@ -2411,17 +2621,46 @@ pub fn http_to_host_ws_url(
         q.append_pair("platform", "android");
         q.append_pair("role", "both");
         q.append_pair("target_kind", "android_host");
+        if display_mode.eq_ignore_ascii_case("virtual") {
+            q.append_pair("display_mode", "virtual");
+        }
+        if let Some(parent) = parent_host_device_id {
+            if !parent.trim().is_empty() {
+                q.append_pair("parent_host_device_id", parent.trim());
+            }
+        }
+        if let Some(pkg) = app_package {
+            if !pkg.trim().is_empty() {
+                q.append_pair("app_package", pkg.trim());
+            }
+        }
     }
     Ok(url.to_string())
 }
 
-pub fn start_host(cfg: ScreenHostConfig) -> Result<(), String> {
+pub fn start_host(mut cfg: ScreenHostConfig) -> Result<(), String> {
+    cfg.stream_id = MAIN_STREAM_ID.to_string();
+    cfg.display_mode = "main".to_string();
+    if cfg.audio_enabled.is_none() {
+        cfg.audio_enabled = Some(true);
+    }
+    start_host_stream(cfg)
+}
+
+pub fn start_host_stream(mut cfg: ScreenHostConfig) -> Result<(), String> {
     if cfg.auth_token.trim().is_empty() {
         return Err("Missing auth token for Android host.".to_string());
     }
-    stop_host();
+    let sid = sanitize_stream_id(&cfg.stream_id);
+    cfg.stream_id = sid.clone();
+    let audio_enabled = cfg.effective_audio_enabled();
+    stop_host_stream(&sid);
 
     let mut init_state = HostSessionSnapshot::default();
+    init_state.stream_id = sid.clone();
+    init_state.display_mode = cfg.display_mode.clone();
+    init_state.app_package = cfg.app_package.clone();
+    init_state.audio_enabled = audio_enabled;
     init_state.active = true;
     init_state.state = "ready".to_string();
     init_state.engine = cfg.engine.clone();
@@ -2439,12 +2678,13 @@ pub fn start_host(cfg: ScreenHostConfig) -> Result<(), String> {
         input_queue: Arc::clone(&input_queue),
         state: Arc::clone(&state),
     };
-    if let Ok(mut g) = runtime().active_host.lock() {
-        *g = Some(handle);
+    if let Ok(mut g) = runtime().active_hosts.lock() {
+        g.insert(sid.clone(), handle);
     }
 
     let state_clone = Arc::clone(&state);
     let iq_clone = Arc::clone(&input_queue);
+    let sid_clone = sid.clone();
     spawn_client_task(async move {
         let caught = AssertUnwindSafe(run_host_loop(
             cfg,
@@ -2480,12 +2720,30 @@ pub fn start_host(cfg: ScreenHostConfig) -> Result<(), String> {
             }
             s.updated_at_ms = now_unix_ms();
         }
+        if let Ok(mut g) = runtime().active_hosts.lock() {
+            let remove_it = g
+                .get(&sid_clone)
+                .map(|h| Arc::ptr_eq(&h.state, &state_clone))
+                .unwrap_or(false);
+            if remove_it {
+                g.remove(&sid_clone);
+            }
+        }
     });
     Ok(())
 }
 
 pub fn stop_host() {
-    let prev = runtime().active_host.lock().ok().and_then(|mut g| g.take());
+    stop_host_stream(MAIN_STREAM_ID);
+}
+
+pub fn stop_host_stream(stream_id: &str) {
+    let sid = sanitize_stream_id(stream_id);
+    let prev = runtime()
+        .active_hosts
+        .lock()
+        .ok()
+        .and_then(|mut g| g.remove(&sid));
     if let Some(handle) = prev {
         let _ = handle.cmd_tx.send(HostCmd::Stop);
         if let Ok(mut s) = handle.state.lock() {
@@ -2497,9 +2755,27 @@ pub fn stop_host() {
     }
 }
 
+pub fn stop_all_host_streams() {
+    let all: Vec<HostHandle> = runtime()
+        .active_hosts
+        .lock()
+        .ok()
+        .map(|mut g| g.drain().map(|(_, h)| h).collect())
+        .unwrap_or_default();
+    for handle in all {
+        let _ = handle.cmd_tx.send(HostCmd::Stop);
+        if let Ok(mut s) = handle.state.lock() {
+            s.active = false;
+            s.state = "idle".to_string();
+            s.pending_confirm = None;
+            s.updated_at_ms = now_unix_ms();
+        }
+    }
+}
+
 pub fn decide_host_session(session_id: String, accepted: bool, reason: String) -> bool {
-    if let Ok(g) = runtime().active_host.lock() {
-        if let Some(h) = g.as_ref() {
+    if let Ok(g) = runtime().active_hosts.lock() {
+        if let Some(h) = g.get(MAIN_STREAM_ID) {
             return h
                 .cmd_tx
                 .send(HostCmd::Decide {
@@ -2514,8 +2790,13 @@ pub fn decide_host_session(session_id: String, accepted: bool, reason: String) -
 }
 
 pub fn set_host_privacy_paused(paused: bool) {
-    if let Ok(g) = runtime().active_host.lock() {
-        if let Some(h) = g.as_ref() {
+    set_host_privacy_paused_for(MAIN_STREAM_ID, paused);
+}
+
+pub fn set_host_privacy_paused_for(stream_id: &str, paused: bool) {
+    let sid = sanitize_stream_id(stream_id);
+    if let Ok(g) = runtime().active_hosts.lock() {
+        if let Some(h) = g.get(&sid) {
             if let Ok(mut s) = h.state.lock() {
                 s.privacy_paused = paused;
                 s.updated_at_ms = now_unix_ms();
@@ -2526,39 +2807,92 @@ pub fn set_host_privacy_paused(paused: bool) {
 }
 
 pub fn push_host_video_frame(data: Vec<u8>, is_keyframe: bool) {
+    push_host_video_frame_for(MAIN_STREAM_ID, data, is_keyframe);
+}
+
+pub fn push_host_video_frame_for(stream_id: &str, data: Vec<u8>, is_keyframe: bool) {
+    let sid = sanitize_stream_id(stream_id);
     let q = runtime()
-        .active_host
+        .active_hosts
         .lock()
         .ok()
-        .and_then(|g| g.as_ref().map(|h| Arc::clone(&h.video_queue)));
+        .and_then(|g| g.get(&sid).map(|h| Arc::clone(&h.video_queue)));
     if let Some(vq) = q {
         vq.push(data, is_keyframe);
     }
 }
 
 pub fn push_host_audio_packet(data: Vec<u8>) {
+    push_host_audio_packet_for(MAIN_STREAM_ID, data);
+}
+
+pub fn push_host_audio_packet_for(stream_id: &str, data: Vec<u8>) {
+    let sid = sanitize_stream_id(stream_id);
     let q = runtime()
-        .active_host
+        .active_hosts
         .lock()
         .ok()
-        .and_then(|g| g.as_ref().map(|h| Arc::clone(&h.audio_queue)));
+        .and_then(|g| g.get(&sid).map(|h| Arc::clone(&h.audio_queue)));
     if let Some(aq) = q {
         aq.push(data);
     }
 }
 
 pub fn poll_host_input_event() -> Option<String> {
+    poll_host_input_event_for(MAIN_STREAM_ID)
+}
+
+pub fn poll_host_input_event_for(stream_id: &str) -> Option<String> {
+    let sid = sanitize_stream_id(stream_id);
     let q = runtime()
-        .active_host
+        .active_hosts
         .lock()
         .ok()
-        .and_then(|g| g.as_ref().map(|h| Arc::clone(&h.input_queue)))?;
+        .and_then(|g| g.get(&sid).map(|h| Arc::clone(&h.input_queue)))?;
     q.lock().ok().and_then(|mut dq| dq.pop_front())
 }
 
+pub fn clamp_virtual_display_size(width: i64, height: i64) -> Option<(u16, u16)> {
+    if width <= 0 || height <= 0 {
+        return None;
+    }
+    let w = (width.clamp(320, 1920) as u16) & 0xFFFE;
+    let h = (height.clamp(320, 1920) as u16) & 0xFFFE;
+    Some((w, h))
+}
+
+pub fn push_host_signal_event(json: String) {
+    if let Ok(mut q) = runtime().host_signal_queue.lock() {
+        while q.len() >= 64 {
+            q.pop_front();
+        }
+        q.push_back(json);
+    }
+}
+
+pub fn poll_host_signal_event() -> Option<String> {
+    runtime()
+        .host_signal_queue
+        .lock()
+        .ok()
+        .and_then(|mut q| q.pop_front())
+}
+
+pub fn send_host_signal_json(json: String) -> bool {
+    if json.trim().is_empty() || json.len() > 65536 {
+        return false;
+    }
+    if let Ok(g) = runtime().active_hosts.lock() {
+        if let Some(h) = g.get(MAIN_STREAM_ID) {
+            return h.cmd_tx.send(HostCmd::SendSignalJson(json)).is_ok();
+        }
+    }
+    false
+}
+
 pub fn get_host_state_snapshot() -> HostSessionSnapshot {
-    if let Ok(g) = runtime().active_host.lock() {
-        if let Some(h) = g.as_ref() {
+    if let Ok(g) = runtime().active_hosts.lock() {
+        if let Some(h) = g.get(MAIN_STREAM_ID) {
             if let Ok(s) = h.state.lock() {
                 return s.clone();
             }
@@ -2569,6 +2903,20 @@ pub fn get_host_state_snapshot() -> HostSessionSnapshot {
 
 pub fn get_host_state_json() -> String {
     serde_json::to_string(&get_host_state_snapshot()).unwrap_or_else(|_| "{}".to_string())
+}
+
+pub fn get_all_host_streams_json() -> String {
+    let snaps: Vec<HostSessionSnapshot> = runtime()
+        .active_hosts
+        .lock()
+        .ok()
+        .map(|g| {
+            g.values()
+                .filter_map(|h| h.state.lock().ok().map(|s| s.clone()))
+                .collect()
+        })
+        .unwrap_or_default();
+    serde_json::to_string(&snaps).unwrap_or_else(|_| "[]".to_string())
 }
 
 fn input_event_to_json(ev: InputEvent) -> Option<String> {
@@ -2827,10 +3175,27 @@ async fn run_host_loop(
     input_queue: Arc<Mutex<VecDeque<String>>>,
     state: Arc<Mutex<HostSessionSnapshot>>,
 ) -> Result<(), String> {
+    let stream_id = sanitize_stream_id(&cfg.stream_id);
+    let is_virtual = cfg.display_mode.eq_ignore_ascii_case("virtual") && stream_id != MAIN_STREAM_ID;
+    let audio_enabled = cfg.effective_audio_enabled();
+    let eff_host_device_id = effective_host_device_id(&cfg.device_id, &stream_id);
+    let parent_opt = if is_virtual {
+        Some(cfg.device_id.as_str())
+    } else {
+        None
+    };
     let mut local_ips = cfg.local_ips.clone();
     let mut base_url = resolve_signaling_base_url(&cfg.backend_origin).await;
     let mut ice_servers = fetch_ice_servers(&base_url, &cfg.auth_token).await;
-    let mut ws_url = http_to_host_ws_url(&base_url, &cfg.auth_token, &cfg.device_id, &cfg.device_name)?;
+    let mut ws_url = http_to_host_ws_url_with_meta(
+        &base_url,
+        &cfg.auth_token,
+        &eff_host_device_id,
+        &cfg.device_name,
+        if is_virtual { "virtual" } else { "main" },
+        parent_opt,
+        cfg.app_package.as_deref(),
+    )?;
     let is_turbo_engine = cfg.engine.eq_ignore_ascii_case("shizuku")
         || cfg.engine.eq_ignore_ascii_case("root");
 
@@ -2858,9 +3223,15 @@ async fn run_host_loop(
         if is_reconnect {
             base_url = resolve_signaling_base_url(&cfg.backend_origin).await;
             ice_servers = fetch_ice_servers(&base_url, &cfg.auth_token).await;
-            if let Ok(rebuilt) =
-                http_to_host_ws_url(&base_url, &cfg.auth_token, &cfg.device_id, &cfg.device_name)
-            {
+            if let Ok(rebuilt) = http_to_host_ws_url_with_meta(
+                &base_url,
+                &cfg.auth_token,
+                &eff_host_device_id,
+                &cfg.device_name,
+                if is_virtual { "virtual" } else { "main" },
+                parent_opt,
+                cfg.app_package.as_deref(),
+            ) {
                 ws_url = rebuilt;
             }
         }
@@ -2899,7 +3270,7 @@ async fn run_host_loop(
         let (mut ws_write, mut ws_read) = ws_stream.split();
 
         let hello = SignalingMessage::Hello {
-            device_id: cfg.device_id.clone(),
+            device_id: eff_host_device_id.clone(),
             device_name: cfg.device_name.clone(),
             platform: PlatformKind::Android,
             target_kind: Some(TargetKind::AndroidHost),
@@ -2910,6 +3281,26 @@ async fn run_host_loop(
         };
         if let Ok(text) = hello.to_json() {
             let _ = ws_write.send(WsMessage::Text(text.into())).await;
+            if is_virtual && !is_reconnect {
+                if let Some(ref req_client) = cfg.request_client_id {
+                    let target_client = req_client.trim();
+                    if !target_client.is_empty() {
+                        let ready_msg = serde_json::json!({
+                            "type": "virtual_display_ready",
+                            "target_device_id": target_client,
+                            "stream_id": stream_id,
+                            "host_device_id": eff_host_device_id,
+                            "parent_host_device_id": cfg.device_id,
+                            "app_package": cfg.app_package,
+                            "app_label": cfg.app_label,
+                            "audio_enabled": audio_enabled
+                        });
+                        let _ = ws_write
+                            .send(WsMessage::Text(ready_msg.to_string().into()))
+                            .await;
+                    }
+                }
+            }
             if let Ok(mut s) = state.lock() {
                 s.state = "ws_connected".to_string();
                 s.last_error = None;
@@ -2981,11 +3372,14 @@ async fn run_host_loop(
                         }
                         base_url = resolve_signaling_base_url(&cfg.backend_origin).await;
                         ice_servers = fetch_ice_servers(&base_url, &cfg.auth_token).await;
-                        if let Ok(rebuilt) = http_to_host_ws_url(
+                        if let Ok(rebuilt) = http_to_host_ws_url_with_meta(
                             &base_url,
                             &cfg.auth_token,
-                            &cfg.device_id,
+                            &eff_host_device_id,
                             &cfg.device_name,
+                            if is_virtual { "virtual" } else { "main" },
+                            parent_opt,
+                            cfg.app_package.as_deref(),
                         ) {
                             ws_url = rebuilt;
                         }
@@ -2995,6 +3389,9 @@ async fn run_host_loop(
                                 s.updated_at_ms = now_unix_ms();
                             }
                         }
+                    }
+                    HostCmd::SendSignalJson(payload) => {
+                        let _ = ws_write.send(WsMessage::Text(payload.into())).await;
                     }
                 }
             }
@@ -3068,7 +3465,7 @@ async fn run_host_loop(
                 }
             }
 
-            data = audio_queue.pop() => {
+            data = audio_queue.pop(), if audio_enabled => {
                 if let Some(rtc) = active_rtc.as_mut() {
                     if rtc.dtls_connected && !rtc.privacy_paused {
                         if let (Some(mid), Some(pt)) = (rtc.audio_mid, rtc.audio_pt) {
@@ -3122,6 +3519,45 @@ async fn run_host_loop(
                         continue;
                     }
                     if msg_type == "welcome" || msg_type == "devices_update" || msg_type == "pong" {
+                        continue;
+                    }
+                    if !is_virtual
+                        && matches!(
+                            msg_type,
+                            "app_catalog_request" | "virtual_display_request" | "virtual_display_close"
+                        )
+                    {
+                        push_host_signal_event(text.to_string());
+                        continue;
+                    }
+                    if msg_type == "display_resize" {
+                        if is_virtual {
+                            let req_sid = val.get("session_id").and_then(|v| v.as_str()).unwrap_or("");
+                            let matches_active = active_rtc
+                                .as_ref()
+                                .map(|r| req_sid.is_empty() || r.session_id == req_sid)
+                                .unwrap_or(false);
+                            if matches_active {
+                                let raw_w = val.get("width").and_then(|v| v.as_i64()).unwrap_or(0);
+                                let raw_h = val.get("height").and_then(|v| v.as_i64()).unwrap_or(0);
+                                if let Some((w, h)) = clamp_virtual_display_size(raw_w, raw_h) {
+                                    if let Ok(mut dq) = input_queue.lock() {
+                                        dq.retain(|item| !item.contains("\"resize_display\""));
+                                        if dq.len() >= 64 {
+                                            dq.pop_front();
+                                        }
+                                        dq.push_back(
+                                            serde_json::json!({
+                                                "kind": "resize_display",
+                                                "width": w,
+                                                "height": h
+                                            })
+                                            .to_string(),
+                                        );
+                                    }
+                                }
+                            }
+                        }
                         continue;
                     }
                     if msg_type == "error" {
@@ -3267,7 +3703,7 @@ async fn run_host_loop(
                                 }
                             }
                         }
-                        SignalingMessage::SessionKick { .. } | SignalingMessage::SessionRevoked { .. } => {
+                        SignalingMessage::SessionKick { reason, .. } | SignalingMessage::SessionRevoked { reason, .. } => {
                             active_rtc = None;
                             if let Ok(mut dq) = input_queue.lock() {
                                 dq.push_back("{\"kind\":\"release_all\"}".to_string());
@@ -3277,6 +3713,18 @@ async fn run_host_loop(
                                 s.pending_confirm = None;
                                 s.state = "ready".to_string();
                                 s.updated_at_ms = now_unix_ms();
+                            }
+                            if is_virtual {
+                                push_host_signal_event(
+                                    serde_json::json!({
+                                        "type": "virtual_stop_self",
+                                        "stream_id": stream_id,
+                                        "reason": reason.unwrap_or_else(|| "viewer_closed".to_string())
+                                    })
+                                    .to_string(),
+                                );
+                                stop_permanently = true;
+                                break;
                             }
                         }
                         _ => {}
@@ -3493,5 +3941,36 @@ mod tests {
         assert_eq!(q.try_pop(), Some(vec![2]));
         assert_eq!(q.try_pop(), Some(vec![3]));
         assert_eq!(q.try_pop(), None);
+    }
+
+    #[test]
+    fn multi_stream_helpers_sanitize_ids_and_default_virtual_audio_off() {
+        assert_eq!(sanitize_stream_id("  app/com.wa*1  "), "appcomwa1");
+        assert_eq!(sanitize_stream_id("!!!"), "main");
+        assert_eq!(effective_host_device_id("and_host_1", "main"), "and_host_1");
+        let vid = effective_host_device_id("and_host_1", "app_wa");
+        assert_eq!(vid, "and_host_1_s_app_wa");
+        let long_id = effective_host_device_id(&"x".repeat(90), &"a".repeat(40));
+        assert!(long_id.len() <= 80);
+
+        let main_cfg: ScreenHostConfig = serde_json::from_str(
+            r#"{"authToken":"t","deviceId":"d","displayMode":"main"}"#,
+        )
+        .unwrap();
+        assert!(main_cfg.effective_audio_enabled());
+
+        let virt_cfg: ScreenHostConfig = serde_json::from_str(
+            r#"{"authToken":"t","deviceId":"d","streamId":"app_wa","displayMode":"virtual"}"#,
+        )
+        .unwrap();
+        assert!(!virt_cfg.effective_audio_enabled());
+    }
+
+    #[test]
+    fn clamp_virtual_display_size_enforces_bounds_and_even_pixels() {
+        assert_eq!(clamp_virtual_display_size(0, 800), None);
+        assert_eq!(clamp_virtual_display_size(720, -1), None);
+        assert_eq!(clamp_virtual_display_size(120, 3000), Some((320, 1920)));
+        assert_eq!(clamp_virtual_display_size(721, 1279), Some((720, 1278)));
     }
 }

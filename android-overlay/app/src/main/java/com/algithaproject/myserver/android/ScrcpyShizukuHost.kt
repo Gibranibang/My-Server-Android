@@ -4,38 +4,197 @@ import android.content.Context
 import android.net.LocalSocket
 import android.net.LocalSocketAddress
 import android.os.SystemClock
+import org.json.JSONArray
+import org.json.JSONObject
 import java.io.DataInputStream
 import java.io.DataOutputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.security.MessageDigest
 import java.security.SecureRandom
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * Turbo Mode Android Screen Host powered by Apache-2.0 `scrcpy-server` (v5.2)
- * launched through `PrivilegedBridge` (Shizuku 13.1.5 or Root `su`).
- *
- * Security:
- * - Extracts `assets/scrcpy-server` into private cache and strictly verifies its SHA-256
- *   checksum before launching via `app_process`.
- * - Forwards raw H.264 Annex-B video NALs and Opus audio directly into the exact same
- *   Rust `str0m` WebRTC host pipeline (`ScreenStreamHostBridge`).
+ * JNI bridge for secondary/virtual Android host streams (`screen-viewer-*`).
+ * Kept separate from `ScreenStreamHostBridge` so the existing 8-method `"main"`
+ * JNI contract stays 100% backward-compatible.
  */
-object ScrcpyShizukuHost {
-    const val SCRCPY_VERSION = "5.2"
-    const val SCRCPY_ASSET_NAME = "scrcpy-server"
-    const val SCRCPY_SERVER_SHA256 = "24c077cb675b72adfa759e9d46a561585201a999fba172e196de85c71aae7e56"
-    // Exact wire flags from Genymobile/scrcpy v5.2 Streamer.java
-    private const val PACKET_FLAG_SESSION = 1L shl 63
-    private const val PACKET_FLAG_CONFIG = 1L shl 62
-    private const val PACKET_FLAG_KEY_FRAME = 1L shl 61
-    private const val VIDEO_CODEC_ID_H264 = 0x68323634
-    private const val AUDIO_CODEC_ID_OPUS = 0x6f707573
-    private const val SC_CONTROL_MSG_TYPE_RESET_VIDEO = 17
+object ScreenStreamMultiHostBridge {
+    @Volatile
+    private var libLoaded: Boolean = false
 
+    @Volatile
+    private var loadAttempted: Boolean = false
+
+    private fun ensureLoaded(): Boolean {
+        if (libLoaded) return true
+        if (loadAttempted) return false
+        synchronized(this) {
+            if (libLoaded) return true
+            if (loadAttempted) return false
+            loadAttempted = true
+            try {
+                System.loadLibrary("myserver_android_lib")
+                libLoaded = true
+            } catch (_: Throwable) {
+                libLoaded = false
+            }
+            return libLoaded
+        }
+    }
+
+    @JvmStatic
+    external fun nativeStartHostStream(streamId: String, configJson: String): Boolean
+
+    @JvmStatic
+    external fun nativeStopHostStream(streamId: String)
+
+    @JvmStatic
+    external fun nativePushStreamVideoFrame(streamId: String, data: ByteArray, isKeyframe: Boolean)
+
+    @JvmStatic
+    external fun nativePushStreamAudioPacket(streamId: String, data: ByteArray)
+
+    @JvmStatic
+    external fun nativePollStreamInputEvent(streamId: String): String?
+
+    @JvmStatic
+    external fun nativeSetStreamPrivacyPaused(streamId: String, paused: Boolean)
+
+    @JvmStatic
+    external fun nativeGetAllHostStreamsJson(): String
+
+    @JvmStatic
+    external fun nativeStopAllHostStreams()
+
+    @JvmStatic
+    external fun nativePollHostSignalEvent(): String?
+
+    @JvmStatic
+    external fun nativeSendHostSignalJson(json: String): Boolean
+
+    fun startHostStream(streamId: String, configJson: String): Boolean {
+        if (!ensureLoaded()) return false
+        return try {
+            nativeStartHostStream(streamId, configJson)
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    fun stopHostStream(streamId: String) {
+        if (!ensureLoaded()) return
+        try {
+            nativeStopHostStream(streamId)
+        } catch (_: Throwable) {
+        }
+    }
+
+    fun pushStreamVideoFrame(streamId: String, data: ByteArray, isKeyframe: Boolean) {
+        if (!ensureLoaded()) return
+        try {
+            nativePushStreamVideoFrame(streamId, data, isKeyframe)
+        } catch (_: Throwable) {
+        }
+    }
+
+    fun pushStreamAudioPacket(streamId: String, data: ByteArray) {
+        if (!ensureLoaded()) return
+        try {
+            nativePushStreamAudioPacket(streamId, data)
+        } catch (_: Throwable) {
+        }
+    }
+
+    fun pollStreamInputEvent(streamId: String): String? {
+        if (!ensureLoaded()) return null
+        return try {
+            nativePollStreamInputEvent(streamId)
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    fun setStreamPrivacyPaused(streamId: String, paused: Boolean) {
+        if (!ensureLoaded()) return
+        try {
+            nativeSetStreamPrivacyPaused(streamId, paused)
+        } catch (_: Throwable) {
+        }
+    }
+
+    fun getAllHostStreamsJson(): String {
+        if (!ensureLoaded()) return "[]"
+        return try {
+            nativeGetAllHostStreamsJson()
+        } catch (_: Throwable) {
+            "[]"
+        }
+    }
+
+    fun stopAllHostStreams() {
+        if (!ensureLoaded()) return
+        try {
+            nativeStopAllHostStreams()
+        } catch (_: Throwable) {
+        }
+    }
+
+    fun pollHostSignalEvent(): String? {
+        if (!ensureLoaded()) return null
+        return try {
+            nativePollHostSignalEvent()
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    fun sendHostSignalJson(json: String): Boolean {
+        if (!ensureLoaded()) return false
+        return try {
+            nativeSendHostSignalJson(json)
+        } catch (_: Throwable) {
+            false
+        }
+    }
+}
+
+/**
+ * Launch specification for a single `scrcpy-server` stream instance (`main` or `virtual`).
+ */
+data class StreamLaunchSpec(
+    val streamId: String = ScrcpySessionManager.MAIN_STREAM_ID,
+    val displayMode: String = "main", // "main" | "virtual"
+    val appPackage: String? = null,
+    val appLabel: String? = null,
+    val requestClientId: String? = null,
+    val width: Int = 720,
+    val height: Int = 1280,
+    val dpi: Int = 320,
+    val audioEnabled: Boolean = (displayMode != "virtual"),
+    val forceStop: Boolean = true,
+    val systemDecorations: Boolean = false,
+    val desktopMode: Boolean = false,
+    val imePolicy: String = "local",
+    val vdName: String = "MyServerApp"
+)
+
+/**
+ * Single isolated Turbo Mode `scrcpy-server v5.2` stream instance.
+ * Each instance owns its own random 31-bit `scid`, sockets, threads, and UHID/metaState keyboard state.
+ */
+class ScrcpyHostInstance(
+    val streamId: String,
+    val spec: StreamLaunchSpec,
+    private val onTerminated: (String) -> Unit,
+    private val onChange: () -> Unit,
+    private val onStartupFailure: ((StreamLaunchSpec, String) -> Unit)? = null
+) {
+    private val isMain: Boolean = streamId == ScrcpySessionManager.MAIN_STREAM_ID
     private val running = AtomicBoolean(false)
-    private val secureRandom = SecureRandom()
+    private val startupFailureReported = AtomicBoolean(false)
+    private val appLaunched = AtomicBoolean(false)
     private var appContext: Context? = null
     private var serverProc: Process? = null
     private var videoSocket: LocalSocket? = null
@@ -45,10 +204,8 @@ object ScrcpyShizukuHost {
     private var readerThread: Thread? = null
     private var stdoutThread: Thread? = null
     private var audioThread: Thread? = null
+    private var controlInThread: Thread? = null
     private var inputThread: Thread? = null
-
-    @Volatile
-    var onStateChanged: (() -> Unit)? = null
 
     @Volatile
     var activeMode: String = "none"
@@ -57,6 +214,26 @@ object ScrcpyShizukuHost {
     @Volatile
     var activeScid: String = ""
         private set
+
+    @Volatile
+    var keyboardMode: String = "idle"
+        private set
+
+    @Volatile
+    private var uhidKeyboardActive: Boolean = false
+
+    private val keyboardLock = Any()
+    private var uhidMods: Int = 0
+    private val uhidKeys: MutableList<Int> = ArrayList(6)
+    private var metaCtrlLeft: Boolean = false
+    private var metaCtrlRight: Boolean = false
+    private var metaShiftLeft: Boolean = false
+    private var metaShiftRight: Boolean = false
+    private var metaAltLeft: Boolean = false
+    private var metaAltRight: Boolean = false
+    private var metaMetaLeft: Boolean = false
+    private var metaMetaRight: Boolean = false
+    private var metaCapsLock: Boolean = false
 
     @Volatile
     var audioStatus: String = "idle"
@@ -89,13 +266,22 @@ object ScrcpyShizukuHost {
     private var lastResetVideoMs: Long = 0L
 
     @Volatile
+    private var lastResizeDisplayMs: Long = 0L
+
+    @Volatile
+    private var lastRequestedResizeW: Int = 0
+
+    @Volatile
+    private var lastRequestedResizeH: Int = 0
+
+    @Volatile
     private var lastVideoFrameMs: Long = 0L
 
     @Volatile
-    private var videoWidth: Int = 720
+    private var videoWidth: Int = spec.width.coerceAtLeast(320)
 
     @Volatile
-    private var videoHeight: Int = 1280
+    private var videoHeight: Int = spec.height.coerceAtLeast(320)
 
     @Volatile
     private var curPointerX: Float = 0.5f
@@ -106,16 +292,172 @@ object ScrcpyShizukuHost {
     @Volatile
     private var pointerPressed: Boolean = false
 
-    fun isTurboAvailable(): Boolean {
-        return PrivilegedBridge.isShizukuAuthorized() || PrivilegedBridge.isRootAvailable()
-    }
-
     fun isRunning(): Boolean = running.get()
 
-    private fun generateScidHex(): String {
-        val positive = secureRandom.nextInt() and 0x7FFFFFFF
-        val nonZero = if (positive == 0) 1 else positive
-        return String.format("%08x", nonZero)
+    private fun startRustHost(configJson: String): Boolean {
+        return if (isMain) {
+            ScreenStreamHostBridge.startHost(configJson)
+        } else {
+            ScreenStreamMultiHostBridge.startHostStream(streamId, configJson)
+        }
+    }
+
+    private fun stopRustHost() {
+        if (isMain) {
+            ScreenStreamHostBridge.stopHost()
+        } else {
+            ScreenStreamMultiHostBridge.stopHostStream(streamId)
+        }
+    }
+
+    private fun pushVideoFrame(data: ByteArray, isKey: Boolean) {
+        if (isMain) {
+            ScreenStreamHostBridge.pushVideoFrame(data, isKey)
+        } else {
+            ScreenStreamMultiHostBridge.pushStreamVideoFrame(streamId, data, isKey)
+        }
+    }
+
+    private fun pushAudioPacket(data: ByteArray) {
+        if (isMain) {
+            ScreenStreamHostBridge.pushAudioPacket(data)
+        } else {
+            ScreenStreamMultiHostBridge.pushStreamAudioPacket(streamId, data)
+        }
+    }
+
+    private fun pollInputEventJson(): String? {
+        return if (isMain) {
+            ScreenStreamHostBridge.pollInputEventJson()
+        } else {
+            ScreenStreamMultiHostBridge.pollStreamInputEvent(streamId)
+        }
+    }
+
+    private fun resetKeyboardState() {
+        synchronized(keyboardLock) {
+            uhidMods = 0
+            uhidKeys.clear()
+            metaCtrlLeft = false
+            metaCtrlRight = false
+            metaShiftLeft = false
+            metaShiftRight = false
+            metaAltLeft = false
+            metaAltRight = false
+            metaMetaLeft = false
+            metaMetaRight = false
+        }
+    }
+
+    private fun buildAndroidMetaState(): Int {
+        synchronized(keyboardLock) {
+            var meta = 0
+            if (metaCtrlLeft) meta = meta or android.view.KeyEvent.META_CTRL_ON or android.view.KeyEvent.META_CTRL_LEFT_ON
+            if (metaCtrlRight) meta = meta or android.view.KeyEvent.META_CTRL_ON or android.view.KeyEvent.META_CTRL_RIGHT_ON
+            if (metaShiftLeft) meta = meta or android.view.KeyEvent.META_SHIFT_ON or android.view.KeyEvent.META_SHIFT_LEFT_ON
+            if (metaShiftRight) meta = meta or android.view.KeyEvent.META_SHIFT_ON or android.view.KeyEvent.META_SHIFT_RIGHT_ON
+            if (metaAltLeft) meta = meta or android.view.KeyEvent.META_ALT_ON or android.view.KeyEvent.META_ALT_LEFT_ON
+            if (metaAltRight) meta = meta or android.view.KeyEvent.META_ALT_ON or android.view.KeyEvent.META_ALT_RIGHT_ON
+            if (metaMetaLeft) meta = meta or android.view.KeyEvent.META_META_ON or android.view.KeyEvent.META_META_LEFT_ON
+            if (metaMetaRight) meta = meta or android.view.KeyEvent.META_META_ON or android.view.KeyEvent.META_META_RIGHT_ON
+            if (metaCapsLock) meta = meta or android.view.KeyEvent.META_CAPS_LOCK_ON
+            return meta
+        }
+    }
+
+    private fun writeUhidCreateKeyboard(out: DataOutputStream) {
+        val label = if (isMain) "My-Server Keyboard" else "My-Server App Keyboard"
+        val nameBytes = label.toByteArray(Charsets.UTF_8)
+        synchronized(out) {
+            out.writeByte(ScrcpySessionManager.SC_CONTROL_MSG_TYPE_UHID_CREATE)
+            out.writeShort(ScrcpySessionManager.UHID_KEYBOARD_ID)
+            out.writeShort(0) // vendorId
+            out.writeShort(0) // productId
+            out.writeByte(nameBytes.size)
+            out.write(nameBytes)
+            out.writeShort(ScrcpySessionManager.HID_KEYBOARD_REPORT_DESC.size)
+            out.write(ScrcpySessionManager.HID_KEYBOARD_REPORT_DESC)
+            out.flush()
+        }
+    }
+
+    private fun writeUhidKeyboardReport(out: DataOutputStream, snapshot: ByteArray? = null) {
+        val report = snapshot ?: ByteArray(8).also { buf ->
+            synchronized(keyboardLock) {
+                buf[0] = (uhidMods and 0xFF).toByte()
+                buf[1] = 0
+                for (i in 0 until minOf(6, uhidKeys.size)) {
+                    buf[2 + i] = (uhidKeys[i] and 0xFF).toByte()
+                }
+            }
+        }
+        synchronized(out) {
+            out.writeByte(ScrcpySessionManager.SC_CONTROL_MSG_TYPE_UHID_INPUT)
+            out.writeShort(ScrcpySessionManager.UHID_KEYBOARD_ID)
+            out.writeShort(report.size)
+            out.write(report)
+            out.flush()
+        }
+    }
+
+    private fun writeUhidDestroyKeyboard(out: DataOutputStream) {
+        synchronized(out) {
+            out.writeByte(ScrcpySessionManager.SC_CONTROL_MSG_TYPE_UHID_DESTROY)
+            out.writeShort(ScrcpySessionManager.UHID_KEYBOARD_ID)
+            out.flush()
+        }
+    }
+
+    private fun writeStartApp(out: DataOutputStream, appPackage: String, forceStop: Boolean) {
+        val cleanPkg = appPackage.trim()
+        if (cleanPkg.isEmpty() || !AndroidAppCatalog.isValidPackageName(cleanPkg)) return
+        val nameStr = if (forceStop) "+$cleanPkg" else cleanPkg
+        val bytes = nameStr.toByteArray(Charsets.UTF_8)
+        if (bytes.isEmpty() || bytes.size > 255) return
+        synchronized(out) {
+            out.writeByte(ScrcpySessionManager.SC_CONTROL_MSG_TYPE_START_APP)
+            out.writeByte(bytes.size) // parseString(1): 1-byte length prefix
+            out.write(bytes)
+            out.flush()
+        }
+    }
+
+    private fun writeResizeDisplay(out: DataOutputStream, width: Int, height: Int) {
+        // CRITICAL: scrcpy v5.2 Controller.java:880 casts (NewDisplayCapture) surfaceCapture
+        // with NO instanceof guard — never send TYPE_RESIZE_DISPLAY to main display!
+        if (isMain || !spec.displayMode.equals("virtual", ignoreCase = true)) return
+        val safeW = (width.coerceIn(320, 1920) and 0xFFFE)
+        val safeH = (height.coerceIn(320, 1920) and 0xFFFE)
+        synchronized(out) {
+            out.writeByte(ScrcpySessionManager.SC_CONTROL_MSG_TYPE_RESIZE_DISPLAY)
+            out.writeShort(safeW)
+            out.writeShort(safeH)
+            out.flush()
+        }
+    }
+
+    private fun releaseAllInputs(out: DataOutputStream) {
+        if (pointerPressed) {
+            pointerPressed = false
+            writeTouchEvent(out, android.view.MotionEvent.ACTION_UP, curPointerX, curPointerY, 0, 0, 0)
+        }
+        val hadKeys = synchronized(keyboardLock) {
+            val active = uhidMods != 0 || uhidKeys.isNotEmpty()
+            uhidMods = 0
+            uhidKeys.clear()
+            metaCtrlLeft = false
+            metaCtrlRight = false
+            metaShiftLeft = false
+            metaShiftRight = false
+            metaAltLeft = false
+            metaAltRight = false
+            metaMetaLeft = false
+            metaMetaRight = false
+            active
+        }
+        if (uhidKeyboardActive && hadKeys) {
+            writeUhidKeyboardReport(out, ByteArray(8))
+        }
     }
 
     fun setPrivacyPaused(paused: Boolean) {
@@ -125,102 +467,60 @@ object ScrcpyShizukuHost {
         }
         if (isPrivacyPaused != paused) {
             isPrivacyPaused = paused
-            if (paused && pointerPressed) {
-                pointerPressed = false
+            if (paused) {
                 val out = controlOut
                 if (out != null) {
                     try {
-                        writeTouchEvent(out, android.view.MotionEvent.ACTION_UP, curPointerX, curPointerY, 0, 0, 0)
+                        releaseAllInputs(out)
                     } catch (_: Throwable) {
                     }
                 }
             }
-            appContext?.let { TurboScreenHostService.refresh(it) }
-            try { onStateChanged?.invoke() } catch (_: Throwable) {}
+            try { onChange() } catch (_: Throwable) {}
         }
     }
 
-    private fun extractAndVerifyServerJar(context: Context, execMode: String): String? {
-        return try {
-            val cacheFile = File(context.codeCacheDir, "scrcpy-server-v$SCRCPY_VERSION.jar")
-            if (cacheFile.exists()) {
-                try { cacheFile.setWritable(true, true) } catch (_: Throwable) {}
-            }
-            context.assets.open(SCRCPY_ASSET_NAME).use { input ->
-                FileOutputStream(cacheFile).use { output ->
-                    input.copyTo(output)
-                }
-            }
-            val digest = MessageDigest.getInstance("SHA-256")
-            cacheFile.inputStream().use { stream ->
-                val buf = ByteArray(16 * 1024)
-                while (true) {
-                    val n = stream.read(buf)
-                    if (n <= 0) break
-                    digest.update(buf, 0, n)
-                }
-            }
-            val actualHex = digest.digest().joinToString("") { "%02x".format(it) }
-            if (!actualHex.equals(SCRCPY_SERVER_SHA256, ignoreCase = true)) {
-                cacheFile.delete()
-                lastError = "scrcpy-server SHA-256 mismatch"
-                return null
-            }
-            // Enforce Android 14+ ART W^X read-only permissions (0444) and copy to /data/local/tmp
-            // so Shizuku (uid=2000) and Root can read it reliably without app-private denials.
-            val tmpPath = "/data/local/tmp/myserver-scrcpy-server-v$SCRCPY_VERSION.jar"
-            try {
-                cacheFile.setReadable(true, false)
-                cacheFile.setWritable(false, false)
-            } catch (_: Throwable) {
-            }
-            val copiedOk = PrivilegedBridge.runShellCommand(
-                execMode,
-                "rm -f '$tmpPath' && cp '${cacheFile.absolutePath}' '$tmpPath' && chmod 0444 '$tmpPath'"
-            )
-            if (copiedOk) {
-                val hashOut = PrivilegedBridge.runShellCommandOutput(execMode, "sha256sum '$tmpPath'") ?: ""
-                if (hashOut.contains(SCRCPY_SERVER_SHA256, ignoreCase = true)) {
-                    return tmpPath
-                }
-            }
-            cacheFile.absolutePath
-        } catch (t: Throwable) {
-            lastError = "extract scrcpy-server failed: ${t.message ?: t.javaClass.simpleName}"
-            null
-        }
-    }
-
-    fun start(context: Context, hostConfigJson: String): Boolean {
+    fun start(context: Context, execMode: String, serverPath: String, hostConfigJson: String): Boolean {
         if (running.get()) return true
-        val execMode = when {
-            PrivilegedBridge.isShizukuAuthorized() -> PrivilegedBridge.MODE_SHIZUKU
-            PrivilegedBridge.isRootAvailable() -> PrivilegedBridge.MODE_ROOT
-            else -> return false
-        }
-        val serverPath = extractAndVerifyServerJar(context, execMode) ?: return false
-
-        if (!ScreenStreamHostBridge.startHost(hostConfigJson)) {
-            lastError = "Rust host engine failed to start"
+        if (!startRustHost(hostConfigJson)) {
+            lastError = "Rust host engine failed to start ($streamId)"
             return false
         }
         lastError = ""
         lastStdoutLine = ""
         audioError = ""
         controlError = ""
-        audioStatus = "connecting"
+        audioStatus = if (spec.audioEnabled) "connecting" else "disabled"
         controlStatus = "connecting"
-        val sessionScid = generateScidHex()
+        keyboardMode = "idle"
+        uhidKeyboardActive = false
+        metaCapsLock = false
+        resetKeyboardState()
+
+        val sessionScid = ScrcpySessionManager.generateScidHex()
         activeScid = sessionScid
         val socketName = "scrcpy_$sessionScid"
         appContext = context.applicationContext
+        val probeUhid = PrivilegedBridge.runShellCommand(execMode, "test -c /dev/uhid && exec 3<>/dev/uhid")
+
+        val isVirtual = spec.displayMode.equals("virtual", ignoreCase = true)
+        val safeW = (spec.width.coerceIn(320, 1920) and 0xFFFE)
+        val safeH = (spec.height.coerceIn(320, 1920) and 0xFFFE)
+        val safeDpi = spec.dpi.coerceIn(120, 640)
+        val safeVdName = spec.vdName.replace(Regex("[^A-Za-z0-9_-]"), "").take(24).ifEmpty { "MyServerApp" }
+        val safeIme = when (spec.imePolicy.lowercase()) {
+            "hide", "fallback_display", "local" -> spec.imePolicy.lowercase()
+            else -> "local"
+        }
 
         val cmd = buildString {
             append("CLASSPATH=").append(serverPath)
-            append(" app_process / com.genymobile.scrcpy.Server ").append(SCRCPY_VERSION)
+            append(" app_process / com.genymobile.scrcpy.Server ").append(ScrcpyShizukuHost.SCRCPY_VERSION)
             append(" tunnel_forward=true")
-            append(" audio=true")
-            append(" audio_codec=opus")
+            append(" audio=").append(if (spec.audioEnabled) "true" else "false")
+            if (spec.audioEnabled) {
+                append(" audio_codec=opus")
+            }
             append(" video_codec=h264")
             append(" video_codec_options=i-frame-interval=1")
             append(" max_size=1280")
@@ -231,6 +531,15 @@ object ScrcpyShizukuHost {
             append(" send_device_meta=false")
             append(" send_frame_meta=true")
             append(" send_dummy_byte=false")
+            if (isVirtual) {
+                append(" new_display=").append(safeW).append('x').append(safeH).append('/').append(safeDpi)
+                append(" vd_destroy_content=true")
+                append(" vd_system_decorations=").append(if (spec.systemDecorations) "true" else "false")
+                append(" vd_desktop_mode=").append(if (spec.desktopMode) "true" else "false")
+                append(" vd_name=").append(safeVdName)
+                append(" flex_display=true")
+                append(" display_ime_policy=").append(safeIme)
+            }
             append(" scid=").append(sessionScid)
         }
 
@@ -238,22 +547,23 @@ object ScrcpyShizukuHost {
         activeMode = execMode
         isPrivacyPaused = false
         lastResetVideoMs = 0L
+        lastResizeDisplayMs = 0L
+        lastRequestedResizeW = 0
+        lastRequestedResizeH = 0
         lastVideoFrameMs = 0L
-        appContext?.let { TurboScreenHostService.start(it) }
-        try { onStateChanged?.invoke() } catch (_: Throwable) {}
+        try { onChange() } catch (_: Throwable) {}
 
         val proc = PrivilegedBridge.spawnPrivilegedProcess(execMode, cmd)
         if (proc == null) {
-            lastError = "Failed to spawn scrcpy-server via $execMode"
+            lastError = "Failed to spawn scrcpy-server via $execMode ($streamId)"
             running.set(false)
             activeMode = "none"
             activeScid = ""
             audioStatus = "idle"
             controlStatus = "idle"
-            appContext?.let { TurboScreenHostService.stop(it) }
+            stopRustHost()
             appContext = null
-            ScreenStreamHostBridge.stopHost()
-            try { onStateChanged?.invoke() } catch (_: Throwable) {}
+            try { onChange() } catch (_: Throwable) {}
             return false
         }
         serverProc = proc
@@ -271,7 +581,7 @@ object ScrcpyShizukuHost {
                 }
             } catch (_: Throwable) {
             }
-        }, "MyServer-ScrcpyStdout").apply {
+        }, "MyServer-ScrcpyOut-$streamId").apply {
             isDaemon = true
             start()
         }
@@ -298,14 +608,14 @@ object ScrcpyShizukuHost {
                     stop()
                 }
             }
-        }, "MyServer-ScrcpyProc").apply {
+        }, "MyServer-ScrcpyProc-$streamId").apply {
             isDaemon = true
             start()
         }
 
         readerThread = Thread({
-            connectAndPumpVideo(socketName)
-        }, "MyServer-ScrcpyStream").apply {
+            connectAndPumpVideo(socketName, probeUhid)
+        }, "MyServer-ScrcpyVid-$streamId").apply {
             isDaemon = true
             start()
         }
@@ -313,7 +623,7 @@ object ScrcpyShizukuHost {
         return true
     }
 
-    private fun connectAndPumpVideo(socketName: String) {
+    private fun connectAndPumpVideo(socketName: String, enableUhidKeyboard: Boolean) {
         var connected = false
         for (attempt in 0 until 40) {
             if (!running.get()) return
@@ -335,40 +645,78 @@ object ScrcpyShizukuHost {
 
         try {
             val vs = videoSocket ?: return
-            // Connect all 3 tunnel_forward sockets in strict order BEFORE reading headers:
-            // 1) videoSocket (already connected above)  2) audioSocket  3) controlSocket
-            try {
-                val asock = LocalSocket()
-                asock.connect(LocalSocketAddress(socketName, LocalSocketAddress.Namespace.ABSTRACT))
-                audioSocket = asock
-                audioStatus = "connected"
-                audioError = ""
-                startAudioPump(asock)
-            } catch (t: Throwable) {
-                audioStatus = "error"
-                audioError = "audio socket failed: ${t.message ?: t.javaClass.simpleName}".take(160)
-                try { onStateChanged?.invoke() } catch (_: Throwable) {}
+            // Connect tunnel_forward sockets in strict order BEFORE reading headers:
+            // 1) videoSocket  2) audioSocket (only if audioEnabled)  3) controlSocket
+            if (spec.audioEnabled) {
+                try {
+                    val asock = LocalSocket()
+                    asock.connect(LocalSocketAddress(socketName, LocalSocketAddress.Namespace.ABSTRACT))
+                    audioSocket = asock
+                    audioStatus = "connected"
+                    audioError = ""
+                    startAudioPump(asock)
+                } catch (t: Throwable) {
+                    audioStatus = "error"
+                    audioError = "audio socket failed: ${t.message ?: t.javaClass.simpleName}".take(160)
+                    try { onChange() } catch (_: Throwable) {}
+                }
             }
             try {
                 val cs = LocalSocket()
                 cs.connect(LocalSocketAddress(socketName, LocalSocketAddress.Namespace.ABSTRACT))
                 controlSocket = cs
-                controlOut = DataOutputStream(cs.outputStream)
+                val out = DataOutputStream(cs.outputStream)
+                controlOut = out
+                controlInThread = Thread({
+                    try {
+                        val ins = cs.inputStream
+                        val buf = ByteArray(1024)
+                        while (running.get() && ins.read(buf) != -1) {
+                            // Drain DeviceMessage output (clipboard / UHID LED reports)
+                        }
+                    } catch (_: Throwable) {
+                    }
+                }, "MyServer-ScrcpyCtlIn-$streamId").apply {
+                    isDaemon = true
+                    start()
+                }
+                if (enableUhidKeyboard) {
+                    try {
+                        writeUhidCreateKeyboard(out)
+                        uhidKeyboardActive = true
+                        keyboardMode = "uhid"
+                    } catch (_: Throwable) {
+                        uhidKeyboardActive = false
+                        keyboardMode = "inject_meta"
+                    }
+                } else {
+                    uhidKeyboardActive = false
+                    keyboardMode = "inject_meta"
+                }
                 controlStatus = "connected"
                 controlError = ""
+                if (spec.displayMode.equals("virtual", ignoreCase = true) && !spec.appPackage.isNullOrBlank()) {
+                    if (appLaunched.compareAndSet(false, true)) {
+                        try {
+                            writeStartApp(out, spec.appPackage, spec.forceStop)
+                        } catch (t: Throwable) {
+                            controlError = "start_app failed: ${t.message ?: t.javaClass.simpleName}".take(160)
+                        }
+                    }
+                }
                 startControlPump()
+                try { onChange() } catch (_: Throwable) {}
             } catch (t: Throwable) {
                 controlStatus = "error"
+                keyboardMode = "error"
                 controlError = "control socket failed: ${t.message ?: t.javaClass.simpleName}".take(160)
-                try { onStateChanged?.invoke() } catch (_: Throwable) {}
+                try { onChange() } catch (_: Throwable) {}
             }
 
             val dis = DataInputStream(vs.inputStream)
-            // Read 4-byte video stream codec_id ("h264" = 0x68323634).
-            // In scrcpy v5.2, Streamer.writeSessionMeta() follows immediately as a
-            // 12-byte header packet ([PACKET_FLAG_SESSION | width][height]) with NO payload.
+            // 4B codec_id ("h264") + 12B writeSessionMeta([PACKET_FLAG_SESSION | width][height])
             val codecId = dis.readInt()
-            if (codecId != VIDEO_CODEC_ID_H264) {
+            if (codecId != ScrcpySessionManager.VIDEO_CODEC_ID_H264) {
                 lastError = "Unsupported scrcpy video codec: 0x${Integer.toHexString(codecId)}"
                 return
             }
@@ -376,7 +724,7 @@ object ScrcpyShizukuHost {
             while (running.get()) {
                 val ptsAndFlags = dis.readLong()
                 val sizeOrHeight = dis.readInt()
-                if ((ptsAndFlags and PACKET_FLAG_SESSION) != 0L) {
+                if ((ptsAndFlags and ScrcpySessionManager.PACKET_FLAG_SESSION) != 0L) {
                     val vw = (ptsAndFlags and 0xFFFFFFFFL).toInt()
                     val vh = sizeOrHeight
                     if (vw > 0 && vh > 0) {
@@ -393,13 +741,13 @@ object ScrcpyShizukuHost {
                 }
                 val data = ByteArray(packetLen)
                 dis.readFully(data)
-                val isConfig = (ptsAndFlags and PACKET_FLAG_CONFIG) != 0L
-                val isKey = (ptsAndFlags and PACKET_FLAG_KEY_FRAME) != 0L
+                val isConfig = (ptsAndFlags and ScrcpySessionManager.PACKET_FLAG_CONFIG) != 0L
+                val isKey = (ptsAndFlags and ScrcpySessionManager.PACKET_FLAG_KEY_FRAME) != 0L
                 if (!isConfig) {
                     lastVideoFrameMs = SystemClock.elapsedRealtime()
                 }
                 if (!isPrivacyPaused || isConfig) {
-                    ScreenStreamHostBridge.pushVideoFrame(data, isKey && !isConfig)
+                    pushVideoFrame(data, isKey && !isConfig)
                 }
             }
         } catch (t: Throwable) {
@@ -415,45 +763,43 @@ object ScrcpyShizukuHost {
         audioThread = Thread({
             try {
                 val adis = DataInputStream(sock.inputStream)
-                // Audio header: codec_id u32 ("opus" = 0x6f707573)
                 val codecId = adis.readInt()
-                if (codecId != AUDIO_CODEC_ID_OPUS) {
+                if (codecId != ScrcpySessionManager.AUDIO_CODEC_ID_OPUS) {
                     audioStatus = "error"
                     audioError = if (codecId == 0) {
                         "audio disabled by device or capture policy"
                     } else {
                         "unsupported scrcpy audio codec: 0x${Integer.toHexString(codecId)}"
                     }
-                    try { onStateChanged?.invoke() } catch (_: Throwable) {}
+                    try { onChange() } catch (_: Throwable) {}
                     return@Thread
                 }
                 while (running.get()) {
                     val ptsAndFlags = adis.readLong()
                     val len = adis.readInt()
-                    if ((ptsAndFlags and PACKET_FLAG_SESSION) != 0L) continue
+                    if ((ptsAndFlags and ScrcpySessionManager.PACKET_FLAG_SESSION) != 0L) continue
                     if (len <= 0) continue
                     if (len > 512 * 1024) {
                         audioStatus = "error"
                         audioError = "audio stream desync (len=$len)"
-                        try { onStateChanged?.invoke() } catch (_: Throwable) {}
+                        try { onChange() } catch (_: Throwable) {}
                         break
                     }
                     val data = ByteArray(len)
                     adis.readFully(data)
-                    // Skip OpusHead / codec config packets (scrcpy v5.2: bit 62 = PACKET_FLAG_CONFIG)
-                    val isConfig = (ptsAndFlags and PACKET_FLAG_CONFIG) != 0L
+                    val isConfig = (ptsAndFlags and ScrcpySessionManager.PACKET_FLAG_CONFIG) != 0L
                     if (!isConfig && !isPrivacyPaused) {
-                        ScreenStreamHostBridge.pushAudioPacket(data)
+                        pushAudioPacket(data)
                     }
                 }
             } catch (t: Throwable) {
                 if (running.get() && audioError.isEmpty()) {
                     audioStatus = "closed"
                     audioError = "audio stream closed: ${t.message ?: t.javaClass.simpleName}".take(160)
-                    try { onStateChanged?.invoke() } catch (_: Throwable) {}
+                    try { onChange() } catch (_: Throwable) {}
                 }
             }
-        }, "MyServer-ScrcpyAudio").apply {
+        }, "MyServer-ScrcpyAud-$streamId").apply {
             isDaemon = true
             start()
         }
@@ -465,9 +811,9 @@ object ScrcpyShizukuHost {
         val x = (xNorm.coerceIn(0f, 1f) * (w - 1)).toInt().coerceIn(0, w - 1)
         val y = (yNorm.coerceIn(0f, 1f) * (h - 1)).toInt().coerceIn(0, h - 1)
         synchronized(out) {
-            out.writeByte(2) // SC_CONTROL_MSG_TYPE_INJECT_TOUCH_EVENT
+            out.writeByte(2)
             out.writeByte(action)
-            out.writeLong(0L) // pointerId
+            out.writeLong(0L)
             out.writeInt(x)
             out.writeInt(y)
             out.writeShort(w)
@@ -484,27 +830,1076 @@ object ScrcpyShizukuHost {
         val h = videoHeight.coerceAtLeast(1)
         val x = (xNorm.coerceIn(0f, 1f) * (w - 1)).toInt().coerceIn(0, w - 1)
         val y = (yNorm.coerceIn(0f, 1f) * (h - 1)).toInt().coerceIn(0, h - 1)
-        // scrcpy ControlMessageReader multiplies i16FixedPointToFloat(short) by 16
         val hscroll = (dx.toFloat() / 120f / 16f).coerceIn(-1f, 1f)
         val vscroll = (dy.toFloat() / 120f / 16f).coerceIn(-1f, 1f)
         val hFixed = (hscroll * 32767f).toInt().coerceIn(-32768, 32767)
         val vFixed = (vscroll * 32767f).toInt().coerceIn(-32768, 32767)
         synchronized(out) {
-            out.writeByte(3) // SC_CONTROL_MSG_TYPE_INJECT_SCROLL_EVENT
+            out.writeByte(3)
             out.writeInt(x)
             out.writeInt(y)
             out.writeShort(w)
             out.writeShort(h)
             out.writeShort(hFixed)
             out.writeShort(vFixed)
-            out.writeInt(0) // buttons
+            out.writeInt(0)
             out.flush()
         }
     }
 
-    private fun mapScancodeToAndroidKeyCode(scancode: Int, extended: Boolean): Int {
+    private fun updateMetaFlags(scancode: Int, extended: Boolean, pressed: Boolean): Boolean {
+        synchronized(keyboardLock) {
+            when {
+                !extended && scancode == 0x1D -> { metaCtrlLeft = pressed; return true }
+                extended && scancode == 0x1D -> { metaCtrlRight = pressed; return true }
+                !extended && scancode == 0x2A -> { metaShiftLeft = pressed; return true }
+                !extended && scancode == 0x36 -> { metaShiftRight = pressed; return true }
+                !extended && scancode == 0x38 -> { metaAltLeft = pressed; return true }
+                extended && scancode == 0x38 -> { metaAltRight = pressed; return true }
+                extended && scancode == 0x5B -> { metaMetaLeft = pressed; return true }
+                extended && scancode == 0x5C -> { metaMetaRight = pressed; return true }
+                !extended && scancode == 0x3A -> { if (pressed) metaCapsLock = !metaCapsLock; return false }
+                else -> return false
+            }
+        }
+    }
+
+    private fun startControlPump() {
+        inputThread = Thread({
+            while (running.get()) {
+                val raw = pollInputEventJson()
+                if (raw.isNullOrBlank()) {
+                    SystemClock.sleep(6L)
+                    continue
+                }
+                try {
+                    val out = controlOut ?: continue
+                    val obj = JSONObject(raw)
+                    when (obj.optString("kind")) {
+                        "privacy_paused" -> {
+                            isPrivacyPaused = obj.optBoolean("paused", false)
+                            if (isPrivacyPaused) {
+                                releaseAllInputs(out)
+                            }
+                            try { onChange() } catch (_: Throwable) {}
+                        }
+                        "request_keyframe" -> {
+                            val nowMs = SystemClock.elapsedRealtime()
+                            if (nowMs - lastResetVideoMs >= 2500L && (lastVideoFrameMs == 0L || nowMs - lastVideoFrameMs >= 1500L)) {
+                                lastResetVideoMs = nowMs
+                                synchronized(out) {
+                                    out.writeByte(ScrcpySessionManager.SC_CONTROL_MSG_TYPE_RESET_VIDEO)
+                                    out.flush()
+                                }
+                            }
+                        }
+                        "move_abs" -> {
+                            curPointerX = obj.optDouble("x", 0.5).toFloat().coerceIn(0f, 1f)
+                            curPointerY = obj.optDouble("y", 0.5).toFloat().coerceIn(0f, 1f)
+                            if (pointerPressed) {
+                                writeTouchEvent(out, android.view.MotionEvent.ACTION_MOVE, curPointerX, curPointerY, 0xFFFF, 0, android.view.MotionEvent.BUTTON_PRIMARY)
+                            }
+                        }
+                        "mouse_btn" -> {
+                            val pressed = obj.optBoolean("pressed", false)
+                            val btn = obj.optInt("button", 0)
+                            if (btn == 1 && !pressed) {
+                                synchronized(out) {
+                                    out.writeByte(0)
+                                    out.writeByte(android.view.KeyEvent.ACTION_DOWN)
+                                    out.writeInt(android.view.KeyEvent.KEYCODE_BACK)
+                                    out.writeInt(0)
+                                    out.writeInt(0)
+                                    out.writeByte(0)
+                                    out.writeByte(android.view.KeyEvent.ACTION_UP)
+                                    out.writeInt(android.view.KeyEvent.KEYCODE_BACK)
+                                    out.writeInt(0)
+                                    out.writeInt(0)
+                                    out.flush()
+                                }
+                            } else {
+                                pointerPressed = pressed
+                                val action = if (pressed) android.view.MotionEvent.ACTION_DOWN else android.view.MotionEvent.ACTION_UP
+                                val pressure = if (pressed) 0xFFFF else 0
+                                val buttons = if (pressed) android.view.MotionEvent.BUTTON_PRIMARY else 0
+                                writeTouchEvent(out, action, curPointerX, curPointerY, pressure, android.view.MotionEvent.BUTTON_PRIMARY, buttons)
+                            }
+                        }
+                        "touch_point" -> {
+                            val tx = obj.optDouble("x", 0.5).toFloat().coerceIn(0f, 1f)
+                            val ty = obj.optDouble("y", 0.5).toFloat().coerceIn(0f, 1f)
+                            val tact = obj.optInt("action", 1)
+                            val mAction = when (tact) {
+                                0 -> android.view.MotionEvent.ACTION_DOWN
+                                2 -> android.view.MotionEvent.ACTION_UP
+                                3 -> android.view.MotionEvent.ACTION_CANCEL
+                                else -> android.view.MotionEvent.ACTION_MOVE
+                            }
+                            val pressure = if (tact == 2 || tact == 3) 0 else 0xFFFF
+                            writeTouchEvent(out, mAction, tx, ty, pressure, 0, if (pressure > 0) android.view.MotionEvent.BUTTON_PRIMARY else 0)
+                        }
+                        "scroll" -> {
+                            val dx = obj.optInt("dx", 0)
+                            val dy = obj.optInt("dy", 0)
+                            writeScrollEvent(out, curPointerX, curPointerY, dx, dy)
+                        }
+                        "key_scancode" -> {
+                            val sc = obj.optInt("scancode", 0)
+                            val ext = obj.optBoolean("extended", false)
+                            val pressed = obj.optBoolean("pressed", false)
+                            if (uhidKeyboardActive) {
+                                val reportSnapshot: ByteArray? = synchronized(keyboardLock) {
+                                    val modBit = ScrcpySessionManager.scancodeToHidModBit(sc, ext)
+                                    val changed = if (modBit != 0) {
+                                        val nextMods = if (pressed) (uhidMods or modBit) else (uhidMods and modBit.inv())
+                                        if (nextMods != uhidMods) {
+                                            uhidMods = nextMods
+                                            true
+                                        } else {
+                                            false
+                                        }
+                                    } else {
+                                        val usage = ScrcpySessionManager.mapScancodeToHidUsage(sc, ext)
+                                        if (usage > 0) {
+                                            if (pressed) {
+                                                if (uhidKeys.contains(usage)) {
+                                                    false
+                                                } else if (uhidKeys.size < 6) {
+                                                    uhidKeys.add(usage)
+                                                    true
+                                                } else {
+                                                    false
+                                                }
+                                            } else {
+                                                uhidKeys.remove(usage)
+                                            }
+                                        } else {
+                                            false
+                                        }
+                                    }
+                                    if (changed) {
+                                        ByteArray(8).also { buf ->
+                                            buf[0] = (uhidMods and 0xFF).toByte()
+                                            buf[1] = 0
+                                            for (i in 0 until minOf(6, uhidKeys.size)) {
+                                                buf[2 + i] = (uhidKeys[i] and 0xFF).toByte()
+                                            }
+                                        }
+                                    } else {
+                                        null
+                                    }
+                                }
+                                if (reportSnapshot != null) {
+                                    writeUhidKeyboardReport(out, reportSnapshot)
+                                }
+                            } else {
+                                updateMetaFlags(sc, ext, pressed)
+                                val keyCode = ScrcpySessionManager.mapScancodeToAndroidKeyCode(sc, ext)
+                                if (keyCode > 0) {
+                                    val metaState = buildAndroidMetaState()
+                                    synchronized(out) {
+                                        out.writeByte(ScrcpySessionManager.SC_CONTROL_MSG_TYPE_INJECT_KEYCODE)
+                                        out.writeByte(if (pressed) android.view.KeyEvent.ACTION_DOWN else android.view.KeyEvent.ACTION_UP)
+                                        out.writeInt(keyCode)
+                                        out.writeInt(0)
+                                        out.writeInt(metaState)
+                                        out.flush()
+                                    }
+                                }
+                            }
+                        }
+                        "unicode_text" -> {
+                            val text = obj.optString("text", "")
+                            if (text.isNotEmpty()) {
+                                val utf8 = text.toByteArray(Charsets.UTF_8)
+                                if (utf8.size <= 300) {
+                                    synchronized(out) {
+                                        out.writeByte(ScrcpySessionManager.SC_CONTROL_MSG_TYPE_INJECT_TEXT)
+                                        out.writeInt(utf8.size)
+                                        out.write(utf8)
+                                        out.flush()
+                                    }
+                                }
+                            }
+                        }
+                        "release_all" -> {
+                            releaseAllInputs(out)
+                        }
+                        "resize_display" -> {
+                            if (!isMain && spec.displayMode.equals("virtual", ignoreCase = true)) {
+                                val reqW = obj.optInt("width", 0)
+                                val reqH = obj.optInt("height", 0)
+                                if (reqW > 0 && reqH > 0) {
+                                    val safeW = (reqW.coerceIn(320, 1920) and 0xFFFE)
+                                    val safeH = (reqH.coerceIn(320, 1920) and 0xFFFE)
+                                    val nowMs = SystemClock.elapsedRealtime()
+                                    val changed = safeW != lastRequestedResizeW || safeH != lastRequestedResizeH
+                                    if (changed && (lastResizeDisplayMs == 0L || nowMs - lastResizeDisplayMs >= 350L)) {
+                                        lastResizeDisplayMs = nowMs
+                                        lastRequestedResizeW = safeW
+                                        lastRequestedResizeH = safeH
+                                        writeResizeDisplay(out, safeW, safeH)
+                                    }
+                                }
+                            }
+                        }
+                        "android_nav" -> {
+                            val keyCode = when (obj.optInt("action", 0)) {
+                                0 -> android.view.KeyEvent.KEYCODE_BACK
+                                1 -> android.view.KeyEvent.KEYCODE_HOME
+                                2 -> android.view.KeyEvent.KEYCODE_APP_SWITCH
+                                3 -> android.view.KeyEvent.KEYCODE_VOLUME_UP
+                                4 -> android.view.KeyEvent.KEYCODE_VOLUME_DOWN
+                                5 -> android.view.KeyEvent.KEYCODE_POWER
+                                else -> -1
+                            }
+                            if (keyCode > 0) {
+                                synchronized(out) {
+                                    out.writeByte(0)
+                                    out.writeByte(android.view.KeyEvent.ACTION_DOWN)
+                                    out.writeInt(keyCode)
+                                    out.writeInt(0)
+                                    out.writeInt(0)
+                                    out.writeByte(0)
+                                    out.writeByte(android.view.KeyEvent.ACTION_UP)
+                                    out.writeInt(keyCode)
+                                    out.writeInt(0)
+                                    out.writeInt(0)
+                                    out.flush()
+                                }
+                            }
+                        }
+                    }
+                } catch (_: Throwable) {
+                }
+            }
+        }, "MyServer-ScrcpyIn-$streamId").apply {
+            isDaemon = true
+            start()
+        }
+    }
+
+    fun toStatusJson(): JSONObject {
+        return JSONObject().apply {
+            put("streamId", streamId)
+            put("displayMode", spec.displayMode)
+            put("appPackage", spec.appPackage ?: JSONObject.NULL)
+            put("audioEnabled", spec.audioEnabled)
+            put("running", running.get())
+            put("engine", activeMode)
+            put("activeScid", activeScid)
+            put("privacyPaused", isPrivacyPaused)
+            put("audioStatus", audioStatus)
+            put("controlStatus", controlStatus)
+            put("keyboardMode", keyboardMode)
+            put("audioError", audioError)
+            put("controlError", controlError)
+            put("lastError", lastError)
+            put("width", videoWidth)
+            put("height", videoHeight)
+        }
+    }
+
+    fun stop() {
+        if (!running.getAndSet(false)) return
+        appContext = null
+        activeMode = "none"
+        activeScid = ""
+        audioStatus = "idle"
+        controlStatus = "idle"
+        keyboardMode = "idle"
+        isPrivacyPaused = false
+        pointerPressed = false
+        val outRef = controlOut
+        if (uhidKeyboardActive && outRef != null) {
+            uhidKeyboardActive = false
+            try {
+                resetKeyboardState()
+                writeUhidKeyboardReport(outRef, ByteArray(8))
+                writeUhidDestroyKeyboard(outRef)
+            } catch (_: Throwable) {
+            }
+        } else {
+            uhidKeyboardActive = false
+            resetKeyboardState()
+        }
+        try { serverProc?.destroyForcibly() } catch (_: Throwable) {}
+        serverProc = null
+        try { controlSocket?.close() } catch (_: Throwable) {}
+        controlSocket = null
+        controlOut = null
+        try { audioSocket?.close() } catch (_: Throwable) {}
+        audioSocket = null
+        try { videoSocket?.close() } catch (_: Throwable) {}
+        videoSocket = null
+        stopRustHost()
+        if (!isMain && lastVideoFrameMs == 0L && lastError.isNotEmpty()) {
+            if (startupFailureReported.compareAndSet(false, true)) {
+                try { onStartupFailure?.invoke(spec, lastError) } catch (_: Throwable) {}
+            }
+        }
+        onTerminated(streamId)
+        try { onChange() } catch (_: Throwable) {}
+        try {
+            readerThread?.join(200L)
+            stdoutThread?.join(150L)
+            audioThread?.join(200L)
+            controlInThread?.join(150L)
+            inputThread?.join(200L)
+        } catch (_: Throwable) {
+        }
+        readerThread = null
+        stdoutThread = null
+        audioThread = null
+        controlInThread = null
+        inputThread = null
+    }
+}
+
+/**
+ * Multi-session coordinator managing up to [MAX_CONCURRENT_STREAMS] concurrent
+ * `scrcpy-server v5.2` processes (`main` + optional virtual app displays).
+ */
+object ScrcpySessionManager {
+    const val MAIN_STREAM_ID = "main"
+    const val MAX_CONCURRENT_STREAMS = 2
+
+    // Exact wire flags from Genymobile/scrcpy v5.2 Streamer.java
+    internal const val PACKET_FLAG_SESSION = 1L shl 63
+    internal const val PACKET_FLAG_CONFIG = 1L shl 62
+    internal const val PACKET_FLAG_KEY_FRAME = 1L shl 61
+    internal const val VIDEO_CODEC_ID_H264 = 0x68323634
+    internal const val AUDIO_CODEC_ID_OPUS = 0x6f707573
+    internal const val SC_CONTROL_MSG_TYPE_INJECT_KEYCODE = 0
+    internal const val SC_CONTROL_MSG_TYPE_INJECT_TEXT = 1
+    internal const val SC_CONTROL_MSG_TYPE_UHID_CREATE = 12
+    internal const val SC_CONTROL_MSG_TYPE_UHID_INPUT = 13
+    internal const val SC_CONTROL_MSG_TYPE_UHID_DESTROY = 14
+    internal const val SC_CONTROL_MSG_TYPE_START_APP = 16
+    internal const val SC_CONTROL_MSG_TYPE_RESET_VIDEO = 17
+    internal const val SC_CONTROL_MSG_TYPE_RESIZE_DISPLAY = 21
+    internal const val UHID_KEYBOARD_ID = 1
+
+    // Exact USB HID Boot Keyboard Report Descriptor from Genymobile/scrcpy v5.2 hid_keyboard.c (63 bytes)
+    internal val HID_KEYBOARD_REPORT_DESC = byteArrayOf(
+        0x05, 0x01, 0x09, 0x06, 0xA1.toByte(), 0x01,
+        0x05, 0x07, 0x19, 0xE0.toByte(), 0x29, 0xE7.toByte(),
+        0x15, 0x00, 0x25, 0x01, 0x75, 0x01, 0x95.toByte(), 0x08, 0x81.toByte(), 0x02,
+        0x75, 0x08, 0x95.toByte(), 0x01, 0x81.toByte(), 0x01,
+        0x05, 0x08, 0x19, 0x01, 0x29, 0x05, 0x75, 0x01, 0x95.toByte(), 0x05, 0x91.toByte(), 0x02,
+        0x75, 0x03, 0x95.toByte(), 0x01, 0x91.toByte(), 0x01,
+        0x05, 0x07, 0x19, 0x00, 0x29, 0x65, 0x15, 0x00, 0x25, 0x65,
+        0x75, 0x08, 0x95.toByte(), 0x06, 0x81.toByte(), 0x00,
+        0xC0.toByte()
+    )
+
+    private val secureRandom = SecureRandom()
+    private val sessions = ConcurrentHashMap<String, ScrcpyHostInstance>()
+    private val signalPumpRunning = AtomicBoolean(false)
+    private var signalPumpThread: Thread? = null
+    private var appContext: Context? = null
+
+    @Volatile
+    private var baseHostConfigJson: String = "{}"
+
+    @Volatile
+    var lastError: String = ""
+        private set
+
+    @Volatile
+    var onStateChanged: (() -> Unit)? = null
+
+    internal fun generateScidHex(): String {
+        val positive = secureRandom.nextInt() and 0x7FFFFFFF
+        val nonZero = if (positive == 0) 1 else positive
+        return String.format("%08x", nonZero)
+    }
+
+    @Synchronized
+    private fun extractAndVerifyServerJar(context: Context, execMode: String): String? {
+        return try {
+            val cacheFile = File(context.codeCacheDir, "scrcpy-server-v${ScrcpyShizukuHost.SCRCPY_VERSION}.jar")
+            if (cacheFile.exists()) {
+                try { cacheFile.setWritable(true, true) } catch (_: Throwable) {}
+            }
+            context.assets.open(ScrcpyShizukuHost.SCRCPY_ASSET_NAME).use { input ->
+                FileOutputStream(cacheFile).use { output ->
+                    input.copyTo(output)
+                }
+            }
+            val digest = MessageDigest.getInstance("SHA-256")
+            cacheFile.inputStream().use { stream ->
+                val buf = ByteArray(16 * 1024)
+                while (true) {
+                    val n = stream.read(buf)
+                    if (n <= 0) break
+                    digest.update(buf, 0, n)
+                }
+            }
+            val actualHex = digest.digest().joinToString("") { "%02x".format(it) }
+            if (!actualHex.equals(ScrcpyShizukuHost.SCRCPY_SERVER_SHA256, ignoreCase = true)) {
+                cacheFile.delete()
+                lastError = "scrcpy-server SHA-256 mismatch"
+                return null
+            }
+            val tmpPath = "/data/local/tmp/myserver-scrcpy-server-v${ScrcpyShizukuHost.SCRCPY_VERSION}.jar"
+            try {
+                cacheFile.setReadable(true, false)
+                cacheFile.setWritable(false, false)
+            } catch (_: Throwable) {
+            }
+            val copiedOk = PrivilegedBridge.runShellCommand(
+                execMode,
+                "rm -f '$tmpPath' && cp '${cacheFile.absolutePath}' '$tmpPath' && chmod 0444 '$tmpPath'"
+            )
+            if (copiedOk) {
+                val hashOut = PrivilegedBridge.runShellCommandOutput(execMode, "sha256sum '$tmpPath'") ?: ""
+                if (hashOut.contains(ScrcpyShizukuHost.SCRCPY_SERVER_SHA256, ignoreCase = true)) {
+                    return tmpPath
+                }
+            }
+            cacheFile.absolutePath
+        } catch (t: Throwable) {
+            lastError = "extract scrcpy-server failed: ${t.message ?: t.javaClass.simpleName}"
+            null
+        }
+    }
+
+    fun getInstance(streamId: String): ScrcpyHostInstance? = sessions[streamId]
+
+    fun activeCount(): Int = sessions.values.count { it.isRunning() }
+
+    fun anyPrivacyPaused(): Boolean = sessions.values.any { it.isRunning() && it.isPrivacyPaused }
+
+    fun primaryActiveMode(): String {
+        val main = sessions[MAIN_STREAM_ID]
+        if (main != null && main.isRunning()) return main.activeMode
+        val any = sessions.values.firstOrNull { it.isRunning() }
+        return any?.activeMode ?: "none"
+    }
+
+    fun startMain(context: Context, hostConfigJson: String): Boolean {
+        baseHostConfigJson = hostConfigJson
+        val ok = startStream(
+            context = context,
+            hostConfigJson = hostConfigJson,
+            spec = StreamLaunchSpec(
+                streamId = MAIN_STREAM_ID,
+                displayMode = "main",
+                audioEnabled = true
+            )
+        )
+        if (ok) {
+            ensureSignalPumpRunning(context.applicationContext)
+        }
+        return ok
+    }
+
+    private fun sanitizeStreamId(raw: String): String {
+        return raw.replace(Regex("[^A-Za-z0-9_-]"), "").take(28)
+    }
+
+    private fun classifyStartError(errText: String): String {
+        val low = errText.lowercase()
+        return when {
+            low.contains("maximum ") || low.contains("max_streams") -> "max_streams_reached"
+            low.contains("shizuku or root") || low.contains("turbo") -> "turbo_required"
+            low.contains("codec") || low.contains("encoder") || low.contains("mediacodec") || low.contains("surface") -> "encoder_init_failed"
+            else -> "server_start_failed"
+        }
+    }
+
+    private fun emitVirtualDisplayError(
+        targetClientId: String,
+        streamId: String,
+        appPackage: String,
+        errorCode: String,
+        reason: String
+    ) {
+        if (targetClientId.isBlank()) return
+        val parentDevId = try {
+            JSONObject(baseHostConfigJson).optString("deviceId", "")
+        } catch (_: Throwable) {
+            ""
+        }
+        val payload = JSONObject().apply {
+            put("type", "virtual_display_error")
+            put("target_device_id", targetClientId)
+            if (parentDevId.isNotEmpty()) put("parent_host_device_id", parentDevId)
+            if (streamId.isNotEmpty()) put("stream_id", streamId)
+            if (appPackage.isNotEmpty()) put("app_package", appPackage)
+            put("error", errorCode)
+            put("reason", reason.take(160))
+        }
+        ScreenStreamMultiHostBridge.sendHostSignalJson(payload.toString())
+    }
+
+    private fun emitVirtualDisplayClosed(
+        targetClientId: String,
+        streamId: String,
+        appPackage: String,
+        reason: String
+    ) {
+        val parentDevId = try {
+            JSONObject(baseHostConfigJson).optString("deviceId", "")
+        } catch (_: Throwable) {
+            ""
+        }
+        if (targetClientId.isBlank()) return
+        val payload = JSONObject().apply {
+            put("type", "virtual_display_closed")
+            put("target_device_id", targetClientId)
+            if (parentDevId.isNotEmpty()) put("parent_host_device_id", parentDevId)
+            put("stream_id", streamId)
+            if (appPackage.isNotEmpty()) put("app_package", appPackage)
+            put("reason", reason.take(120))
+        }
+        ScreenStreamMultiHostBridge.sendHostSignalJson(payload.toString())
+    }
+
+    private fun ensureSignalPumpRunning(context: Context) {
+        if (!signalPumpRunning.compareAndSet(false, true)) return
+        val ctx = context.applicationContext
+        signalPumpThread = Thread({
+            while (signalPumpRunning.get()) {
+                val raw = ScreenStreamMultiHostBridge.pollHostSignalEvent()
+                if (raw.isNullOrBlank()) {
+                    SystemClock.sleep(25L)
+                    continue
+                }
+                try {
+                    handleHostSignalEvent(ctx, JSONObject(raw))
+                } catch (_: Throwable) {
+                }
+            }
+        }, "MyServer-HostSigPump").apply {
+            isDaemon = true
+            start()
+        }
+    }
+
+    private fun stopSignalPump() {
+        signalPumpRunning.set(false)
+        try { signalPumpThread?.join(200L) } catch (_: Throwable) {}
+        signalPumpThread = null
+    }
+
+    private fun handleHostSignalEvent(context: Context, obj: JSONObject) {
+        val msgType = obj.optString("type").lowercase()
+        val fromDevId = obj.optString("from_device_id", "").trim()
+        when (msgType) {
+            "app_catalog_request" -> {
+                if (fromDevId.isEmpty()) return
+                val parentDevId = try {
+                    JSONObject(baseHostConfigJson).optString("deviceId", "")
+                } catch (_: Throwable) {
+                    ""
+                }
+                val reqId = obj.optString("request_id", "").take(64)
+                val includeIcons = obj.optBoolean("include_icons", false)
+                val forceRefresh = obj.optBoolean("force_refresh", false)
+                val offset = obj.optInt("offset", 0)
+                val limit = obj.optInt("limit", if (includeIcons) 10 else 200)
+                val pkgs = ArrayList<String>()
+                val pkgArr = obj.optJSONArray("packages")
+                if (pkgArr != null) {
+                    for (i in 0 until minOf(pkgArr.length(), 36)) {
+                        val p = pkgArr.optString(i, "").trim()
+                        if (p.isNotEmpty()) pkgs.add(p)
+                    }
+                }
+                Thread({
+                    val responses = AndroidAppCatalog.buildCatalogResponses(
+                        context = context,
+                        targetDeviceId = fromDevId,
+                        parentHostDeviceId = parentDevId,
+                        requestId = reqId,
+                        includeIcons = includeIcons,
+                        requestedPackages = pkgs,
+                        offset = offset,
+                        limit = limit,
+                        forceRefresh = forceRefresh
+                    )
+                    for (resp in responses) {
+                        ScreenStreamMultiHostBridge.sendHostSignalJson(resp.toString())
+                    }
+                }, "MyServer-AppCat").apply {
+                    isDaemon = true
+                    start()
+                }
+            }
+            "virtual_display_request" -> {
+                val appPkg = obj.optString("app_package", "").trim()
+                val reqStreamId = sanitizeStreamId(obj.optString("stream_id", ""))
+                val streamId = if (reqStreamId.isEmpty() || reqStreamId == MAIN_STREAM_ID) {
+                    "app_" + appPkg.replace(Regex("[^A-Za-z0-9]"), "").takeLast(18).ifEmpty { "v" }
+                } else {
+                    reqStreamId
+                }
+                if (!PrivilegedBridge.isShizukuAuthorized() && !PrivilegedBridge.isRootAvailable()) {
+                    emitVirtualDisplayError(
+                        fromDevId,
+                        streamId,
+                        appPkg,
+                        "turbo_required",
+                        "Multi-window virtual display requires Mode Turbo (Shizuku or Root)."
+                    )
+                    return
+                }
+                if (!AndroidAppCatalog.isValidPackageName(appPkg) || appPkg == context.packageName) {
+                    emitVirtualDisplayError(
+                        fromDevId,
+                        streamId,
+                        appPkg,
+                        "invalid_package",
+                        "Invalid or disallowed Android app package."
+                    )
+                    return
+                }
+                val appLabel = obj.optString("app_label", "").trim().take(64).ifEmpty {
+                    AndroidAppCatalog.listLaunchableApps(context)
+                        .firstOrNull { it.packageName == appPkg }?.label
+                        ?: appPkg.substringAfterLast('.')
+                }
+                val baseObj = try {
+                    JSONObject(baseHostConfigJson)
+                } catch (_: Throwable) {
+                    emitVirtualDisplayError(
+                        fromDevId,
+                        streamId,
+                        appPkg,
+                        "server_start_failed",
+                        "Host config unavailable. Restart Remote Phone host."
+                    )
+                    return
+                }
+                val parentDevId = baseObj.optString("deviceId", "")
+                val existing = sessions.values.firstOrNull {
+                    it.isRunning() && it.spec.displayMode == "virtual" && it.spec.appPackage == appPkg
+                }
+                if (existing != null) {
+                    val safeSid = sanitizeStreamId(existing.streamId)
+                    val effHostId = buildEffectiveHostDeviceId(parentDevId, safeSid)
+                    val ready = JSONObject().apply {
+                        put("type", "virtual_display_ready")
+                        put("target_device_id", fromDevId)
+                        put("stream_id", existing.streamId)
+                        put("host_device_id", effHostId)
+                        put("parent_host_device_id", parentDevId)
+                        put("app_package", appPkg)
+                        put("app_label", existing.spec.appLabel ?: appLabel)
+                        put("audio_enabled", existing.spec.audioEnabled)
+                    }
+                    ScreenStreamMultiHostBridge.sendHostSignalJson(ready.toString())
+                    return
+                }
+
+                val width = obj.optInt("width", 720).coerceIn(320, 1920)
+                val height = obj.optInt("height", 1280).coerceIn(320, 1920)
+                val dpi = obj.optInt("dpi", 320).coerceIn(120, 640)
+                val audioEnabled = obj.optBoolean("audio_enabled", false)
+                val forceStop = obj.optBoolean("force_stop", true)
+                val sysDeco = obj.optBoolean("system_decorations", false)
+                val desktopMode = obj.optBoolean("desktop_mode", false)
+                val imePolicy = obj.optString("ime_policy", "local")
+                val safeVd = appLabel.replace(Regex("[^A-Za-z0-9_-]"), "").take(20).ifEmpty { "MyServerApp" }
+
+                val virtCfg = JSONObject(baseObj.toString()).apply {
+                    put("streamId", streamId)
+                    put("displayMode", "virtual")
+                    put("appPackage", appPkg)
+                    put("appLabel", appLabel)
+                    put("audioEnabled", audioEnabled)
+                    put("requestClientId", fromDevId)
+                }
+                val started = startAppStream(
+                    context = context,
+                    streamId = streamId,
+                    hostConfigJson = virtCfg.toString(),
+                    appPackage = appPkg,
+                    appLabel = appLabel,
+                    requestClientId = fromDevId,
+                    width = width,
+                    height = height,
+                    dpi = dpi,
+                    audioEnabled = audioEnabled,
+                    forceStop = forceStop,
+                    systemDecorations = sysDeco,
+                    desktopMode = desktopMode,
+                    imePolicy = imePolicy,
+                    vdName = safeVd
+                )
+                if (!started) {
+                    val errText = lastError.ifEmpty { "Failed to start virtual display." }
+                    emitVirtualDisplayError(
+                        fromDevId,
+                        streamId,
+                        appPkg,
+                        classifyStartError(errText),
+                        errText
+                    )
+                }
+            }
+            "virtual_display_close" -> {
+                val reqStreamId = sanitizeStreamId(obj.optString("stream_id", ""))
+                val reqPkg = obj.optString("app_package", "").trim()
+                val targetInst = when {
+                    reqStreamId.isNotEmpty() && reqStreamId != MAIN_STREAM_ID -> sessions[reqStreamId]
+                    reqPkg.isNotEmpty() -> sessions.values.firstOrNull {
+                        it.spec.displayMode == "virtual" && it.spec.appPackage == reqPkg
+                    }
+                    else -> null
+                }
+                if (targetInst != null && targetInst.streamId != MAIN_STREAM_ID) {
+                    val clientToNotify = targetInst.spec.requestClientId ?: fromDevId
+                    val pkg = targetInst.spec.appPackage.orEmpty()
+                    val sid = targetInst.streamId
+                    stopStream(sid)
+                    emitVirtualDisplayClosed(clientToNotify, sid, pkg, obj.optString("reason", "viewer_closed"))
+                }
+            }
+            "virtual_stop_self" -> {
+                val reqStreamId = sanitizeStreamId(obj.optString("stream_id", ""))
+                if (reqStreamId.isNotEmpty() && reqStreamId != MAIN_STREAM_ID) {
+                    val inst = sessions[reqStreamId]
+                    val clientToNotify = inst?.spec?.requestClientId.orEmpty()
+                    val pkg = inst?.spec?.appPackage.orEmpty()
+                    stopStream(reqStreamId)
+                    if (clientToNotify.isNotEmpty()) {
+                        emitVirtualDisplayClosed(clientToNotify, reqStreamId, pkg, obj.optString("reason", "viewer_closed"))
+                    }
+                }
+            }
+        }
+    }
+
+    private fun buildEffectiveHostDeviceId(baseDeviceId: String, streamId: String): String {
+        val sid = sanitizeStreamId(streamId)
+        if (sid.isEmpty() || sid == MAIN_STREAM_ID) return baseDeviceId.trim().take(80)
+        val suffix = "_s_$sid"
+        val maxBase = (80 - suffix.length).coerceAtLeast(0)
+        return baseDeviceId.trim().take(maxBase) + suffix
+    }
+
+    fun startAppStream(
+        context: Context,
+        streamId: String,
+        hostConfigJson: String,
+        appPackage: String,
+        appLabel: String? = null,
+        requestClientId: String? = null,
+        width: Int = 720,
+        height: Int = 1280,
+        dpi: Int = 320,
+        audioEnabled: Boolean = false,
+        forceStop: Boolean = true,
+        systemDecorations: Boolean = false,
+        desktopMode: Boolean = false,
+        imePolicy: String = "local",
+        vdName: String = "MyServerApp"
+    ): Boolean {
+        val safeId = sanitizeStreamId(streamId)
+        if (safeId.isEmpty() || safeId == MAIN_STREAM_ID) {
+            lastError = "Invalid virtual stream ID"
+            return false
+        }
+        if (!AndroidAppCatalog.isValidPackageName(appPackage)) {
+            lastError = "Invalid Android app package"
+            return false
+        }
+        return startStream(
+            context = context,
+            hostConfigJson = hostConfigJson,
+            spec = StreamLaunchSpec(
+                streamId = safeId,
+                displayMode = "virtual",
+                appPackage = appPackage,
+                appLabel = appLabel,
+                requestClientId = requestClientId,
+                width = width,
+                height = height,
+                dpi = dpi,
+                audioEnabled = audioEnabled,
+                forceStop = forceStop,
+                systemDecorations = systemDecorations,
+                desktopMode = desktopMode,
+                imePolicy = imePolicy,
+                vdName = vdName
+            )
+        )
+    }
+
+    fun startStream(context: Context, hostConfigJson: String, spec: StreamLaunchSpec): Boolean {
+        val existing = sessions[spec.streamId]
+        if (existing != null && existing.isRunning()) {
+            return true
+        }
+        if (activeCount() >= MAX_CONCURRENT_STREAMS) {
+            lastError = "Maximum $MAX_CONCURRENT_STREAMS concurrent screens reached"
+            notifyStateChanged()
+            return false
+        }
+        val execMode = when {
+            PrivilegedBridge.isShizukuAuthorized() -> PrivilegedBridge.MODE_SHIZUKU
+            PrivilegedBridge.isRootAvailable() -> PrivilegedBridge.MODE_ROOT
+            else -> {
+                lastError = "Shizuku or Root required for Turbo mode"
+                return false
+            }
+        }
+        val serverPath = extractAndVerifyServerJar(context, execMode) ?: return false
+        appContext = context.applicationContext
+        lastError = ""
+
+        val instance = ScrcpyHostInstance(
+            streamId = spec.streamId,
+            spec = spec,
+            onTerminated = { endedId ->
+                sessions.remove(endedId)
+                val ctx = appContext
+                if (activeCount() == 0 && ctx != null) {
+                    appContext = null
+                    stopSignalPump()
+                    TurboScreenHostService.stop(ctx)
+                } else if (ctx != null) {
+                    TurboScreenHostService.refresh(ctx)
+                }
+            },
+            onChange = {
+                appContext?.let { TurboScreenHostService.refresh(it) }
+                notifyStateChanged()
+            },
+            onStartupFailure = { failedSpec, errText ->
+                val clientId = failedSpec.requestClientId.orEmpty()
+                val pkg = failedSpec.appPackage.orEmpty()
+                if (clientId.isNotEmpty()) {
+                    emitVirtualDisplayError(
+                        clientId,
+                        failedSpec.streamId,
+                        pkg,
+                        classifyStartError(errText),
+                        errText
+                    )
+                }
+            }
+        )
+        sessions[spec.streamId] = instance
+        appContext?.let { TurboScreenHostService.start(it) }
+
+        val started = instance.start(context, execMode, serverPath, hostConfigJson)
+        if (!started) {
+            sessions.remove(spec.streamId)
+            lastError = instance.lastError
+            val ctx = appContext
+            if (activeCount() == 0 && ctx != null) {
+                appContext = null
+                TurboScreenHostService.stop(ctx)
+            }
+            notifyStateChanged()
+            return false
+        }
+        notifyStateChanged()
+        return true
+    }
+
+    fun setPrivacyPaused(streamId: String, paused: Boolean) {
+        val inst = sessions[streamId] ?: return
+        inst.setPrivacyPaused(paused)
+        if (streamId == MAIN_STREAM_ID) {
+            ScreenStreamHostBridge.setPrivacyPaused(paused)
+        } else {
+            ScreenStreamMultiHostBridge.setStreamPrivacyPaused(streamId, paused)
+        }
+        appContext?.let { TurboScreenHostService.refresh(it) }
+        notifyStateChanged()
+    }
+
+    fun setPrivacyPausedAll(paused: Boolean) {
+        for ((id, inst) in sessions) {
+            inst.setPrivacyPaused(paused)
+            if (id == MAIN_STREAM_ID) {
+                ScreenStreamHostBridge.setPrivacyPaused(paused)
+            } else {
+                ScreenStreamMultiHostBridge.setStreamPrivacyPaused(id, paused)
+            }
+        }
+        appContext?.let { TurboScreenHostService.refresh(it) }
+        notifyStateChanged()
+    }
+
+    fun stopStream(streamId: String, fromService: Boolean = false) {
+        val inst = sessions.remove(streamId)
+        inst?.stop()
+        if (!fromService && activeCount() == 0) {
+            stopSignalPump()
+            val ctx = appContext
+            appContext = null
+            if (ctx != null) {
+                TurboScreenHostService.stop(ctx)
+            }
+        }
+        notifyStateChanged()
+    }
+
+    fun stopAll(fromService: Boolean = false) {
+        stopSignalPump()
+        val ctx = appContext
+        if (fromService) {
+            appContext = null
+        }
+        val all = sessions.values.toList()
+        sessions.clear()
+        for (inst in all) {
+            inst.stop()
+        }
+        ScreenStreamMultiHostBridge.stopAllHostStreams()
+        appContext = null
+        if (!fromService && ctx != null) {
+            TurboScreenHostService.stop(ctx)
+        }
+        notifyStateChanged()
+    }
+
+    fun getStatusJson(): String {
+        val arr = JSONArray()
+        for (inst in sessions.values) {
+            arr.put(inst.toStatusJson())
+        }
+        return arr.toString()
+    }
+
+    private fun notifyStateChanged() {
+        try { onStateChanged?.invoke() } catch (_: Throwable) {}
+    }
+
+    internal fun scancodeToHidModBit(scancode: Int, extended: Boolean): Int {
+        return when {
+            !extended && scancode == 0x1D -> 1 shl 0
+            !extended && scancode == 0x2A -> 1 shl 1
+            !extended && scancode == 0x38 -> 1 shl 2
+            extended && scancode == 0x5B -> 1 shl 3
+            extended && scancode == 0x1D -> 1 shl 4
+            !extended && scancode == 0x36 -> 1 shl 5
+            extended && scancode == 0x38 -> 1 shl 6
+            extended && scancode == 0x5C -> 1 shl 7
+            else -> 0
+        }
+    }
+
+    internal fun mapScancodeToHidUsage(scancode: Int, extended: Boolean): Int {
         if (extended) {
             return when (scancode) {
+                0x1C -> 0x58
+                0x35 -> 0x54
+                0x37 -> 0x46
+                0x45 -> 0x48
+                0x47 -> 0x4A
+                0x48 -> 0x52
+                0x49 -> 0x4B
+                0x4B -> 0x50
+                0x4D -> 0x4F
+                0x4F -> 0x4D
+                0x50 -> 0x51
+                0x51 -> 0x4E
+                0x52 -> 0x49
+                0x53 -> 0x4C
+                0x5D -> 0x65
+                else -> 0
+            }
+        }
+        return when (scancode) {
+            0x01 -> 0x29
+            0x02 -> 0x1E
+            0x03 -> 0x1F
+            0x04 -> 0x20
+            0x05 -> 0x21
+            0x06 -> 0x22
+            0x07 -> 0x23
+            0x08 -> 0x24
+            0x09 -> 0x25
+            0x0A -> 0x26
+            0x0B -> 0x27
+            0x0C -> 0x2D
+            0x0D -> 0x2E
+            0x0E -> 0x2A
+            0x0F -> 0x2B
+            0x10 -> 0x14
+            0x11 -> 0x1A
+            0x12 -> 0x08
+            0x13 -> 0x15
+            0x14 -> 0x17
+            0x15 -> 0x1C
+            0x16 -> 0x18
+            0x17 -> 0x0C
+            0x18 -> 0x12
+            0x19 -> 0x13
+            0x1A -> 0x2F
+            0x1B -> 0x30
+            0x1C -> 0x28
+            0x1E -> 0x04
+            0x1F -> 0x16
+            0x20 -> 0x07
+            0x21 -> 0x09
+            0x22 -> 0x0A
+            0x23 -> 0x0B
+            0x24 -> 0x0D
+            0x25 -> 0x0E
+            0x26 -> 0x0F
+            0x27 -> 0x33
+            0x28 -> 0x34
+            0x29 -> 0x35
+            0x2B -> 0x31
+            0x2C -> 0x1D
+            0x2D -> 0x1B
+            0x2E -> 0x06
+            0x2F -> 0x19
+            0x30 -> 0x05
+            0x31 -> 0x11
+            0x32 -> 0x10
+            0x33 -> 0x36
+            0x34 -> 0x37
+            0x35 -> 0x38
+            0x37 -> 0x55
+            0x39 -> 0x2C
+            0x3A -> 0x39
+            0x3B -> 0x3A
+            0x3C -> 0x3B
+            0x3D -> 0x3C
+            0x3E -> 0x3D
+            0x3F -> 0x3E
+            0x40 -> 0x3F
+            0x41 -> 0x40
+            0x42 -> 0x41
+            0x43 -> 0x42
+            0x44 -> 0x43
+            0x45 -> 0x53
+            0x46 -> 0x47
+            0x47 -> 0x5F
+            0x48 -> 0x60
+            0x49 -> 0x61
+            0x4A -> 0x56
+            0x4B -> 0x5C
+            0x4C -> 0x5D
+            0x4D -> 0x5E
+            0x4E -> 0x57
+            0x4F -> 0x59
+            0x50 -> 0x5A
+            0x51 -> 0x5B
+            0x52 -> 0x62
+            0x53 -> 0x63
+            0x57 -> 0x44
+            0x58 -> 0x45
+            else -> 0
+        }
+    }
+
+    internal fun mapScancodeToAndroidKeyCode(scancode: Int, extended: Boolean): Int {
+        if (extended) {
+            return when (scancode) {
+                0x1C -> android.view.KeyEvent.KEYCODE_NUMPAD_ENTER
+                0x35 -> android.view.KeyEvent.KEYCODE_NUMPAD_DIVIDE
+                0x37 -> android.view.KeyEvent.KEYCODE_SYSRQ
+                0x45 -> android.view.KeyEvent.KEYCODE_BREAK
                 0x48 -> android.view.KeyEvent.KEYCODE_DPAD_UP
                 0x50 -> android.view.KeyEvent.KEYCODE_DPAD_DOWN
                 0x4B -> android.view.KeyEvent.KEYCODE_DPAD_LEFT
@@ -515,7 +1910,9 @@ object ScrcpyShizukuHost {
                 0x51 -> android.view.KeyEvent.KEYCODE_PAGE_DOWN
                 0x52 -> android.view.KeyEvent.KEYCODE_INSERT
                 0x53 -> android.view.KeyEvent.KEYCODE_FORWARD_DEL
-                0x5B, 0x5C -> android.view.KeyEvent.KEYCODE_HOME
+                0x5B -> android.view.KeyEvent.KEYCODE_META_LEFT
+                0x5C -> android.view.KeyEvent.KEYCODE_META_RIGHT
+                0x5D -> android.view.KeyEvent.KEYCODE_MENU
                 0x1D -> android.view.KeyEvent.KEYCODE_CTRL_RIGHT
                 0x38 -> android.view.KeyEvent.KEYCODE_ALT_RIGHT
                 else -> -1
@@ -576,203 +1973,97 @@ object ScrcpyShizukuHost {
             0x34 -> android.view.KeyEvent.KEYCODE_PERIOD
             0x35 -> android.view.KeyEvent.KEYCODE_SLASH
             0x36 -> android.view.KeyEvent.KEYCODE_SHIFT_RIGHT
+            0x37 -> android.view.KeyEvent.KEYCODE_NUMPAD_MULTIPLY
             0x38 -> android.view.KeyEvent.KEYCODE_ALT_LEFT
             0x39 -> android.view.KeyEvent.KEYCODE_SPACE
             0x3A -> android.view.KeyEvent.KEYCODE_CAPS_LOCK
+            0x3B -> android.view.KeyEvent.KEYCODE_F1
+            0x3C -> android.view.KeyEvent.KEYCODE_F2
+            0x3D -> android.view.KeyEvent.KEYCODE_F3
+            0x3E -> android.view.KeyEvent.KEYCODE_F4
+            0x3F -> android.view.KeyEvent.KEYCODE_F5
+            0x40 -> android.view.KeyEvent.KEYCODE_F6
+            0x41 -> android.view.KeyEvent.KEYCODE_F7
+            0x42 -> android.view.KeyEvent.KEYCODE_F8
+            0x43 -> android.view.KeyEvent.KEYCODE_F9
+            0x44 -> android.view.KeyEvent.KEYCODE_F10
+            0x45 -> android.view.KeyEvent.KEYCODE_NUM_LOCK
+            0x46 -> android.view.KeyEvent.KEYCODE_SCROLL_LOCK
+            0x47 -> android.view.KeyEvent.KEYCODE_NUMPAD_7
+            0x48 -> android.view.KeyEvent.KEYCODE_NUMPAD_8
+            0x49 -> android.view.KeyEvent.KEYCODE_NUMPAD_9
+            0x4A -> android.view.KeyEvent.KEYCODE_NUMPAD_SUBTRACT
+            0x4B -> android.view.KeyEvent.KEYCODE_NUMPAD_4
+            0x4C -> android.view.KeyEvent.KEYCODE_NUMPAD_5
+            0x4D -> android.view.KeyEvent.KEYCODE_NUMPAD_6
+            0x4E -> android.view.KeyEvent.KEYCODE_NUMPAD_ADD
+            0x4F -> android.view.KeyEvent.KEYCODE_NUMPAD_1
+            0x50 -> android.view.KeyEvent.KEYCODE_NUMPAD_2
+            0x51 -> android.view.KeyEvent.KEYCODE_NUMPAD_3
+            0x52 -> android.view.KeyEvent.KEYCODE_NUMPAD_0
+            0x53 -> android.view.KeyEvent.KEYCODE_NUMPAD_DOT
+            0x57 -> android.view.KeyEvent.KEYCODE_F11
+            0x58 -> android.view.KeyEvent.KEYCODE_F12
             else -> -1
         }
     }
+}
 
-    private fun startControlPump() {
-        inputThread = Thread({
-            while (running.get()) {
-                val raw = ScreenStreamHostBridge.pollInputEventJson()
-                if (raw.isNullOrBlank()) {
-                    SystemClock.sleep(6L)
-                    continue
-                }
-                try {
-                    val out = controlOut ?: continue
-                    val obj = org.json.JSONObject(raw)
-                    when (obj.optString("kind")) {
-                        "privacy_paused" -> {
-                            isPrivacyPaused = obj.optBoolean("paused", false)
-                            if (isPrivacyPaused && pointerPressed) {
-                                pointerPressed = false
-                                writeTouchEvent(out, android.view.MotionEvent.ACTION_UP, curPointerX, curPointerY, 0, 0, 0)
-                            }
-                            appContext?.let { TurboScreenHostService.refresh(it) }
-                            try { onStateChanged?.invoke() } catch (_: Throwable) {}
-                        }
-                        "request_keyframe" -> {
-                            val nowMs = SystemClock.elapsedRealtime()
-                            if (nowMs - lastResetVideoMs >= 2500L && (lastVideoFrameMs == 0L || nowMs - lastVideoFrameMs >= 1500L)) {
-                                lastResetVideoMs = nowMs
-                                synchronized(out) {
-                                    out.writeByte(SC_CONTROL_MSG_TYPE_RESET_VIDEO)
-                                    out.flush()
-                                }
-                            }
-                        }
-                        "move_abs" -> {
-                            curPointerX = obj.optDouble("x", 0.5).toFloat().coerceIn(0f, 1f)
-                            curPointerY = obj.optDouble("y", 0.5).toFloat().coerceIn(0f, 1f)
-                            if (pointerPressed) {
-                                writeTouchEvent(out, android.view.MotionEvent.ACTION_MOVE, curPointerX, curPointerY, 0xFFFF, 0, android.view.MotionEvent.BUTTON_PRIMARY)
-                            }
-                        }
-                        "mouse_btn" -> {
-                            val pressed = obj.optBoolean("pressed", false)
-                            val btn = obj.optInt("button", 0)
-                            if (btn == 1 && !pressed) {
-                                synchronized(out) {
-                                    out.writeByte(0)
-                                    out.writeByte(android.view.KeyEvent.ACTION_DOWN)
-                                    out.writeInt(android.view.KeyEvent.KEYCODE_BACK)
-                                    out.writeInt(0)
-                                    out.writeInt(0)
-                                    out.writeByte(0)
-                                    out.writeByte(android.view.KeyEvent.ACTION_UP)
-                                    out.writeInt(android.view.KeyEvent.KEYCODE_BACK)
-                                    out.writeInt(0)
-                                    out.writeInt(0)
-                                    out.flush()
-                                }
-                            } else {
-                                pointerPressed = pressed
-                                val action = if (pressed) android.view.MotionEvent.ACTION_DOWN else android.view.MotionEvent.ACTION_UP
-                                val pressure = if (pressed) 0xFFFF else 0
-                                val buttons = if (pressed) android.view.MotionEvent.BUTTON_PRIMARY else 0
-                                writeTouchEvent(out, action, curPointerX, curPointerY, pressure, android.view.MotionEvent.BUTTON_PRIMARY, buttons)
-                            }
-                        }
-                        "touch_point" -> {
-                            val tx = obj.optDouble("x", 0.5).toFloat().coerceIn(0f, 1f)
-                            val ty = obj.optDouble("y", 0.5).toFloat().coerceIn(0f, 1f)
-                            val tact = obj.optInt("action", 1)
-                            val mAction = when (tact) {
-                                0 -> android.view.MotionEvent.ACTION_DOWN
-                                2 -> android.view.MotionEvent.ACTION_UP
-                                3 -> android.view.MotionEvent.ACTION_CANCEL
-                                else -> android.view.MotionEvent.ACTION_MOVE
-                            }
-                            val pressure = if (tact == 2 || tact == 3) 0 else 0xFFFF
-                            writeTouchEvent(out, mAction, tx, ty, pressure, 0, if (pressure > 0) android.view.MotionEvent.BUTTON_PRIMARY else 0)
-                        }
-                        "scroll" -> {
-                            val dx = obj.optInt("dx", 0)
-                            val dy = obj.optInt("dy", 0)
-                            writeScrollEvent(out, curPointerX, curPointerY, dx, dy)
-                        }
-                        "key_scancode" -> {
-                            val sc = obj.optInt("scancode", 0)
-                            val ext = obj.optBoolean("extended", false)
-                            val pressed = obj.optBoolean("pressed", false)
-                            val keyCode = mapScancodeToAndroidKeyCode(sc, ext)
-                            if (keyCode > 0) {
-                                synchronized(out) {
-                                    out.writeByte(0) // SC_CONTROL_MSG_TYPE_INJECT_KEYCODE
-                                    out.writeByte(if (pressed) android.view.KeyEvent.ACTION_DOWN else android.view.KeyEvent.ACTION_UP)
-                                    out.writeInt(keyCode)
-                                    out.writeInt(0)
-                                    out.writeInt(0)
-                                    out.flush()
-                                }
-                            }
-                        }
-                        "unicode_text" -> {
-                            val text = obj.optString("text", "")
-                            if (text.isNotEmpty()) {
-                                val utf8 = text.toByteArray(Charsets.UTF_8)
-                                if (utf8.size <= 300) {
-                                    synchronized(out) {
-                                        out.writeByte(1) // SC_CONTROL_MSG_TYPE_INJECT_TEXT
-                                        out.writeInt(utf8.size)
-                                        out.write(utf8)
-                                        out.flush()
-                                    }
-                                }
-                            }
-                        }
-                        "release_all" -> {
-                            if (pointerPressed) {
-                                pointerPressed = false
-                                writeTouchEvent(out, android.view.MotionEvent.ACTION_UP, curPointerX, curPointerY, 0, 0, 0)
-                            }
-                        }
-                        "android_nav" -> {
-                            // Inject Android keycode via scrcpy control protocol (type 0 = INJECT_KEYCODE)
-                            val keyCode = when (obj.optInt("action", 0)) {
-                                0 -> android.view.KeyEvent.KEYCODE_BACK
-                                1 -> android.view.KeyEvent.KEYCODE_HOME
-                                2 -> android.view.KeyEvent.KEYCODE_APP_SWITCH
-                                3 -> android.view.KeyEvent.KEYCODE_VOLUME_UP
-                                4 -> android.view.KeyEvent.KEYCODE_VOLUME_DOWN
-                                5 -> android.view.KeyEvent.KEYCODE_POWER
-                                else -> -1
-                            }
-                            if (keyCode > 0) {
-                                synchronized(out) {
-                                    // ACTION_DOWN
-                                    out.writeByte(0)
-                                    out.writeByte(android.view.KeyEvent.ACTION_DOWN)
-                                    out.writeInt(keyCode)
-                                    out.writeInt(0)
-                                    out.writeInt(0)
-                                    // ACTION_UP
-                                    out.writeByte(0)
-                                    out.writeByte(android.view.KeyEvent.ACTION_UP)
-                                    out.writeInt(keyCode)
-                                    out.writeInt(0)
-                                    out.writeInt(0)
-                                    out.flush()
-                                }
-                            }
-                        }
-                    }
-                } catch (_: Throwable) {
-                }
-            }
-        }, "MyServer-ScrcpyInput").apply {
-            isDaemon = true
-            start()
-        }
+/**
+ * Backward-compatible facade for the primary `"main"` Turbo Mode screen host.
+ */
+object ScrcpyShizukuHost {
+    const val SCRCPY_VERSION = "5.2"
+    const val SCRCPY_ASSET_NAME = "scrcpy-server"
+    const val SCRCPY_SERVER_SHA256 = "24c077cb675b72adfa759e9d46a561585201a999fba172e196de85c71aae7e56"
+
+    var onStateChanged: (() -> Unit)?
+        get() = ScrcpySessionManager.onStateChanged
+        set(value) { ScrcpySessionManager.onStateChanged = value }
+
+    val activeMode: String
+        get() = ScrcpySessionManager.getInstance(ScrcpySessionManager.MAIN_STREAM_ID)?.activeMode ?: "none"
+
+    val activeScid: String
+        get() = ScrcpySessionManager.getInstance(ScrcpySessionManager.MAIN_STREAM_ID)?.activeScid ?: ""
+
+    val keyboardMode: String
+        get() = ScrcpySessionManager.getInstance(ScrcpySessionManager.MAIN_STREAM_ID)?.keyboardMode ?: "idle"
+
+    val audioStatus: String
+        get() = ScrcpySessionManager.getInstance(ScrcpySessionManager.MAIN_STREAM_ID)?.audioStatus ?: "idle"
+
+    val controlStatus: String
+        get() = ScrcpySessionManager.getInstance(ScrcpySessionManager.MAIN_STREAM_ID)?.controlStatus ?: "idle"
+
+    val audioError: String
+        get() = ScrcpySessionManager.getInstance(ScrcpySessionManager.MAIN_STREAM_ID)?.audioError ?: ""
+
+    val controlError: String
+        get() = ScrcpySessionManager.getInstance(ScrcpySessionManager.MAIN_STREAM_ID)?.controlError ?: ""
+
+    val lastError: String
+        get() = ScrcpySessionManager.getInstance(ScrcpySessionManager.MAIN_STREAM_ID)?.lastError
+            ?.ifEmpty { ScrcpySessionManager.lastError } ?: ScrcpySessionManager.lastError
+
+    val isPrivacyPaused: Boolean
+        get() = ScrcpySessionManager.getInstance(ScrcpySessionManager.MAIN_STREAM_ID)?.isPrivacyPaused ?: false
+
+    fun isTurboAvailable(): Boolean {
+        return PrivilegedBridge.isShizukuAuthorized() || PrivilegedBridge.isRootAvailable()
+    }
+
+    fun isRunning(): Boolean = ScrcpySessionManager.getInstance(ScrcpySessionManager.MAIN_STREAM_ID)?.isRunning() ?: false
+
+    fun setPrivacyPaused(paused: Boolean) {
+        ScrcpySessionManager.setPrivacyPaused(ScrcpySessionManager.MAIN_STREAM_ID, paused)
+    }
+
+    fun start(context: Context, hostConfigJson: String): Boolean {
+        return ScrcpySessionManager.startMain(context, hostConfigJson)
     }
 
     fun stop(fromService: Boolean = false) {
-        if (!running.getAndSet(false)) return
-        val ctx = appContext
-        appContext = null
-        activeMode = "none"
-        activeScid = ""
-        audioStatus = "idle"
-        controlStatus = "idle"
-        isPrivacyPaused = false
-        pointerPressed = false
-        try { serverProc?.destroyForcibly() } catch (_: Throwable) {}
-        serverProc = null
-        try { controlSocket?.close() } catch (_: Throwable) {}
-        controlSocket = null
-        controlOut = null
-        try { audioSocket?.close() } catch (_: Throwable) {}
-        audioSocket = null
-        try { videoSocket?.close() } catch (_: Throwable) {}
-        videoSocket = null
-        ScreenStreamHostBridge.stopHost()
-        if (!fromService && ctx != null) {
-            TurboScreenHostService.stop(ctx)
-        }
-        try { onStateChanged?.invoke() } catch (_: Throwable) {}
-        try {
-            readerThread?.join(200L)
-            stdoutThread?.join(150L)
-            audioThread?.join(200L)
-            inputThread?.join(200L)
-        } catch (_: Throwable) {
-        }
-        readerThread = null
-        stdoutThread = null
-        audioThread = null
-        inputThread = null
+        ScrcpySessionManager.stopStream(ScrcpySessionManager.MAIN_STREAM_ID, fromService = fromService)
     }
 }
