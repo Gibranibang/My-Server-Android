@@ -13,6 +13,7 @@ import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
 import androidx.core.app.NotificationCompat
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Foreground Service (`specialUse`, `targetSdk=35`) that keeps Turbo Mode
@@ -30,11 +31,19 @@ class TurboScreenHostService : Service() {
         const val ACTION_REFRESH = "com.algithaproject.myserver.TURBO_HOST_REFRESH"
         const val ACTION_TOGGLE_PRIVACY = "com.algithaproject.myserver.TURBO_HOST_PRIVACY"
 
+        private const val EXTRA_GENERATION = "extra_generation"
+        private const val EXTRA_FROM_USER = "extra_from_user"
         private const val CHANNEL_ID = "myserver_screen_host"
         private const val NOTIF_ID = 4921
         private const val WAKELOCK_TAG = "MyServer:TurboScreenHostCpu"
         private const val WIFILOCK_TAG = "MyServer:TurboScreenHostWifi"
         private const val WAKELOCK_TIMEOUT_MS = 6L * 60L * 60L * 1000L
+
+        private val generationSeq = AtomicLong(0L)
+
+        @Volatile
+        var activeGeneration: Long = 0L
+            private set
 
         @Volatile
         var isRunning: Boolean = false
@@ -42,9 +51,12 @@ class TurboScreenHostService : Service() {
 
         fun start(context: Context) {
             val appCtx = context.applicationContext
+            val gen = generationSeq.incrementAndGet()
+            activeGeneration = gen
             try {
                 val intent = Intent(appCtx, TurboScreenHostService::class.java).apply {
                     action = ACTION_START
+                    putExtra(EXTRA_GENERATION, gen)
                 }
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                     appCtx.startForegroundService(intent)
@@ -68,11 +80,14 @@ class TurboScreenHostService : Service() {
         }
 
         fun stop(context: Context) {
-            if (!isRunning) return
+            val stopGen = activeGeneration
+            if (!isRunning && stopGen == 0L) return
             val appCtx = context.applicationContext
             try {
                 val intent = Intent(appCtx, TurboScreenHostService::class.java).apply {
                     action = ACTION_STOP
+                    putExtra(EXTRA_GENERATION, stopGen)
+                    putExtra(EXTRA_FROM_USER, false)
                 }
                 appCtx.startService(intent)
             } catch (_: Throwable) {
@@ -86,6 +101,7 @@ class TurboScreenHostService : Service() {
 
     private var wakeLock: PowerManager.WakeLock? = null
     private var wifiLock: WifiManager.WifiLock? = null
+    private var serviceGeneration: Long = 0L
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -97,10 +113,23 @@ class TurboScreenHostService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_STOP -> {
-                if (ScrcpySessionManager.activeCount() > 0) {
-                    ScrcpySessionManager.stopAll(fromService = true)
+                val fromUser = intent.getBooleanExtra(EXTRA_FROM_USER, false)
+                val intentGen = intent.getLongExtra(EXTRA_GENERATION, 0L)
+                // Guard against stale async ACTION_STOP intents killing a newly started session.
+                if (!fromUser && intentGen != 0L && intentGen != activeGeneration) {
+                    return if (activeGeneration != 0L && ScrcpySessionManager.activeCount() > 0) {
+                        START_STICKY
+                    } else {
+                        START_NOT_STICKY
+                    }
                 }
-                shutdownService()
+                if (fromUser && ScrcpySessionManager.activeCount() > 0) {
+                    ScrcpySessionManager.stopAll(fromService = true, reason = "notification_stop")
+                }
+                if (ScrcpySessionManager.activeCount() == 0) {
+                    activeGeneration = 0L
+                    shutdownService()
+                }
                 return START_NOT_STICKY
             }
             ACTION_TOGGLE_PRIVACY -> {
@@ -115,7 +144,28 @@ class TurboScreenHostService : Service() {
                 }
                 return START_STICKY
             }
-            ACTION_START, null -> {
+            ACTION_START -> {
+                val intentGen = intent.getLongExtra(EXTRA_GENERATION, 0L)
+                if (intentGen > 0L) {
+                    serviceGeneration = intentGen
+                    if (intentGen > activeGeneration) {
+                        activeGeneration = intentGen
+                    }
+                } else if (serviceGeneration == 0L) {
+                    serviceGeneration = activeGeneration
+                }
+                startForegroundContract()
+                isRunning = true
+                acquireWakeLock()
+                acquireWifiLock()
+                updateNotification()
+                return START_STICKY
+            }
+            null -> {
+                if (ScrcpySessionManager.activeCount() == 0) {
+                    shutdownService()
+                    return START_NOT_STICKY
+                }
                 startForegroundContract()
                 isRunning = true
                 acquireWakeLock()
@@ -175,6 +225,7 @@ class TurboScreenHostService : Service() {
         )
         val stopIntent = Intent(this, TurboScreenHostService::class.java).apply {
             action = ACTION_STOP
+            putExtra(EXTRA_FROM_USER, true)
         }
         val stopPi = PendingIntent.getService(
             this,
@@ -292,13 +343,15 @@ class TurboScreenHostService : Service() {
     }
 
     override fun onDestroy() {
-        if (isRunning) {
+        releaseWifiLock()
+        releaseWakeLock()
+        val isCurrentGen = serviceGeneration != 0L && serviceGeneration == activeGeneration
+        if (isCurrentGen) {
             isRunning = false
-            releaseWifiLock()
-            releaseWakeLock()
-        }
-        if (ScrcpySessionManager.activeCount() > 0) {
-            ScrcpySessionManager.stopAll(fromService = true)
+            activeGeneration = 0L
+            if (ScrcpySessionManager.activeCount() > 0) {
+                ScrcpySessionManager.stopAll(fromService = true, reason = "service_destroy")
+            }
         }
         super.onDestroy()
     }

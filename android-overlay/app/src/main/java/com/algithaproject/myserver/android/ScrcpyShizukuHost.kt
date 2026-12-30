@@ -13,7 +13,9 @@ import java.io.FileOutputStream
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * JNI bridge for secondary/virtual Android host streams (`screen-viewer-*`).
@@ -187,12 +189,13 @@ data class StreamLaunchSpec(
 class ScrcpyHostInstance(
     val streamId: String,
     val spec: StreamLaunchSpec,
-    private val onTerminated: (String) -> Unit,
+    private val onTerminated: (String, ScrcpyHostInstance) -> Unit,
     private val onChange: () -> Unit,
     private val onStartupFailure: ((StreamLaunchSpec, String) -> Unit)? = null
 ) {
     private val isMain: Boolean = streamId == ScrcpySessionManager.MAIN_STREAM_ID
     private val running = AtomicBoolean(false)
+    private val instanceRunId = AtomicLong(0L)
     private val startupFailureReported = AtomicBoolean(false)
     private val appLaunched = AtomicBoolean(false)
     private var appContext: Context? = null
@@ -253,6 +256,10 @@ class ScrcpyHostInstance(
 
     @Volatile
     var lastError: String = ""
+        private set
+
+    @Volatile
+    var lastStopReason: String = ""
         private set
 
     @Volatile
@@ -487,6 +494,7 @@ class ScrcpyHostInstance(
             return false
         }
         lastError = ""
+        lastStopReason = ""
         lastStdoutLine = ""
         audioError = ""
         controlError = ""
@@ -543,6 +551,7 @@ class ScrcpyHostInstance(
             append(" scid=").append(sessionScid)
         }
 
+        val myRunId = instanceRunId.incrementAndGet()
         running.set(true)
         activeMode = execMode
         isPrivacyPaused = false
@@ -590,7 +599,7 @@ class ScrcpyHostInstance(
             try {
                 val errOut = proc.errorStream.bufferedReader().readText().trim()
                 val code = proc.waitFor()
-                if (running.get()) {
+                if (running.get() && instanceRunId.get() == myRunId) {
                     lastError = if (errOut.isNotEmpty()) {
                         errOut.lineSequence().lastOrNull()?.take(180) ?: "scrcpy-server exited ($code)"
                     } else if (lastStdoutLine.isNotEmpty()) {
@@ -600,12 +609,12 @@ class ScrcpyHostInstance(
                     }
                 }
             } catch (t: Throwable) {
-                if (running.get() && lastError.isEmpty()) {
+                if (running.get() && instanceRunId.get() == myRunId && lastError.isEmpty()) {
                     lastError = "scrcpy-server error: ${t.message ?: t.javaClass.simpleName}"
                 }
             } finally {
-                if (running.get()) {
-                    stop()
+                if (running.get() && instanceRunId.get() == myRunId) {
+                    stop("scrcpy_proc_exit")
                 }
             }
         }, "MyServer-ScrcpyProc-$streamId").apply {
@@ -614,7 +623,7 @@ class ScrcpyHostInstance(
         }
 
         readerThread = Thread({
-            connectAndPumpVideo(socketName, probeUhid)
+            connectAndPumpVideo(socketName, probeUhid, myRunId)
         }, "MyServer-ScrcpyVid-$streamId").apply {
             isDaemon = true
             start()
@@ -623,10 +632,10 @@ class ScrcpyHostInstance(
         return true
     }
 
-    private fun connectAndPumpVideo(socketName: String, enableUhidKeyboard: Boolean) {
+    private fun connectAndPumpVideo(socketName: String, enableUhidKeyboard: Boolean, myRunId: Long) {
         var connected = false
         for (attempt in 0 until 40) {
-            if (!running.get()) return
+            if (!running.get() || instanceRunId.get() != myRunId) return
             try {
                 val vs = LocalSocket()
                 vs.connect(LocalSocketAddress(socketName, LocalSocketAddress.Namespace.ABSTRACT))
@@ -638,8 +647,9 @@ class ScrcpyHostInstance(
             }
         }
         if (!connected) {
+            if (instanceRunId.get() != myRunId) return
             if (lastError.isEmpty()) lastError = "scrcpy-server LocalSocket timed out ($socketName)"
-            stop()
+            stop("socket_timeout")
             return
         }
 
@@ -751,11 +761,11 @@ class ScrcpyHostInstance(
                 }
             }
         } catch (t: Throwable) {
-            if (running.get() && lastError.isEmpty()) {
+            if (running.get() && instanceRunId.get() == myRunId && lastError.isEmpty()) {
                 lastError = "video stream closed: ${t.message ?: t.javaClass.simpleName}"
             }
         } finally {
-            if (running.get()) stop()
+            if (running.get() && instanceRunId.get() == myRunId) stop("video_stream_closed")
         }
     }
 
@@ -1100,8 +1110,10 @@ class ScrcpyHostInstance(
         }
     }
 
-    fun stop() {
+    fun stop(reason: String = "manual_stop") {
         if (!running.getAndSet(false)) return
+        lastStopReason = reason
+        instanceRunId.incrementAndGet()
         appContext = null
         activeMode = "none"
         activeScid = ""
@@ -1138,7 +1150,7 @@ class ScrcpyHostInstance(
                 try { onStartupFailure?.invoke(spec, lastError) } catch (_: Throwable) {}
             }
         }
-        onTerminated(streamId)
+        onTerminated(streamId, this)
         try { onChange() } catch (_: Throwable) {}
         try {
             readerThread?.join(200L)
@@ -1207,12 +1219,60 @@ object ScrcpySessionManager {
         private set
 
     @Volatile
+    var lastStopReason: String = ""
+        private set
+
+    @Volatile
     var onStateChanged: (() -> Unit)? = null
 
     internal fun generateScidHex(): String {
         val positive = secureRandom.nextInt() and 0x7FFFFFFF
         val nonZero = if (positive == 0) 1 else positive
         return String.format("%08x", nonZero)
+    }
+
+    private fun writeJarViaPrivilegedStdin(execMode: String, sourceFile: File, tmpPath: String): Boolean {
+        var proc: Process? = null
+        return try {
+            proc = PrivilegedBridge.spawnPrivilegedProcess(
+                execMode,
+                "rm -f '$tmpPath' && cat > '$tmpPath' && chmod 0444 '$tmpPath'"
+            ) ?: return false
+            val p = proc
+            Thread({
+                try {
+                    p.inputStream.use { input ->
+                        val buf = ByteArray(1024)
+                        while (input.read(buf) != -1) {}
+                    }
+                } catch (_: Throwable) {}
+            }, "MyServer-JarOut").apply { isDaemon = true; start() }
+            Thread({
+                try {
+                    p.errorStream.use { input ->
+                        val buf = ByteArray(1024)
+                        while (input.read(buf) != -1) {}
+                    }
+                } catch (_: Throwable) {}
+            }, "MyServer-JarErr").apply { isDaemon = true; start() }
+            sourceFile.inputStream().use { input ->
+                p.outputStream.use { output ->
+                    input.copyTo(output)
+                    output.flush()
+                }
+            }
+            val finished = p.waitFor(5000L, TimeUnit.MILLISECONDS)
+            if (!finished) {
+                p.destroyForcibly()
+                false
+            } else {
+                p.exitValue() == 0
+            }
+        } catch (_: Throwable) {
+            false
+        } finally {
+            try { proc?.destroy() } catch (_: Throwable) {}
+        }
     }
 
     @Synchronized
@@ -1248,7 +1308,8 @@ object ScrcpySessionManager {
                 cacheFile.setWritable(false, false)
             } catch (_: Throwable) {
             }
-            val copiedOk = PrivilegedBridge.runShellCommand(
+            val pipedOk = writeJarViaPrivilegedStdin(execMode, cacheFile, tmpPath)
+            val copiedOk = pipedOk || PrivilegedBridge.runShellCommand(
                 execMode,
                 "rm -f '$tmpPath' && cp '${cacheFile.absolutePath}' '$tmpPath' && chmod 0444 '$tmpPath'"
             )
@@ -1258,7 +1319,12 @@ object ScrcpySessionManager {
                     return tmpPath
                 }
             }
-            cacheFile.absolutePath
+            if (PrivilegedBridge.runShellCommand(execMode, "test -r '${cacheFile.absolutePath}'")) {
+                cacheFile.absolutePath
+            } else {
+                lastError = "Cannot stage scrcpy-server jar via $execMode"
+                null
+            }
         } catch (t: Throwable) {
             lastError = "extract scrcpy-server failed: ${t.message ?: t.javaClass.simpleName}"
             null
@@ -1648,14 +1714,21 @@ object ScrcpySessionManager {
             }
         }
         val serverPath = extractAndVerifyServerJar(context, execMode) ?: return false
+        if (spec.streamId == MAIN_STREAM_ID && activeCount() == 0) {
+            PrivilegedBridge.runShellCommand(execMode, "pkill -f '[c]om.genymobile.scrcpy.Server' || true")
+        }
         appContext = context.applicationContext
         lastError = ""
+        lastStopReason = ""
 
         val instance = ScrcpyHostInstance(
             streamId = spec.streamId,
             spec = spec,
-            onTerminated = { endedId ->
-                sessions.remove(endedId)
+            onTerminated = { endedId, endedInst ->
+                val removed = sessions.remove(endedId, endedInst)
+                if (removed && endedId == MAIN_STREAM_ID && endedInst.lastStopReason.isNotEmpty()) {
+                    lastStopReason = endedInst.lastStopReason
+                }
                 val ctx = appContext
                 if (activeCount() == 0 && ctx != null) {
                     appContext = null
@@ -1688,8 +1761,9 @@ object ScrcpySessionManager {
 
         val started = instance.start(context, execMode, serverPath, hostConfigJson)
         if (!started) {
-            sessions.remove(spec.streamId)
+            sessions.remove(spec.streamId, instance)
             lastError = instance.lastError
+            lastStopReason = "start_failed"
             val ctx = appContext
             if (activeCount() == 0 && ctx != null) {
                 appContext = null
@@ -1727,9 +1801,10 @@ object ScrcpySessionManager {
         notifyStateChanged()
     }
 
-    fun stopStream(streamId: String, fromService: Boolean = false) {
+    fun stopStream(streamId: String, fromService: Boolean = false, reason: String = "manual_stop") {
         val inst = sessions.remove(streamId)
-        inst?.stop()
+        if (streamId == MAIN_STREAM_ID) lastStopReason = reason
+        inst?.stop(reason)
         if (!fromService && activeCount() == 0) {
             stopSignalPump()
             val ctx = appContext
@@ -1741,7 +1816,8 @@ object ScrcpySessionManager {
         notifyStateChanged()
     }
 
-    fun stopAll(fromService: Boolean = false) {
+    fun stopAll(fromService: Boolean = false, reason: String = "manual_stop") {
+        lastStopReason = reason
         stopSignalPump()
         val ctx = appContext
         if (fromService) {
@@ -1750,7 +1826,7 @@ object ScrcpySessionManager {
         val all = sessions.values.toList()
         sessions.clear()
         for (inst in all) {
-            inst.stop()
+            inst.stop(reason)
         }
         ScreenStreamMultiHostBridge.stopAllHostStreams()
         appContext = null
@@ -2045,6 +2121,11 @@ object ScrcpyShizukuHost {
     val lastError: String
         get() = ScrcpySessionManager.getInstance(ScrcpySessionManager.MAIN_STREAM_ID)?.lastError
             ?.ifEmpty { ScrcpySessionManager.lastError } ?: ScrcpySessionManager.lastError
+
+    val lastStopReason: String
+        get() = ScrcpySessionManager.lastStopReason.ifEmpty {
+            ScrcpySessionManager.getInstance(ScrcpySessionManager.MAIN_STREAM_ID)?.lastStopReason.orEmpty()
+        }
 
     val isPrivacyPaused: Boolean
         get() = ScrcpySessionManager.getInstance(ScrcpySessionManager.MAIN_STREAM_ID)?.isPrivacyPaused ?: false

@@ -5292,6 +5292,7 @@ class MainActivity : TauriActivity() {
                     put("audioError", ScrcpyShizukuHost.audioError)
                     put("controlError", ScrcpyShizukuHost.controlError)
                     put("scrcpyLastError", ScrcpyShizukuHost.lastError)
+                    put("lastStopReason", ScrcpyShizukuHost.lastStopReason)
                     put("hostState", hostStateObj)
                 }.toString()
             } catch (_: Throwable) {
@@ -5321,10 +5322,8 @@ class MainActivity : TauriActivity() {
                     obj.put("engine", execMode)
                     ScrcpyShizukuHost.onStateChanged = { notifyScreenHostStatusChanged() }
                     val ok = ScrcpyShizukuHost.start(activity.applicationContext, obj.toString())
-                    if (ok) {
-                        notifyScreenHostStatusChanged()
-                        return true
-                    }
+                    notifyScreenHostStatusChanged()
+                    return ok
                 }
 
                 obj.put("engine", "standard")
