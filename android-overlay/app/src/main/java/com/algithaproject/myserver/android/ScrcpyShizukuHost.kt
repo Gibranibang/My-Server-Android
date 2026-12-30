@@ -9,6 +9,7 @@ import java.io.DataOutputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.security.MessageDigest
+import java.security.SecureRandom
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
@@ -25,7 +26,6 @@ object ScrcpyShizukuHost {
     const val SCRCPY_VERSION = "5.2"
     const val SCRCPY_ASSET_NAME = "scrcpy-server"
     const val SCRCPY_SERVER_SHA256 = "24c077cb675b72adfa759e9d46a561585201a999fba172e196de85c71aae7e56"
-    private const val SOCKET_NAME = "myserver_scrcpy_stream"
     // Exact wire flags from Genymobile/scrcpy v5.2 Streamer.java
     private const val PACKET_FLAG_SESSION = 1L shl 63
     private const val PACKET_FLAG_CONFIG = 1L shl 62
@@ -35,12 +35,15 @@ object ScrcpyShizukuHost {
     private const val SC_CONTROL_MSG_TYPE_RESET_VIDEO = 17
 
     private val running = AtomicBoolean(false)
+    private val secureRandom = SecureRandom()
+    private var appContext: Context? = null
     private var serverProc: Process? = null
     private var videoSocket: LocalSocket? = null
     private var audioSocket: LocalSocket? = null
     private var controlSocket: LocalSocket? = null
     private var controlOut: DataOutputStream? = null
     private var readerThread: Thread? = null
+    private var stdoutThread: Thread? = null
     private var audioThread: Thread? = null
     private var inputThread: Thread? = null
 
@@ -52,8 +55,31 @@ object ScrcpyShizukuHost {
         private set
 
     @Volatile
+    var activeScid: String = ""
+        private set
+
+    @Volatile
+    var audioStatus: String = "idle"
+        private set
+
+    @Volatile
+    var controlStatus: String = "idle"
+        private set
+
+    @Volatile
+    var audioError: String = ""
+        private set
+
+    @Volatile
+    var controlError: String = ""
+        private set
+
+    @Volatile
     var lastError: String = ""
         private set
+
+    @Volatile
+    private var lastStdoutLine: String = ""
 
     @Volatile
     var isPrivacyPaused: Boolean = false
@@ -85,6 +111,34 @@ object ScrcpyShizukuHost {
     }
 
     fun isRunning(): Boolean = running.get()
+
+    private fun generateScidHex(): String {
+        val positive = secureRandom.nextInt() and 0x7FFFFFFF
+        val nonZero = if (positive == 0) 1 else positive
+        return String.format("%08x", nonZero)
+    }
+
+    fun setPrivacyPaused(paused: Boolean) {
+        if (!running.get()) {
+            isPrivacyPaused = false
+            return
+        }
+        if (isPrivacyPaused != paused) {
+            isPrivacyPaused = paused
+            if (paused && pointerPressed) {
+                pointerPressed = false
+                val out = controlOut
+                if (out != null) {
+                    try {
+                        writeTouchEvent(out, android.view.MotionEvent.ACTION_UP, curPointerX, curPointerY, 0, 0, 0)
+                    } catch (_: Throwable) {
+                    }
+                }
+            }
+            appContext?.let { TurboScreenHostService.refresh(it) }
+            try { onStateChanged?.invoke() } catch (_: Throwable) {}
+        }
+    }
 
     private fun extractAndVerifyServerJar(context: Context, execMode: String): String? {
         return try {
@@ -151,6 +205,15 @@ object ScrcpyShizukuHost {
             return false
         }
         lastError = ""
+        lastStdoutLine = ""
+        audioError = ""
+        controlError = ""
+        audioStatus = "connecting"
+        controlStatus = "connecting"
+        val sessionScid = generateScidHex()
+        activeScid = sessionScid
+        val socketName = "scrcpy_$sessionScid"
+        appContext = context.applicationContext
 
         val cmd = buildString {
             append("CLASSPATH=").append(serverPath)
@@ -168,7 +231,7 @@ object ScrcpyShizukuHost {
             append(" send_device_meta=false")
             append(" send_frame_meta=true")
             append(" send_dummy_byte=false")
-            append(" scid=00001337")
+            append(" scid=").append(sessionScid)
         }
 
         running.set(true)
@@ -176,6 +239,7 @@ object ScrcpyShizukuHost {
         isPrivacyPaused = false
         lastResetVideoMs = 0L
         lastVideoFrameMs = 0L
+        appContext?.let { TurboScreenHostService.start(it) }
         try { onStateChanged?.invoke() } catch (_: Throwable) {}
 
         val proc = PrivilegedBridge.spawnPrivilegedProcess(execMode, cmd)
@@ -183,11 +247,34 @@ object ScrcpyShizukuHost {
             lastError = "Failed to spawn scrcpy-server via $execMode"
             running.set(false)
             activeMode = "none"
+            activeScid = ""
+            audioStatus = "idle"
+            controlStatus = "idle"
+            appContext?.let { TurboScreenHostService.stop(it) }
+            appContext = null
             ScreenStreamHostBridge.stopHost()
             try { onStateChanged?.invoke() } catch (_: Throwable) {}
             return false
         }
         serverProc = proc
+
+        stdoutThread = Thread({
+            try {
+                proc.inputStream.bufferedReader().use { reader ->
+                    while (true) {
+                        val line = reader.readLine() ?: break
+                        val trimmed = line.trim()
+                        if (trimmed.isNotEmpty()) {
+                            lastStdoutLine = trimmed.take(180)
+                        }
+                    }
+                }
+            } catch (_: Throwable) {
+            }
+        }, "MyServer-ScrcpyStdout").apply {
+            isDaemon = true
+            start()
+        }
 
         Thread({
             try {
@@ -196,6 +283,8 @@ object ScrcpyShizukuHost {
                 if (running.get()) {
                     lastError = if (errOut.isNotEmpty()) {
                         errOut.lineSequence().lastOrNull()?.take(180) ?: "scrcpy-server exited ($code)"
+                    } else if (lastStdoutLine.isNotEmpty()) {
+                        lastStdoutLine
                     } else {
                         "scrcpy-server exited ($code)"
                     }
@@ -215,7 +304,7 @@ object ScrcpyShizukuHost {
         }
 
         readerThread = Thread({
-            connectAndPumpVideo()
+            connectAndPumpVideo(socketName)
         }, "MyServer-ScrcpyStream").apply {
             isDaemon = true
             start()
@@ -224,13 +313,13 @@ object ScrcpyShizukuHost {
         return true
     }
 
-    private fun connectAndPumpVideo() {
+    private fun connectAndPumpVideo(socketName: String) {
         var connected = false
         for (attempt in 0 until 40) {
             if (!running.get()) return
             try {
                 val vs = LocalSocket()
-                vs.connect(LocalSocketAddress("scrcpy_00001337", LocalSocketAddress.Namespace.ABSTRACT))
+                vs.connect(LocalSocketAddress(socketName, LocalSocketAddress.Namespace.ABSTRACT))
                 videoSocket = vs
                 connected = true
                 break
@@ -239,7 +328,7 @@ object ScrcpyShizukuHost {
             }
         }
         if (!connected) {
-            if (lastError.isEmpty()) lastError = "scrcpy-server LocalSocket timed out"
+            if (lastError.isEmpty()) lastError = "scrcpy-server LocalSocket timed out ($socketName)"
             stop()
             return
         }
@@ -250,18 +339,28 @@ object ScrcpyShizukuHost {
             // 1) videoSocket (already connected above)  2) audioSocket  3) controlSocket
             try {
                 val asock = LocalSocket()
-                asock.connect(LocalSocketAddress("scrcpy_00001337", LocalSocketAddress.Namespace.ABSTRACT))
+                asock.connect(LocalSocketAddress(socketName, LocalSocketAddress.Namespace.ABSTRACT))
                 audioSocket = asock
+                audioStatus = "connected"
+                audioError = ""
                 startAudioPump(asock)
-            } catch (_: Throwable) {
+            } catch (t: Throwable) {
+                audioStatus = "error"
+                audioError = "audio socket failed: ${t.message ?: t.javaClass.simpleName}".take(160)
+                try { onStateChanged?.invoke() } catch (_: Throwable) {}
             }
             try {
                 val cs = LocalSocket()
-                cs.connect(LocalSocketAddress("scrcpy_00001337", LocalSocketAddress.Namespace.ABSTRACT))
+                cs.connect(LocalSocketAddress(socketName, LocalSocketAddress.Namespace.ABSTRACT))
                 controlSocket = cs
                 controlOut = DataOutputStream(cs.outputStream)
+                controlStatus = "connected"
+                controlError = ""
                 startControlPump()
-            } catch (_: Throwable) {
+            } catch (t: Throwable) {
+                controlStatus = "error"
+                controlError = "control socket failed: ${t.message ?: t.javaClass.simpleName}".take(160)
+                try { onStateChanged?.invoke() } catch (_: Throwable) {}
             }
 
             val dis = DataInputStream(vs.inputStream)
@@ -319,6 +418,13 @@ object ScrcpyShizukuHost {
                 // Audio header: codec_id u32 ("opus" = 0x6f707573)
                 val codecId = adis.readInt()
                 if (codecId != AUDIO_CODEC_ID_OPUS) {
+                    audioStatus = "error"
+                    audioError = if (codecId == 0) {
+                        "audio disabled by device or capture policy"
+                    } else {
+                        "unsupported scrcpy audio codec: 0x${Integer.toHexString(codecId)}"
+                    }
+                    try { onStateChanged?.invoke() } catch (_: Throwable) {}
                     return@Thread
                 }
                 while (running.get()) {
@@ -326,7 +432,12 @@ object ScrcpyShizukuHost {
                     val len = adis.readInt()
                     if ((ptsAndFlags and PACKET_FLAG_SESSION) != 0L) continue
                     if (len <= 0) continue
-                    if (len > 512 * 1024) break
+                    if (len > 512 * 1024) {
+                        audioStatus = "error"
+                        audioError = "audio stream desync (len=$len)"
+                        try { onStateChanged?.invoke() } catch (_: Throwable) {}
+                        break
+                    }
                     val data = ByteArray(len)
                     adis.readFully(data)
                     // Skip OpusHead / codec config packets (scrcpy v5.2: bit 62 = PACKET_FLAG_CONFIG)
@@ -335,7 +446,12 @@ object ScrcpyShizukuHost {
                         ScreenStreamHostBridge.pushAudioPacket(data)
                     }
                 }
-            } catch (_: Throwable) {
+            } catch (t: Throwable) {
+                if (running.get() && audioError.isEmpty()) {
+                    audioStatus = "closed"
+                    audioError = "audio stream closed: ${t.message ?: t.javaClass.simpleName}".take(160)
+                    try { onStateChanged?.invoke() } catch (_: Throwable) {}
+                }
             }
         }, "MyServer-ScrcpyAudio").apply {
             isDaemon = true
@@ -485,6 +601,7 @@ object ScrcpyShizukuHost {
                                 pointerPressed = false
                                 writeTouchEvent(out, android.view.MotionEvent.ACTION_UP, curPointerX, curPointerY, 0, 0, 0)
                             }
+                            appContext?.let { TurboScreenHostService.refresh(it) }
                             try { onStateChanged?.invoke() } catch (_: Throwable) {}
                         }
                         "request_keyframe" -> {
@@ -622,10 +739,16 @@ object ScrcpyShizukuHost {
         }
     }
 
-    fun stop() {
+    fun stop(fromService: Boolean = false) {
         if (!running.getAndSet(false)) return
+        val ctx = appContext
+        appContext = null
         activeMode = "none"
+        activeScid = ""
+        audioStatus = "idle"
+        controlStatus = "idle"
         isPrivacyPaused = false
+        pointerPressed = false
         try { serverProc?.destroyForcibly() } catch (_: Throwable) {}
         serverProc = null
         try { controlSocket?.close() } catch (_: Throwable) {}
@@ -636,12 +759,20 @@ object ScrcpyShizukuHost {
         try { videoSocket?.close() } catch (_: Throwable) {}
         videoSocket = null
         ScreenStreamHostBridge.stopHost()
+        if (!fromService && ctx != null) {
+            TurboScreenHostService.stop(ctx)
+        }
         try { onStateChanged?.invoke() } catch (_: Throwable) {}
         try {
             readerThread?.join(200L)
+            stdoutThread?.join(150L)
             audioThread?.join(200L)
             inputThread?.join(200L)
         } catch (_: Throwable) {
         }
+        readerThread = null
+        stdoutThread = null
+        audioThread = null
+        inputThread = null
     }
 }

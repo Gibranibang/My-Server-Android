@@ -162,18 +162,50 @@ object PrivilegedBridge {
         }
     }
 
+    private fun drainStreamAsync(stream: java.io.InputStream?, threadName: String) {
+        if (stream == null) return
+        Thread({
+            try {
+                stream.use { input ->
+                    val buf = ByteArray(1024)
+                    while (input.read(buf) != -1) {
+                        // Drain pipe so subprocess never blocks on full stdout/stderr buffer.
+                    }
+                }
+            } catch (_: Throwable) {
+            }
+        }, threadName).apply {
+            isDaemon = true
+            start()
+        }
+    }
+
     fun runShellCommandOutput(mode: String, cmd: String): String? {
         return when (mode) {
             MODE_ROOT -> {
                 var proc: Process? = null
                 try {
                     proc = Runtime.getRuntime().exec(arrayOf("su", "-c", cmd))
-                    val finished = proc.waitFor(3000L, TimeUnit.MILLISECONDS)
+                    drainStreamAsync(proc.errorStream, "MyServer-RootErr")
+                    val outRef = java.util.concurrent.atomic.AtomicReference<String?>(null)
+                    val p = proc
+                    val reader = Thread({
+                        try {
+                            outRef.set(BufferedReader(InputStreamReader(p.inputStream)).use { it.readText() })
+                        } catch (_: Throwable) {
+                        }
+                    }, "MyServer-RootOut").apply {
+                        isDaemon = true
+                        start()
+                    }
+                    val finished = p.waitFor(3000L, TimeUnit.MILLISECONDS)
                     if (!finished) {
-                        proc.destroyForcibly()
+                        p.destroyForcibly()
+                        reader.interrupt()
                         null
                     } else {
-                        BufferedReader(InputStreamReader(proc.inputStream)).use { it.readText() }
+                        reader.join(1000L)
+                        outRef.get()
                     }
                 } catch (_: Throwable) {
                     null
@@ -195,13 +227,14 @@ object PrivilegedBridge {
                     val p = method.invoke(null, arrayOf("sh", "-c", cmd), null, null) as? ShizukuRemoteProcess
                         ?: return null
                     proc = p
+                    drainStreamAsync(p.errorStream, "MyServer-ShizukuErr")
                     val outRef = java.util.concurrent.atomic.AtomicReference<String?>(null)
-                    val reader = Thread {
+                    val reader = Thread({
                         try {
                             outRef.set(BufferedReader(InputStreamReader(p.inputStream)).use { it.readText() })
                         } catch (_: Throwable) {
                         }
-                    }.apply {
+                    }, "MyServer-ShizukuOut").apply {
                         isDaemon = true
                         start()
                     }
@@ -245,6 +278,8 @@ object PrivilegedBridge {
         var proc: Process? = null
         return try {
             proc = Runtime.getRuntime().exec(arrayOf("su", "-c", cmd))
+            drainStreamAsync(proc.inputStream, "MyServer-RootCmdOut")
+            drainStreamAsync(proc.errorStream, "MyServer-RootCmdErr")
             val ok = proc.waitFor(5000L, TimeUnit.MILLISECONDS)
             if (!ok) {
                 proc.destroyForcibly()
@@ -273,6 +308,8 @@ object PrivilegedBridge {
             method.isAccessible = true
             proc = method.invoke(null, arrayOf("sh", "-c", cmd), null, null) as? ShizukuRemoteProcess
             if (proc == null) return false
+            drainStreamAsync(proc.inputStream, "MyServer-ShizukuCmdOut")
+            drainStreamAsync(proc.errorStream, "MyServer-ShizukuCmdErr")
             val finished = proc.waitFor(5000L, TimeUnit.MILLISECONDS)
             if (!finished) {
                 proc.destroyForcibly()

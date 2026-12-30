@@ -144,7 +144,11 @@ class TestScreenStreamFase4(unittest.TestCase):
         self.assertTrue(a11y_xml.is_file(), f"Missing {a11y_xml}")
         xml_text = a11y_xml.read_text(encoding="utf-8")
         self.assertIn('canPerformGestures="true"', xml_text)
-        self.assertIn('canRetrieveWindowContent="false"', xml_text)
+        self.assertIn('canRetrieveWindowContent="true"', xml_text)
+
+        capture_kt = (OVERLAY_JAVA / "ScreenCaptureService.kt").read_text(encoding="utf-8")
+        self.assertIn("dispatchKeyScancode", capture_kt)
+        self.assertIn("dispatchTextInput", capture_kt)
 
     def test_jni_host_bridge_exact_match(self):
         kt_text = (OVERLAY_JAVA / "ScreenCaptureService.kt").read_text(encoding="utf-8")

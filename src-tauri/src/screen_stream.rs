@@ -34,7 +34,7 @@ use str0m::media::{Direction, Frequency, KeyframeRequestKind, MediaKind, MediaTi
 use str0m::net::{Protocol, Receive};
 use str0m::{Candidate, Event, IceConnectionState, Input, Output, Rtc};
 use tokio::net::UdpSocket as TokioUdpSocket;
-use tokio::sync::{mpsc, RwLock};
+use tokio::sync::{mpsc, Notify, RwLock};
 use tokio_tungstenite::tungstenite::Message as WsMessage;
 use tokio_tungstenite::{connect_async, connect_async_tls_with_config, Connector};
 use url::Url;
@@ -656,18 +656,28 @@ pub fn stop_client() {
 
 pub fn notify_network_changed(local_ips: Vec<String>, reason: String) -> bool {
     let rt = runtime();
-    let guard = match rt.active_session.lock() {
-        Ok(g) => g,
-        Err(_) => return false,
-    };
-    if let Some(handle) = guard.as_ref() {
-        handle
-            .cmd_tx
-            .send(ClientCmd::NetworkChanged { local_ips, reason })
-            .is_ok()
-    } else {
-        false
+    let mut client_ok = false;
+    if let Ok(guard) = rt.active_session.lock() {
+        if let Some(handle) = guard.as_ref() {
+            client_ok = handle
+                .cmd_tx
+                .send(ClientCmd::NetworkChanged {
+                    local_ips: local_ips.clone(),
+                    reason,
+                })
+                .is_ok();
+        }
     }
+    let mut host_ok = false;
+    if let Ok(guard) = rt.active_host.lock() {
+        if let Some(handle) = guard.as_ref() {
+            host_ok = handle
+                .cmd_tx
+                .send(HostCmd::NetworkChanged { local_ips })
+                .is_ok();
+        }
+    }
+    client_ok || host_ok
 }
 
 pub fn send_input_packet(bytes: Vec<u8>) -> bool {
@@ -2157,16 +2167,217 @@ impl Default for HostSessionSnapshot {
     }
 }
 
+const HOST_VIDEO_QUEUE_CAP: usize = 8;
+const HOST_AUDIO_QUEUE_CAP: usize = 24;
+
+struct HostVideoPacket {
+    data: Vec<u8>,
+    is_keyframe: bool,
+}
+
+struct HostVideoQueueInner {
+    frames: VecDeque<HostVideoPacket>,
+    latest_sps_pps: Option<Vec<u8>>,
+    dropped: u64,
+}
+
+struct HostVideoQueue {
+    inner: Mutex<HostVideoQueueInner>,
+    notify: Notify,
+    cap: usize,
+}
+
+impl HostVideoQueue {
+    fn new(cap: usize) -> Self {
+        Self {
+            inner: Mutex::new(HostVideoQueueInner {
+                frames: VecDeque::with_capacity(cap.max(1)),
+                latest_sps_pps: None,
+                dropped: 0,
+            }),
+            notify: Notify::new(),
+            cap: cap.max(1),
+        }
+    }
+
+    fn push(&self, data: Vec<u8>, is_keyframe: bool) {
+        let has_cfg = has_sps_pps_android(&data);
+        let has_slice = has_slice_nal_android(&data);
+        let is_idr = is_keyframe || (has_slice && has_idr_android(&data));
+        let Ok(mut inner) = self.inner.lock() else {
+            return;
+        };
+        if has_cfg {
+            inner.latest_sps_pps = Some(extract_sps_pps_prefix_android(&data));
+        }
+        if !has_slice {
+            return;
+        }
+        while inner.frames.len() >= self.cap {
+            if let Some(pos) = inner.frames.iter().position(|f| !f.is_keyframe) {
+                inner.frames.remove(pos);
+            } else {
+                inner.frames.pop_front();
+            }
+            inner.dropped = inner.dropped.saturating_add(1);
+        }
+        inner.frames.push_back(HostVideoPacket {
+            data,
+            is_keyframe: is_idr,
+        });
+        drop(inner);
+        self.notify.notify_one();
+    }
+
+    fn try_pop(&self) -> Option<(HostVideoPacket, Option<Vec<u8>>)> {
+        let mut inner = self.inner.lock().ok()?;
+        let pkt = inner.frames.pop_front()?;
+        let sps_pps = inner.latest_sps_pps.clone();
+        let has_more = !inner.frames.is_empty();
+        drop(inner);
+        if has_more {
+            self.notify.notify_one();
+        }
+        Some((pkt, sps_pps))
+    }
+
+    async fn pop(&self) -> (HostVideoPacket, Option<Vec<u8>>) {
+        loop {
+            if let Some(item) = self.try_pop() {
+                return item;
+            }
+            self.notify.notified().await;
+        }
+    }
+
+    #[cfg(test)]
+    fn dropped_count(&self) -> u64 {
+        self.inner.lock().map(|i| i.dropped).unwrap_or(0)
+    }
+
+    #[cfg(test)]
+    fn len(&self) -> usize {
+        self.inner.lock().map(|i| i.frames.len()).unwrap_or(0)
+    }
+
+    #[cfg(test)]
+    fn latest_sps_pps(&self) -> Option<Vec<u8>> {
+        self.inner.lock().ok().and_then(|i| i.latest_sps_pps.clone())
+    }
+}
+
+struct HostAudioQueue {
+    inner: Mutex<VecDeque<Vec<u8>>>,
+    notify: Notify,
+    cap: usize,
+    dropped: std::sync::atomic::AtomicU64,
+}
+
+impl HostAudioQueue {
+    fn new(cap: usize) -> Self {
+        Self {
+            inner: Mutex::new(VecDeque::with_capacity(cap.max(1))),
+            notify: Notify::new(),
+            cap: cap.max(1),
+            dropped: std::sync::atomic::AtomicU64::new(0),
+        }
+    }
+
+    fn push(&self, data: Vec<u8>) {
+        let Ok(mut q) = self.inner.lock() else {
+            return;
+        };
+        while q.len() >= self.cap {
+            q.pop_front();
+            self.dropped
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+        q.push_back(data);
+        drop(q);
+        self.notify.notify_one();
+    }
+
+    fn try_pop(&self) -> Option<Vec<u8>> {
+        let mut q = self.inner.lock().ok()?;
+        let item = q.pop_front()?;
+        let has_more = !q.is_empty();
+        drop(q);
+        if has_more {
+            self.notify.notify_one();
+        }
+        Some(item)
+    }
+
+    async fn pop(&self) -> Vec<u8> {
+        loop {
+            if let Some(item) = self.try_pop() {
+                return item;
+            }
+            self.notify.notified().await;
+        }
+    }
+
+    #[cfg(test)]
+    fn dropped_count(&self) -> u64 {
+        self.dropped.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    #[cfg(test)]
+    fn len(&self) -> usize {
+        self.inner.lock().map(|q| q.len()).unwrap_or(0)
+    }
+}
+
+pub fn opus_packet_samples_48khz(data: &[u8]) -> u64 {
+    let Some(&toc) = data.first() else {
+        return 960;
+    };
+    let config = toc >> 3;
+    let frame_samples: u64 = match config {
+        0..=11 => match config % 4 {
+            0 => 480,
+            1 => 960,
+            2 => 1920,
+            _ => 2880,
+        },
+        12..=15 => {
+            if config % 2 == 0 {
+                480
+            } else {
+                960
+            }
+        }
+        _ => match config % 4 {
+            0 => 120,
+            1 => 240,
+            2 => 480,
+            _ => 960,
+        },
+    };
+    let frame_count: u64 = match toc & 0x03 {
+        0 => 1,
+        1 | 2 => 2,
+        _ => data
+            .get(1)
+            .map(|b| (b & 0x3F) as u64)
+            .filter(|&c| c > 0)
+            .unwrap_or(1)
+            .min(48),
+    };
+    frame_samples.saturating_mul(frame_count).clamp(120, 5760)
+}
+
 enum HostCmd {
-    VideoFrame { data: Vec<u8>, is_keyframe: bool },
-    AudioPacket(Vec<u8>),
     Decide { session_id: String, accepted: bool, reason: String },
     PrivacyPaused(bool),
+    NetworkChanged { local_ips: Vec<String> },
     Stop,
 }
 
 struct HostHandle {
     cmd_tx: mpsc::UnboundedSender<HostCmd>,
+    video_queue: Arc<HostVideoQueue>,
+    audio_queue: Arc<HostAudioQueue>,
     input_queue: Arc<Mutex<VecDeque<String>>>,
     state: Arc<Mutex<HostSessionSnapshot>>,
 }
@@ -2216,11 +2427,15 @@ pub fn start_host(cfg: ScreenHostConfig) -> Result<(), String> {
     init_state.engine = cfg.engine.clone();
 
     let state = Arc::new(Mutex::new(init_state));
+    let video_queue = Arc::new(HostVideoQueue::new(HOST_VIDEO_QUEUE_CAP));
+    let audio_queue = Arc::new(HostAudioQueue::new(HOST_AUDIO_QUEUE_CAP));
     let input_queue = Arc::new(Mutex::new(VecDeque::with_capacity(64)));
     let (cmd_tx, cmd_rx) = mpsc::unbounded_channel::<HostCmd>();
 
     let handle = HostHandle {
         cmd_tx,
+        video_queue: Arc::clone(&video_queue),
+        audio_queue: Arc::clone(&audio_queue),
         input_queue: Arc::clone(&input_queue),
         state: Arc::clone(&state),
     };
@@ -2234,6 +2449,8 @@ pub fn start_host(cfg: ScreenHostConfig) -> Result<(), String> {
         let caught = AssertUnwindSafe(run_host_loop(
             cfg,
             cmd_rx,
+            video_queue,
+            audio_queue,
             iq_clone,
             Arc::clone(&state_clone),
         ))
@@ -2309,18 +2526,24 @@ pub fn set_host_privacy_paused(paused: bool) {
 }
 
 pub fn push_host_video_frame(data: Vec<u8>, is_keyframe: bool) {
-    if let Ok(g) = runtime().active_host.lock() {
-        if let Some(h) = g.as_ref() {
-            let _ = h.cmd_tx.send(HostCmd::VideoFrame { data, is_keyframe });
-        }
+    let q = runtime()
+        .active_host
+        .lock()
+        .ok()
+        .and_then(|g| g.as_ref().map(|h| Arc::clone(&h.video_queue)));
+    if let Some(vq) = q {
+        vq.push(data, is_keyframe);
     }
 }
 
 pub fn push_host_audio_packet(data: Vec<u8>) {
-    if let Ok(g) = runtime().active_host.lock() {
-        if let Some(h) = g.as_ref() {
-            let _ = h.cmd_tx.send(HostCmd::AudioPacket(data));
-        }
+    let q = runtime()
+        .active_host
+        .lock()
+        .ok()
+        .and_then(|g| g.as_ref().map(|h| Arc::clone(&h.audio_queue)));
+    if let Some(aq) = q {
+        aq.push(data);
     }
 }
 
@@ -2599,12 +2822,15 @@ impl ActiveHostRtc {
 async fn run_host_loop(
     cfg: ScreenHostConfig,
     mut cmd_rx: mpsc::UnboundedReceiver<HostCmd>,
+    video_queue: Arc<HostVideoQueue>,
+    audio_queue: Arc<HostAudioQueue>,
     input_queue: Arc<Mutex<VecDeque<String>>>,
     state: Arc<Mutex<HostSessionSnapshot>>,
 ) -> Result<(), String> {
-    let base_url = resolve_signaling_base_url(&cfg.backend_origin).await;
-    let ice_servers = fetch_ice_servers(&base_url, &cfg.auth_token).await;
-    let ws_url = http_to_host_ws_url(&base_url, &cfg.auth_token, &cfg.device_id, &cfg.device_name)?;
+    let mut local_ips = cfg.local_ips.clone();
+    let mut base_url = resolve_signaling_base_url(&cfg.backend_origin).await;
+    let mut ice_servers = fetch_ice_servers(&base_url, &cfg.auth_token).await;
+    let mut ws_url = http_to_host_ws_url(&base_url, &cfg.auth_token, &cfg.device_id, &cfg.device_name)?;
     let is_turbo_engine = cfg.engine.eq_ignore_ascii_case("shizuku")
         || cfg.engine.eq_ignore_ascii_case("root");
 
@@ -2626,8 +2852,18 @@ async fn run_host_loop(
     let mut tick = tokio::time::interval(Duration::from_millis(20));
     let mut reconnect_delay_secs: u64 = 1;
     let mut stop_permanently = false;
+    let mut is_reconnect = false;
 
     'reconnect: while !stop_permanently {
+        if is_reconnect {
+            base_url = resolve_signaling_base_url(&cfg.backend_origin).await;
+            ice_servers = fetch_ice_servers(&base_url, &cfg.auth_token).await;
+            if let Ok(rebuilt) =
+                http_to_host_ws_url(&base_url, &cfg.auth_token, &cfg.device_id, &cfg.device_name)
+            {
+                ws_url = rebuilt;
+            }
+        }
         let ws_stream = match connect_ws_tls_flexible(&ws_url).await {
             Ok(s) => {
                 reconnect_delay_secs = 1;
@@ -2639,16 +2875,14 @@ async fn run_host_loop(
                     s.last_error = Some(err);
                     s.updated_at_ms = now_unix_ms();
                 }
+                is_reconnect = true;
                 tokio::select! {
                     cmd_opt = cmd_rx.recv() => {
                         match cmd_opt {
                             None | Some(HostCmd::Stop) => break 'reconnect,
-                            Some(HostCmd::VideoFrame { data, is_keyframe }) => {
-                                if has_sps_pps_android(&data) {
-                                    cached_sps_pps = Some(extract_sps_pps_prefix_android(&data));
-                                }
-                                if is_keyframe || has_idr_android(&data) {
-                                    cached_last_idr = Some(data);
+                            Some(HostCmd::NetworkChanged { local_ips: new_ips }) => {
+                                if !new_ips.is_empty() {
+                                    local_ips = new_ips;
                                 }
                                 continue 'reconnect;
                             }
@@ -2723,6 +2957,9 @@ async fn run_host_loop(
                     HostCmd::PrivacyPaused(paused) => {
                         if let Some(rtc) = active_rtc.as_mut() {
                             rtc.privacy_paused = paused;
+                            if !paused {
+                                rtc.needs_keyframe_resend = true;
+                            }
                             let msg = SignalingMessage::PrivacyPause {
                                 session_id: rtc.session_id.clone(),
                                 paused,
@@ -2732,106 +2969,138 @@ async fn run_host_loop(
                             }
                         }
                     }
-                    HostCmd::VideoFrame { data, is_keyframe } => {
-                        if has_sps_pps_android(&data) {
-                            cached_sps_pps = Some(extract_sps_pps_prefix_android(&data));
+                    HostCmd::NetworkChanged { local_ips: new_ips } => {
+                        if !new_ips.is_empty() {
+                            local_ips = new_ips;
                         }
-                        if !has_slice_nal_android(&data) {
-                            continue;
-                        }
-                        let is_idr = is_keyframe || has_idr_android(&data);
-                        let payload = if is_idr && !has_sps_pps_android(&data) {
-                            if let Some(ref prefix) = cached_sps_pps {
-                                let mut merged = Vec::with_capacity(prefix.len() + data.len());
-                                merged.extend_from_slice(prefix);
-                                merged.extend_from_slice(&data);
-                                merged
-                            } else {
-                                data
+                        if let Ok(mut dq) = input_queue.lock() {
+                            if dq.len() >= 64 {
+                                dq.pop_front();
                             }
-                        } else {
-                            data
-                        };
-                        if is_idr && has_idr_android(&payload) {
-                            cached_last_idr = Some(payload.clone());
+                            dq.push_back("{\"kind\":\"release_all\"}".to_string());
                         }
-                        if let Some(rtc) = active_rtc.as_mut() {
-                            if rtc.dtls_connected && !rtc.privacy_paused {
-                                if let Some(mid) = rtc.video_mid {
-                                    if is_idr {
-                                        let prof = cached_sps_pps
-                                            .as_deref()
-                                            .and_then(extract_sps_profile_idc_android);
-                                        if let Some(matched_pt) =
-                                            pick_h264_pt_for_writer(&mut rtc.rtc, mid, prof)
-                                        {
-                                            rtc.video_pt = Some(matched_pt);
-                                        }
-                                    }
-                                    if let Some(pt) = rtc.video_pt {
-                                        if rtc.needs_keyframe_resend && !is_idr {
-                                            if let Some(ref cached) = cached_last_idr {
-                                                let pts_90k = (rtc.started_at.elapsed().as_micros() as u64)
-                                                    .saturating_mul(90) / 1000;
-                                                if let Some(writer) = rtc.rtc.writer(mid) {
-                                                    let mt = MediaTime::new(pts_90k, Frequency::NINETY_KHZ);
-                                                    let _ = writer.write(pt, Instant::now(), mt, cached.clone());
-                                                }
-                                                rtc.needs_keyframe_resend = false;
-                                                rtc.last_video_sent_at = Instant::now();
-                                                rtc.drain_outputs(&input_queue, &state).await;
-                                            }
-                                        }
+                        base_url = resolve_signaling_base_url(&cfg.backend_origin).await;
+                        ice_servers = fetch_ice_servers(&base_url, &cfg.auth_token).await;
+                        if let Ok(rebuilt) = http_to_host_ws_url(
+                            &base_url,
+                            &cfg.auth_token,
+                            &cfg.device_id,
+                            &cfg.device_name,
+                        ) {
+                            ws_url = rebuilt;
+                        }
+                        if active_rtc.is_some() {
+                            if let Ok(mut s) = state.lock() {
+                                s.state = "recovering".to_string();
+                                s.updated_at_ms = now_unix_ms();
+                            }
+                        }
+                    }
+                }
+            }
+
+            (pkt, latest_cfg) = video_queue.pop() => {
+                if let Some(cfg_bytes) = latest_cfg {
+                    cached_sps_pps = Some(cfg_bytes);
+                }
+                let data = pkt.data;
+                let is_keyframe = pkt.is_keyframe;
+                if !has_slice_nal_android(&data) {
+                    continue;
+                }
+                let is_idr = is_keyframe || has_idr_android(&data);
+                let payload = if is_idr && !has_sps_pps_android(&data) {
+                    if let Some(ref prefix) = cached_sps_pps {
+                        let mut merged = Vec::with_capacity(prefix.len() + data.len());
+                        merged.extend_from_slice(prefix);
+                        merged.extend_from_slice(&data);
+                        merged
+                    } else {
+                        data
+                    }
+                } else {
+                    data
+                };
+                if is_idr && has_idr_android(&payload) {
+                    cached_last_idr = Some(payload.clone());
+                }
+                if let Some(rtc) = active_rtc.as_mut() {
+                    if rtc.dtls_connected && !rtc.privacy_paused {
+                        if let Some(mid) = rtc.video_mid {
+                            if is_idr {
+                                let prof = cached_sps_pps
+                                    .as_deref()
+                                    .and_then(extract_sps_profile_idc_android);
+                                if let Some(matched_pt) =
+                                    pick_h264_pt_for_writer(&mut rtc.rtc, mid, prof)
+                                {
+                                    rtc.video_pt = Some(matched_pt);
+                                }
+                            }
+                            if let Some(pt) = rtc.video_pt {
+                                if rtc.needs_keyframe_resend && !is_idr {
+                                    if let Some(ref cached) = cached_last_idr {
                                         let pts_90k = (rtc.started_at.elapsed().as_micros() as u64)
                                             .saturating_mul(90) / 1000;
                                         if let Some(writer) = rtc.rtc.writer(mid) {
                                             let mt = MediaTime::new(pts_90k, Frequency::NINETY_KHZ);
-                                            let _ = writer.write(pt, Instant::now(), mt, payload);
+                                            let _ = writer.write(pt, Instant::now(), mt, cached.clone());
                                         }
-                                        if is_idr {
-                                            rtc.needs_keyframe_resend = false;
-                                        }
+                                        rtc.needs_keyframe_resend = false;
                                         rtc.last_video_sent_at = Instant::now();
                                         rtc.drain_outputs(&input_queue, &state).await;
                                     }
                                 }
+                                let pts_90k = (rtc.started_at.elapsed().as_micros() as u64)
+                                    .saturating_mul(90) / 1000;
+                                if let Some(writer) = rtc.rtc.writer(mid) {
+                                    let mt = MediaTime::new(pts_90k, Frequency::NINETY_KHZ);
+                                    let _ = writer.write(pt, Instant::now(), mt, payload);
+                                }
+                                if is_idr {
+                                    rtc.needs_keyframe_resend = false;
+                                }
+                                rtc.last_video_sent_at = Instant::now();
+                                rtc.drain_outputs(&input_queue, &state).await;
                             }
                         }
                     }
-                    HostCmd::AudioPacket(data) => {
-                        if let Some(rtc) = active_rtc.as_mut() {
-                            if rtc.dtls_connected && !rtc.privacy_paused {
-                                if let (Some(mid), Some(pt)) = (rtc.audio_mid, rtc.audio_pt) {
-                                    if is_turbo_engine {
-                                        // Turbo mode (`scrcpy-server`): payload is already raw Opus frame
-                                        if let Some(writer) = rtc.rtc.writer(mid) {
-                                            let mt = MediaTime::new(rtc.audio_pts_48k, Frequency::FORTY_EIGHT_KHZ);
-                                            let _ = writer.write(pt, Instant::now(), mt, data);
-                                            rtc.audio_pts_48k = rtc.audio_pts_48k.saturating_add(960);
-                                        }
-                                        rtc.drain_outputs(&input_queue, &state).await;
-                                    } else if let Some(enc) = pcm_opus_enc.as_mut() {
-                                        // Standard mode (`AudioPlaybackCapture`): 48kHz stereo 16-bit LE PCM
-                                        for chunk in data.chunks_exact(2) {
-                                            let sample = i16::from_le_bytes([chunk[0], chunk[1]]);
-                                            pcm_residual.push((sample as f32) / 32768.0);
-                                        }
-                                        let frame_len = 960 * 2;
-                                        while pcm_residual.len() >= frame_len {
-                                            if let Ok(written) = enc.encode_float(&pcm_residual[..frame_len], &mut opus_scratch) {
-                                                if written > 0 {
-                                                    if let Some(writer) = rtc.rtc.writer(mid) {
-                                                        let mt = MediaTime::new(rtc.audio_pts_48k, Frequency::FORTY_EIGHT_KHZ);
-                                                        let _ = writer.write(pt, Instant::now(), mt, opus_scratch[..written].to_vec());
-                                                    }
-                                                }
-                                                rtc.audio_pts_48k = rtc.audio_pts_48k.saturating_add(960);
-                                            }
-                                            pcm_residual.drain(..frame_len);
-                                        }
-                                        rtc.drain_outputs(&input_queue, &state).await;
-                                    }
+                }
+            }
+
+            data = audio_queue.pop() => {
+                if let Some(rtc) = active_rtc.as_mut() {
+                    if rtc.dtls_connected && !rtc.privacy_paused {
+                        if let (Some(mid), Some(pt)) = (rtc.audio_mid, rtc.audio_pt) {
+                            if is_turbo_engine {
+                                // Turbo mode (`scrcpy-server`): raw Opus frame; advance PTS by exact RFC 6716 duration
+                                let dur_samples = opus_packet_samples_48khz(&data);
+                                if let Some(writer) = rtc.rtc.writer(mid) {
+                                    let mt = MediaTime::new(rtc.audio_pts_48k, Frequency::FORTY_EIGHT_KHZ);
+                                    let _ = writer.write(pt, Instant::now(), mt, data);
+                                    rtc.audio_pts_48k = rtc.audio_pts_48k.saturating_add(dur_samples);
                                 }
+                                rtc.drain_outputs(&input_queue, &state).await;
+                            } else if let Some(enc) = pcm_opus_enc.as_mut() {
+                                // Standard mode (`AudioPlaybackCapture`): 48kHz stereo 16-bit LE PCM
+                                for chunk in data.chunks_exact(2) {
+                                    let sample = i16::from_le_bytes([chunk[0], chunk[1]]);
+                                    pcm_residual.push((sample as f32) / 32768.0);
+                                }
+                                let frame_len = 960 * 2;
+                                while pcm_residual.len() >= frame_len {
+                                    if let Ok(written) = enc.encode_float(&pcm_residual[..frame_len], &mut opus_scratch) {
+                                        if written > 0 {
+                                            if let Some(writer) = rtc.rtc.writer(mid) {
+                                                let mt = MediaTime::new(rtc.audio_pts_48k, Frequency::FORTY_EIGHT_KHZ);
+                                                let _ = writer.write(pt, Instant::now(), mt, opus_scratch[..written].to_vec());
+                                            }
+                                        }
+                                        rtc.audio_pts_48k = rtc.audio_pts_48k.saturating_add(960);
+                                    }
+                                    pcm_residual.drain(..frame_len);
+                                }
+                                rtc.drain_outputs(&input_queue, &state).await;
                             }
                         }
                     }
@@ -2887,7 +3156,7 @@ async fn run_host_loop(
                 if let Ok(sig) = SignalingMessage::from_json(&text) {
                     match sig {
                         SignalingMessage::SdpOffer { session_id, sdp } => {
-                            match ActiveHostRtc::accept_offer(session_id.clone(), &sdp, &cfg.local_ips, &ice_servers).await {
+                            match ActiveHostRtc::accept_offer(session_id.clone(), &sdp, &local_ips, &ice_servers).await {
                                 Ok((mut host_rtc, answer_sdp)) => {
                                     let reply = SignalingMessage::SdpAnswer {
                                         session_id: session_id.clone(),
@@ -2901,6 +3170,23 @@ async fn run_host_loop(
                                             if let Ok(cand) = Candidate::from_sdp_string(&cand_str) {
                                                 host_rtc.rtc.add_remote_candidate(cand);
                                             }
+                                        }
+                                    }
+                                    if let Some(prev) = active_rtc.take() {
+                                        if prev.session_id != session_id {
+                                            let kick = SignalingMessage::SessionKick {
+                                                session_id: prev.session_id,
+                                                reason: Some("replaced_by_new_viewer".to_string()),
+                                            };
+                                            if let Ok(t) = kick.to_json() {
+                                                let _ = ws_write.send(WsMessage::Text(t.into())).await;
+                                            }
+                                        }
+                                        if let Ok(mut dq) = input_queue.lock() {
+                                            if dq.len() >= 64 {
+                                                dq.pop_front();
+                                            }
+                                            dq.push_back("{\"kind\":\"release_all\"}".to_string());
                                         }
                                     }
                                     host_rtc.drain_outputs(&input_queue, &state).await;
@@ -2962,6 +3248,25 @@ async fn run_host_loop(
                                 s.updated_at_ms = now_unix_ms();
                             }
                         }
+                        SignalingMessage::IceRestart { session_id, .. } => {
+                            let matches_active = active_rtc
+                                .as_ref()
+                                .map(|r| r.session_id == session_id)
+                                .unwrap_or(false);
+                            if matches_active {
+                                if let Ok(mut dq) = input_queue.lock() {
+                                    if dq.len() >= 64 {
+                                        dq.pop_front();
+                                    }
+                                    dq.push_back("{\"kind\":\"release_all\"}".to_string());
+                                }
+                                ice_servers = fetch_ice_servers(&base_url, &cfg.auth_token).await;
+                                if let Ok(mut s) = state.lock() {
+                                    s.state = "recovering".to_string();
+                                    s.updated_at_ms = now_unix_ms();
+                                }
+                            }
+                        }
                         SignalingMessage::SessionKick { .. } | SignalingMessage::SessionRevoked { .. } => {
                             active_rtc = None;
                             if let Ok(mut dq) = input_queue.lock() {
@@ -3021,6 +3326,7 @@ async fn run_host_loop(
         } // end inner select loop
 
         if !stop_permanently {
+            is_reconnect = true;
             if let Ok(mut s) = state.lock() {
                 s.state = "reconnecting".to_string();
                 s.updated_at_ms = now_unix_ms();
@@ -3029,6 +3335,11 @@ async fn run_host_loop(
                 cmd_opt = cmd_rx.recv() => {
                     match cmd_opt {
                         None | Some(HostCmd::Stop) => break 'reconnect,
+                        Some(HostCmd::NetworkChanged { local_ips: new_ips }) => {
+                            if !new_ips.is_empty() {
+                                local_ips = new_ips;
+                            }
+                        }
                         Some(_) => {}
                     }
                 }
@@ -3134,5 +3445,53 @@ mod tests {
         assert!(url.contains("token=tok123"));
         assert!(url.contains("platform=android"));
         assert!(url.contains("role=client"));
+    }
+
+    #[test]
+    fn opus_packet_samples_48khz_decodes_rfc6716_toc_durations() {
+        assert_eq!(opus_packet_samples_48khz(&[]), 960);
+        assert_eq!(opus_packet_samples_48khz(&[11 << 3]), 2880); // SILK WB 60ms
+        assert_eq!(opus_packet_samples_48khz(&[10 << 3]), 1920); // SILK WB 40ms
+        assert_eq!(opus_packet_samples_48khz(&[14 << 3]), 480);  // Hybrid FB 10ms
+        assert_eq!(opus_packet_samples_48khz(&[15 << 3]), 960);  // Hybrid FB 20ms
+        assert_eq!(opus_packet_samples_48khz(&[28 << 3]), 120);  // CELT FB 2.5ms
+        assert_eq!(opus_packet_samples_48khz(&[29 << 3]), 240);  // CELT FB 5ms
+        assert_eq!(opus_packet_samples_48khz(&[31 << 3]), 960);  // CELT FB 20ms
+        assert_eq!(opus_packet_samples_48khz(&[(31 << 3) | 1]), 1920); // 2 x 20ms
+        assert_eq!(opus_packet_samples_48khz(&[(10 << 3) | 3, 3]), 5760); // 3 x 40ms
+        assert_eq!(opus_packet_samples_48khz(&[(11 << 3) | 3, 5]), 5760); // clamped 120ms max
+    }
+
+    #[test]
+    fn host_video_queue_bounds_frames_and_preserves_sps_pps_and_idr() {
+        let q = HostVideoQueue::new(3);
+        let sps_pps = vec![0, 0, 0, 1, 0x67, 0x42, 0xE0, 0x1F, 0, 0, 0, 1, 0x68, 0xCE];
+        let idr = vec![0, 0, 0, 1, 0x65, 0x88, 0x84];
+        let p_frame = vec![0, 0, 0, 1, 0x41, 0x9A, 0x24];
+        q.push(sps_pps.clone(), false);
+        assert_eq!(q.len(), 0);
+        assert_eq!(q.latest_sps_pps(), Some(sps_pps.clone()));
+        q.push(idr.clone(), true);
+        q.push(p_frame.clone(), false);
+        q.push(p_frame.clone(), false);
+        q.push(p_frame.clone(), false);
+        assert_eq!(q.len(), 3);
+        assert_eq!(q.dropped_count(), 1);
+        let (first, cfg) = q.try_pop().expect("first frame");
+        assert!(first.is_keyframe, "IDR must be preserved when dropping oldest P-frame");
+        assert_eq!(cfg, Some(sps_pps));
+    }
+
+    #[test]
+    fn host_audio_queue_drops_oldest_at_capacity() {
+        let q = HostAudioQueue::new(2);
+        q.push(vec![1]);
+        q.push(vec![2]);
+        q.push(vec![3]);
+        assert_eq!(q.len(), 2);
+        assert_eq!(q.dropped_count(), 1);
+        assert_eq!(q.try_pop(), Some(vec![2]));
+        assert_eq!(q.try_pop(), Some(vec![3]));
+        assert_eq!(q.try_pop(), None);
     }
 }

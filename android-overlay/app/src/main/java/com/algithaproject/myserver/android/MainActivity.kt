@@ -5281,6 +5281,12 @@ class MainActivity : TauriActivity() {
                     put("accessibilityConnected", ScreenControlAccessibilityService.isServiceConnected)
                     put("secureFlagWarning", ScreenCaptureService.secureFlagWarning)
                     put("thermalThrottled", ScreenCaptureService.thermalThrottled)
+                    put("turboServiceRunning", TurboScreenHostService.isRunning)
+                    put("activeScid", ScrcpyShizukuHost.activeScid)
+                    put("audioStatus", ScrcpyShizukuHost.audioStatus)
+                    put("controlStatus", ScrcpyShizukuHost.controlStatus)
+                    put("audioError", ScrcpyShizukuHost.audioError)
+                    put("controlError", ScrcpyShizukuHost.controlError)
                     put("scrcpyLastError", ScrcpyShizukuHost.lastError)
                     put("hostState", hostStateObj)
                 }.toString()
@@ -5359,6 +5365,9 @@ class MainActivity : TauriActivity() {
         fun setScreenHostPrivacyPause(paused: Boolean) {
             try {
                 ScreenStreamHostBridge.setPrivacyPaused(paused)
+                if (ScrcpyShizukuHost.isRunning()) {
+                    ScrcpyShizukuHost.setPrivacyPaused(paused)
+                }
                 if (ScreenCaptureService.isRunning && ScreenCaptureService.isPrivacyPaused != paused) {
                     val i = Intent(activity, ScreenCaptureService::class.java).apply {
                         action = ScreenCaptureService.ACTION_TOGGLE_PRIVACY

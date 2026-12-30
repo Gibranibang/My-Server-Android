@@ -261,6 +261,29 @@ if app_el is not None:
     screen_cap_svc.set(attr("exported"), "false")
     screen_cap_svc.set(attr("foregroundServiceType"), "mediaProjection")
 
+    turbo_host_svc = None
+    for s_el in app_el.findall("service"):
+        if s_el.get(attr("name")) == ".TurboScreenHostService":
+            turbo_host_svc = s_el
+            break
+    if turbo_host_svc is None:
+        turbo_host_svc = ET.SubElement(app_el, "service")
+        turbo_host_svc.set(attr("name"), ".TurboScreenHostService")
+    turbo_host_svc.set(attr("enabled"), "true")
+    turbo_host_svc.set(attr("exported"), "false")
+    turbo_host_svc.set(attr("foregroundServiceType"), "specialUse")
+    turbo_prop_name = "android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+    turbo_prop_val = "Active Shizuku or Root Remote Phone streaming host service"
+    turbo_prop_el = None
+    for p_el in turbo_host_svc.findall("property"):
+        if p_el.get(attr("name")) == turbo_prop_name:
+            turbo_prop_el = p_el
+            break
+    if turbo_prop_el is None:
+        turbo_prop_el = ET.SubElement(turbo_host_svc, "property")
+        turbo_prop_el.set(attr("name"), turbo_prop_name)
+    turbo_prop_el.set(attr("value"), turbo_prop_val)
+
     if ".ScreenControlAccessibilityService" not in existing_services:
         svc = ET.SubElement(app_el, "service")
         svc.set(attr("name"), ".ScreenControlAccessibilityService")

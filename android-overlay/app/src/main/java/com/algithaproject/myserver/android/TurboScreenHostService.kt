@@ -1,0 +1,304 @@
+package com.algithaproject.myserver.android
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.Context
+import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.net.wifi.WifiManager
+import android.os.Build
+import android.os.IBinder
+import android.os.PowerManager
+import androidx.core.app.NotificationCompat
+
+/**
+ * Foreground Service (`specialUse`, `targetSdk=35`) that keeps Turbo Mode
+ * (`ScrcpyShizukuHost`) alive when My-Server is backgrounded on aggressive ROMs.
+ *
+ * Holds a `PARTIAL_WAKE_LOCK` and low-latency `WifiLock` for the lifetime of the
+ * active stream and exposes Privacy Pause / Resume and Stop notification controls.
+ * Strictly avoids audio focus changes so Listen Together playback is unaffected.
+ */
+class TurboScreenHostService : Service() {
+
+    companion object {
+        const val ACTION_START = "com.algithaproject.myserver.TURBO_HOST_START"
+        const val ACTION_STOP = "com.algithaproject.myserver.TURBO_HOST_STOP"
+        const val ACTION_REFRESH = "com.algithaproject.myserver.TURBO_HOST_REFRESH"
+        const val ACTION_TOGGLE_PRIVACY = "com.algithaproject.myserver.TURBO_HOST_PRIVACY"
+
+        private const val CHANNEL_ID = "myserver_screen_host"
+        private const val NOTIF_ID = 4921
+        private const val WAKELOCK_TAG = "MyServer:TurboScreenHostCpu"
+        private const val WIFILOCK_TAG = "MyServer:TurboScreenHostWifi"
+        private const val WAKELOCK_TIMEOUT_MS = 6L * 60L * 60L * 1000L
+
+        @Volatile
+        var isRunning: Boolean = false
+            private set
+
+        fun start(context: Context) {
+            val appCtx = context.applicationContext
+            try {
+                val intent = Intent(appCtx, TurboScreenHostService::class.java).apply {
+                    action = ACTION_START
+                }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    appCtx.startForegroundService(intent)
+                } else {
+                    appCtx.startService(intent)
+                }
+            } catch (_: Throwable) {
+            }
+        }
+
+        fun refresh(context: Context) {
+            if (!isRunning) return
+            val appCtx = context.applicationContext
+            try {
+                val intent = Intent(appCtx, TurboScreenHostService::class.java).apply {
+                    action = ACTION_REFRESH
+                }
+                appCtx.startService(intent)
+            } catch (_: Throwable) {
+            }
+        }
+
+        fun stop(context: Context) {
+            if (!isRunning) return
+            val appCtx = context.applicationContext
+            try {
+                val intent = Intent(appCtx, TurboScreenHostService::class.java).apply {
+                    action = ACTION_STOP
+                }
+                appCtx.startService(intent)
+            } catch (_: Throwable) {
+                try {
+                    appCtx.stopService(Intent(appCtx, TurboScreenHostService::class.java))
+                } catch (_: Throwable) {
+                }
+            }
+        }
+    }
+
+    private var wakeLock: PowerManager.WakeLock? = null
+    private var wifiLock: WifiManager.WifiLock? = null
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onCreate() {
+        super.onCreate()
+        ensureChannel()
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        when (intent?.action) {
+            ACTION_STOP -> {
+                if (ScrcpyShizukuHost.isRunning()) {
+                    ScrcpyShizukuHost.stop(fromService = true)
+                }
+                shutdownService()
+                return START_NOT_STICKY
+            }
+            ACTION_TOGGLE_PRIVACY -> {
+                val nextPaused = !ScrcpyShizukuHost.isPrivacyPaused
+                ScreenStreamHostBridge.setPrivacyPaused(nextPaused)
+                ScrcpyShizukuHost.setPrivacyPaused(nextPaused)
+                updateNotification()
+                return START_STICKY
+            }
+            ACTION_REFRESH -> {
+                if (isRunning) {
+                    updateNotification()
+                }
+                return START_STICKY
+            }
+            ACTION_START, null -> {
+                startForegroundContract()
+                isRunning = true
+                acquireWakeLock()
+                acquireWifiLock()
+                updateNotification()
+                return START_STICKY
+            }
+        }
+        return START_NOT_STICKY
+    }
+
+    private fun startForegroundContract() {
+        ensureChannel()
+        val notif = buildNotification()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            startForeground(NOTIF_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+        } else {
+            startForeground(NOTIF_ID, notif)
+        }
+    }
+
+    private fun ensureChannel() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val mgr = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+            if (mgr.getNotificationChannel(CHANNEL_ID) == null) {
+                val ch = NotificationChannel(
+                    CHANNEL_ID,
+                    "Remote Phone Streaming",
+                    NotificationManager.IMPORTANCE_LOW
+                ).apply {
+                    description = "Active screen sharing session controls"
+                    setShowBadge(false)
+                }
+                mgr.createNotificationChannel(ch)
+            }
+        }
+    }
+
+    private fun buildNotification(): Notification {
+        val openIntent = Intent(this, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+        val openPi = PendingIntent.getActivity(
+            this,
+            20,
+            openIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val privacyIntent = Intent(this, TurboScreenHostService::class.java).apply {
+            action = ACTION_TOGGLE_PRIVACY
+        }
+        val privacyPi = PendingIntent.getService(
+            this,
+            21,
+            privacyIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val stopIntent = Intent(this, TurboScreenHostService::class.java).apply {
+            action = ACTION_STOP
+        }
+        val stopPi = PendingIntent.getService(
+            this,
+            22,
+            stopIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val modeLabel = if (ScrcpyShizukuHost.activeMode.equals(PrivilegedBridge.MODE_ROOT, ignoreCase = true)) {
+            "Root"
+        } else {
+            "Shizuku"
+        }
+        val statusText = if (ScrcpyShizukuHost.isPrivacyPaused) {
+            "Privacy Pause active (screen blacked out)"
+        } else {
+            "Sharing phone screen (Turbo · $modeLabel)"
+        }
+
+        return NotificationCompat.Builder(this, CHANNEL_ID)
+            .setSmallIcon(android.R.drawable.presence_video_online)
+            .setContentTitle("My-Server Remote Phone")
+            .setContentText(statusText)
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setContentIntent(openPi)
+            .addAction(
+                android.R.drawable.ic_lock_lock,
+                if (ScrcpyShizukuHost.isPrivacyPaused) "Resume" else "Privacy Pause",
+                privacyPi
+            )
+            .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Stop", stopPi)
+            .build()
+    }
+
+    private fun updateNotification() {
+        try {
+            val mgr = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+            mgr?.notify(NOTIF_ID, buildNotification())
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun acquireWakeLock() {
+        try {
+            var wl = wakeLock
+            if (wl == null) {
+                val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return
+                wl = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, WAKELOCK_TAG).apply {
+                    setReferenceCounted(false)
+                }
+                wakeLock = wl
+            }
+            if (!wl.isHeld) {
+                wl.acquire(WAKELOCK_TIMEOUT_MS)
+            }
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun releaseWakeLock() {
+        try {
+            val wl = wakeLock
+            if (wl != null && wl.isHeld) {
+                wl.release()
+            }
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun acquireWifiLock() {
+        try {
+            var lock = wifiLock
+            if (lock == null) {
+                val wm = applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager ?: return
+                val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+                } else {
+                    @Suppress("DEPRECATION")
+                    WifiManager.WIFI_MODE_FULL_HIGH_PERF
+                }
+                lock = wm.createWifiLock(mode, WIFILOCK_TAG).apply {
+                    setReferenceCounted(false)
+                }
+                wifiLock = lock
+            }
+            if (!lock.isHeld) {
+                lock.acquire()
+            }
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun releaseWifiLock() {
+        try {
+            val lock = wifiLock
+            if (lock != null && lock.isHeld) {
+                lock.release()
+            }
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun shutdownService() {
+        isRunning = false
+        releaseWifiLock()
+        releaseWakeLock()
+        try {
+            stopForeground(STOP_FOREGROUND_REMOVE)
+        } catch (_: Throwable) {
+        }
+        stopSelf()
+    }
+
+    override fun onDestroy() {
+        if (isRunning) {
+            isRunning = false
+            releaseWifiLock()
+            releaseWakeLock()
+        }
+        if (ScrcpyShizukuHost.isRunning()) {
+            ScrcpyShizukuHost.stop(fromService = true)
+        }
+        super.onDestroy()
+    }
+}
