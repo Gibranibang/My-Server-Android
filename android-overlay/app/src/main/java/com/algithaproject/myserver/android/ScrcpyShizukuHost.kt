@@ -13,6 +13,7 @@ import java.io.FileOutputStream
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
@@ -263,7 +264,27 @@ class ScrcpyHostInstance(
         private set
 
     @Volatile
+    var uhidDisabledByCrash: Boolean = false
+
+    @Volatile
     private var lastStdoutLine: String = ""
+
+    @Volatile
+    private var lastStdoutErrorLine: String = ""
+
+    @Volatile
+    private var uhidSentForSession: Boolean = false
+
+    @Volatile
+    var procExitCode: Int? = null
+        private set
+
+    @Volatile
+    var procStderrSummary: String = ""
+        private set
+
+    @Volatile
+    private var procDoneLatch: CountDownLatch = CountDownLatch(1)
 
     @Volatile
     var isPrivacyPaused: Boolean = false
@@ -496,6 +517,11 @@ class ScrcpyHostInstance(
         lastError = ""
         lastStopReason = ""
         lastStdoutLine = ""
+        lastStdoutErrorLine = ""
+        procExitCode = null
+        procStderrSummary = ""
+        uhidSentForSession = false
+        procDoneLatch = CountDownLatch(1)
         audioError = ""
         controlError = ""
         audioStatus = if (spec.audioEnabled) "connecting" else "disabled"
@@ -509,7 +535,8 @@ class ScrcpyHostInstance(
         activeScid = sessionScid
         val socketName = "scrcpy_$sessionScid"
         appContext = context.applicationContext
-        val probeUhid = PrivilegedBridge.runShellCommand(execMode, "test -c /dev/uhid && exec 3<>/dev/uhid")
+        val probeUhid = !ScrcpySessionManager.uhidDisabledByCrash &&
+            PrivilegedBridge.runShellCommand(execMode, "test -c /dev/uhid && exec 3<>/dev/uhid")
 
         val isVirtual = spec.displayMode.equals("virtual", ignoreCase = true)
         val safeW = (spec.width.coerceIn(320, 1920) and 0xFFFE)
@@ -585,6 +612,11 @@ class ScrcpyHostInstance(
                         val trimmed = line.trim()
                         if (trimmed.isNotEmpty()) {
                             lastStdoutLine = trimmed.take(180)
+                            if (trimmed.contains("ERROR") || trimmed.contains("Exception") ||
+                                trimmed.contains("Failed") || trimmed.contains("Permission") || trimmed.contains("denied")
+                            ) {
+                                lastStdoutErrorLine = trimmed.take(180)
+                            }
                         }
                     }
                 }
@@ -595,29 +627,38 @@ class ScrcpyHostInstance(
             start()
         }
 
+        val myLatch = procDoneLatch
         Thread({
             try {
                 val errOut = proc.errorStream.bufferedReader().readText().trim()
                 val code = proc.waitFor()
-                if (running.get() && instanceRunId.get() == myRunId) {
-                    lastError = if (errOut.isNotEmpty()) {
-                        val lines = errOut.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.toList()
-                        val keyLine = lines.firstOrNull {
-                            it.contains("Exception") || it.contains("Error") || it.contains("ERROR") ||
-                                it.contains("Failed") || it.contains("Permission") || it.contains("denied")
-                        }
-                        (keyLine ?: lines.lastOrNull() ?: "scrcpy-server exited ($code)").take(180)
-                    } else if (lastStdoutLine.isNotEmpty()) {
-                        lastStdoutLine
-                    } else {
-                        "scrcpy-server exited ($code)"
+                procExitCode = code
+                val summary = if (errOut.isNotEmpty()) {
+                    val lines = errOut.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.toList()
+                    val keyLine = lines.firstOrNull {
+                        it.contains("Exception") || it.contains("Error") || it.contains("ERROR") ||
+                            it.contains("Failed") || it.contains("Permission") || it.contains("denied")
                     }
+                    (keyLine ?: lines.lastOrNull() ?: "scrcpy-server exited ($code)").take(180)
+                } else if (lastStdoutErrorLine.isNotEmpty()) {
+                    lastStdoutErrorLine
+                } else if (lastStdoutLine.isNotEmpty()) {
+                    lastStdoutLine
+                } else {
+                    "scrcpy-server exited ($code)"
+                }
+                procStderrSummary = summary
+                if (running.get() && instanceRunId.get() == myRunId) {
+                    lastError = summary
                 }
             } catch (t: Throwable) {
+                val msg = "scrcpy-server error: ${t.message ?: t.javaClass.simpleName}"
+                procStderrSummary = msg
                 if (running.get() && instanceRunId.get() == myRunId && lastError.isEmpty()) {
-                    lastError = "scrcpy-server error: ${t.message ?: t.javaClass.simpleName}"
+                    lastError = msg
                 }
             } finally {
+                myLatch.countDown()
                 if (running.get() && instanceRunId.get() == myRunId) {
                     stop("scrcpy_proc_exit")
                 }
@@ -676,12 +717,14 @@ class ScrcpyHostInstance(
                     try { onChange() } catch (_: Throwable) {}
                 }
             }
+            var pendingControlOut: DataOutputStream? = null
             try {
                 val cs = LocalSocket()
                 cs.connect(LocalSocketAddress(socketName, LocalSocketAddress.Namespace.ABSTRACT))
                 controlSocket = cs
                 val out = DataOutputStream(cs.outputStream)
                 controlOut = out
+                pendingControlOut = out
                 controlInThread = Thread({
                     try {
                         val ins = cs.inputStream
@@ -695,19 +738,8 @@ class ScrcpyHostInstance(
                     isDaemon = true
                     start()
                 }
-                if (enableUhidKeyboard) {
-                    try {
-                        writeUhidCreateKeyboard(out)
-                        uhidKeyboardActive = true
-                        keyboardMode = "uhid"
-                    } catch (_: Throwable) {
-                        uhidKeyboardActive = false
-                        keyboardMode = "inject_meta"
-                    }
-                } else {
-                    uhidKeyboardActive = false
-                    keyboardMode = "inject_meta"
-                }
+                uhidKeyboardActive = false
+                keyboardMode = "inject_meta"
                 controlStatus = "connected"
                 controlError = ""
                 if (spec.displayMode.equals("virtual", ignoreCase = true) && !spec.appPackage.isNullOrBlank()) {
@@ -734,6 +766,23 @@ class ScrcpyHostInstance(
             if (codecId != ScrcpySessionManager.VIDEO_CODEC_ID_H264) {
                 lastError = "Unsupported scrcpy video codec: 0x${Integer.toHexString(codecId)}"
                 return
+            }
+
+            // Initialize UHID external keyboard ONLY after video stream header is alive,
+            // so a broken /dev/uhid or SELinux rule can never mask or kill startup before frame 0.
+            val ctlOut = pendingControlOut
+            if (enableUhidKeyboard && ctlOut != null) {
+                try {
+                    uhidSentForSession = true
+                    writeUhidCreateKeyboard(ctlOut)
+                    uhidKeyboardActive = true
+                    keyboardMode = "uhid"
+                    try { onChange() } catch (_: Throwable) {}
+                } catch (_: Throwable) {
+                    uhidKeyboardActive = false
+                    uhidSentForSession = false
+                    keyboardMode = "inject_meta"
+                }
             }
 
             while (running.get()) {
@@ -766,8 +815,32 @@ class ScrcpyHostInstance(
                 }
             }
         } catch (t: Throwable) {
-            if (running.get() && instanceRunId.get() == myRunId && lastError.isEmpty()) {
-                lastError = "video stream closed: ${t.message ?: t.javaClass.simpleName}"
+            if (running.get() && instanceRunId.get() == myRunId) {
+                if (t is java.io.EOFException) {
+                    // Wait briefly for scrcpy-server process stderr/stdout summary so we never mask the real error.
+                    try { procDoneLatch.await(850L, TimeUnit.MILLISECONDS) } catch (_: Throwable) {}
+                    try { stdoutThread?.join(200L) } catch (_: Throwable) {}
+                    val realErr = procStderrSummary
+                        .ifEmpty { lastStdoutErrorLine }
+                        .ifEmpty { lastStdoutLine }
+                    if (uhidSentForSession && !ScrcpySessionManager.uhidDisabledByCrash &&
+                        (realErr.contains("uhid", ignoreCase = true) ||
+                            realErr.contains("InputManager", ignoreCase = true) ||
+                            realErr.contains("ErrnoException", ignoreCase = true) ||
+                            lastVideoFrameMs == 0L)
+                    ) {
+                        ScrcpySessionManager.uhidDisabledByCrash = true
+                    }
+                    if (lastError.isEmpty()) {
+                        lastError = if (realErr.isNotEmpty()) {
+                            realErr
+                        } else {
+                            "video stream closed: EOFException" + (procExitCode?.let { " (exit $it)" } ?: "")
+                        }
+                    }
+                } else if (lastError.isEmpty()) {
+                    lastError = "video stream closed: ${t.message ?: t.javaClass.simpleName}"
+                }
             }
         } finally {
             if (running.get() && instanceRunId.get() == myRunId) stop("video_stream_closed")
@@ -1226,6 +1299,9 @@ object ScrcpySessionManager {
     @Volatile
     var lastStopReason: String = ""
         private set
+
+    @Volatile
+    var uhidDisabledByCrash: Boolean = false
 
     @Volatile
     var onStateChanged: (() -> Unit)? = null
