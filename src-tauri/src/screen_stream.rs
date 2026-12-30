@@ -3530,6 +3530,30 @@ async fn run_host_loop(
                         push_host_signal_event(text.to_string());
                         continue;
                     }
+                    if msg_type == "display_power" {
+                        let req_sid = val.get("session_id").and_then(|v| v.as_str()).unwrap_or("");
+                        let matches_active = active_rtc
+                            .as_ref()
+                            .map(|r| req_sid.is_empty() || r.session_id == req_sid)
+                            .unwrap_or(false);
+                        if matches_active {
+                            let on = val.get("on").and_then(|v| v.as_bool()).unwrap_or(true);
+                            if let Ok(mut dq) = input_queue.lock() {
+                                dq.retain(|item| !item.contains("\"display_power\""));
+                                if dq.len() >= 64 {
+                                    dq.pop_front();
+                                }
+                                dq.push_back(
+                                    serde_json::json!({
+                                        "kind": "display_power",
+                                        "on": on
+                                    })
+                                    .to_string(),
+                                );
+                            }
+                        }
+                        continue;
+                    }
                     if msg_type == "display_resize" {
                         if is_virtual {
                             let req_sid = val.get("session_id").and_then(|v| v.as_str()).unwrap_or("");
@@ -3623,6 +3647,7 @@ async fn run_host_loop(
                                                 dq.pop_front();
                                             }
                                             dq.push_back("{\"kind\":\"release_all\"}".to_string());
+                                            dq.push_back("{\"kind\":\"display_power\",\"on\":true}".to_string());
                                         }
                                     }
                                     host_rtc.drain_outputs(&input_queue, &state).await;
@@ -3707,6 +3732,7 @@ async fn run_host_loop(
                             active_rtc = None;
                             if let Ok(mut dq) = input_queue.lock() {
                                 dq.push_back("{\"kind\":\"release_all\"}".to_string());
+                                dq.push_back("{\"kind\":\"display_power\",\"on\":true}".to_string());
                             }
                             if let Ok(mut s) = state.lock() {
                                 s.session_id = None;
@@ -3731,6 +3757,7 @@ async fn run_host_loop(
                             active_rtc = None;
                             if let Ok(mut dq) = input_queue.lock() {
                                 dq.push_back("{\"kind\":\"release_all\"}".to_string());
+                                dq.push_back("{\"kind\":\"display_power\",\"on\":true}".to_string());
                             }
                             if let Ok(mut s) = state.lock() {
                                 s.session_id = None;

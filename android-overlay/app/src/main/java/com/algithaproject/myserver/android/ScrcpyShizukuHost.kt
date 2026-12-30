@@ -180,7 +180,8 @@ data class StreamLaunchSpec(
     val systemDecorations: Boolean = false,
     val desktopMode: Boolean = false,
     val imePolicy: String = "local",
-    val vdName: String = "MyServerApp"
+    val vdName: String = "MyServerApp",
+    val skipUhidRetry: Boolean = false
 )
 
 /**
@@ -274,6 +275,14 @@ class ScrcpyHostInstance(
 
     @Volatile
     private var uhidSentForSession: Boolean = false
+
+    @Volatile
+    internal var shouldRetryWithoutUhid: Boolean = false
+        private set
+
+    @Volatile
+    var isPhysicalScreenOff: Boolean = false
+        private set
 
     @Volatile
     var procExitCode: Int? = null
@@ -464,6 +473,14 @@ class ScrcpyHostInstance(
         }
     }
 
+    private fun writeSetDisplayPower(out: DataOutputStream, on: Boolean) {
+        synchronized(out) {
+            out.writeByte(ScrcpySessionManager.SC_CONTROL_MSG_TYPE_SET_DISPLAY_POWER)
+            out.writeByte(if (on) 1 else 0)
+            out.flush()
+        }
+    }
+
     private fun releaseAllInputs(out: DataOutputStream) {
         if (pointerPressed) {
             pointerPressed = false
@@ -521,6 +538,8 @@ class ScrcpyHostInstance(
         procExitCode = null
         procStderrSummary = ""
         uhidSentForSession = false
+        shouldRetryWithoutUhid = false
+        isPhysicalScreenOff = false
         procDoneLatch = CountDownLatch(1)
         audioError = ""
         controlError = ""
@@ -535,7 +554,8 @@ class ScrcpyHostInstance(
         activeScid = sessionScid
         val socketName = "scrcpy_$sessionScid"
         appContext = context.applicationContext
-        val probeUhid = !ScrcpySessionManager.uhidDisabledByCrash &&
+        val probeUhid = !spec.skipUhidRetry &&
+            !ScrcpySessionManager.isUhidDisabledForDevice(context) &&
             PrivilegedBridge.runShellCommand(execMode, "test -c /dev/uhid && exec 3<>/dev/uhid")
 
         val isVirtual = spec.displayMode.equals("virtual", ignoreCase = true)
@@ -563,6 +583,7 @@ class ScrcpyHostInstance(
             append(" video_bit_rate=8000000")
             append(" control=true")
             append(" cleanup=true")
+            append(" stay_awake=true")
             append(" send_device_meta=false")
             append(" send_frame_meta=true")
             append(" send_dummy_byte=false")
@@ -635,11 +656,19 @@ class ScrcpyHostInstance(
                 procExitCode = code
                 val summary = if (errOut.isNotEmpty()) {
                     val lines = errOut.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.toList()
-                    val keyLine = lines.firstOrNull {
+                    val keyIdx = lines.indexOfFirst {
                         it.contains("Exception") || it.contains("Error") || it.contains("ERROR") ||
                             it.contains("Failed") || it.contains("Permission") || it.contains("denied")
                     }
-                    (keyLine ?: lines.lastOrNull() ?: "scrcpy-server exited ($code)").take(180)
+                    val causedLine = lines.drop(if (keyIdx >= 0) keyIdx + 1 else 0).firstOrNull {
+                        it.startsWith("Caused by:", ignoreCase = true)
+                    }
+                    val rawSummary = when {
+                        keyIdx >= 0 && causedLine != null -> "${lines[keyIdx]} | $causedLine"
+                        keyIdx >= 0 -> lines[keyIdx]
+                        else -> lines.lastOrNull() ?: "scrcpy-server exited ($code)"
+                    }
+                    rawSummary.take(220)
                 } else if (lastStdoutErrorLine.isNotEmpty()) {
                     lastStdoutErrorLine
                 } else if (lastStdoutLine.isNotEmpty()) {
@@ -823,13 +852,17 @@ class ScrcpyHostInstance(
                     val realErr = procStderrSummary
                         .ifEmpty { lastStdoutErrorLine }
                         .ifEmpty { lastStdoutLine }
-                    if (uhidSentForSession && !ScrcpySessionManager.uhidDisabledByCrash &&
-                        (realErr.contains("uhid", ignoreCase = true) ||
+                    if (uhidSentForSession &&
+                        (realErr.contains("Controller error", ignoreCase = true) ||
+                            realErr.contains("uhid", ignoreCase = true) ||
                             realErr.contains("InputManager", ignoreCase = true) ||
                             realErr.contains("ErrnoException", ignoreCase = true) ||
                             lastVideoFrameMs == 0L)
                     ) {
-                        ScrcpySessionManager.uhidDisabledByCrash = true
+                        ScrcpySessionManager.markUhidDisabledForDevice(appContext)
+                        if (isMain && lastVideoFrameMs == 0L && !spec.skipUhidRetry) {
+                            shouldRetryWithoutUhid = true
+                        }
                     }
                     if (lastError.isEmpty()) {
                         lastError = if (realErr.isNotEmpty()) {
@@ -969,6 +1002,12 @@ class ScrcpyHostInstance(
                             if (isPrivacyPaused) {
                                 releaseAllInputs(out)
                             }
+                            try { onChange() } catch (_: Throwable) {}
+                        }
+                        "display_power" -> {
+                            val on = obj.optBoolean("on", true)
+                            writeSetDisplayPower(out, on)
+                            isPhysicalScreenOff = !on
                             try { onChange() } catch (_: Throwable) {}
                         }
                         "request_keyframe" -> {
@@ -1177,6 +1216,7 @@ class ScrcpyHostInstance(
             put("engine", activeMode)
             put("activeScid", activeScid)
             put("privacyPaused", isPrivacyPaused)
+            put("screenOff", isPhysicalScreenOff)
             put("audioStatus", audioStatus)
             put("controlStatus", controlStatus)
             put("keyboardMode", keyboardMode)
@@ -1201,6 +1241,13 @@ class ScrcpyHostInstance(
         isPrivacyPaused = false
         pointerPressed = false
         val outRef = controlOut
+        if (isPhysicalScreenOff && outRef != null) {
+            try {
+                writeSetDisplayPower(outRef, true)
+            } catch (_: Throwable) {
+            }
+        }
+        isPhysicalScreenOff = false
         if (uhidKeyboardActive && outRef != null) {
             uhidKeyboardActive = false
             try {
@@ -1262,6 +1309,7 @@ object ScrcpySessionManager {
     internal const val AUDIO_CODEC_ID_OPUS = 0x6f707573
     internal const val SC_CONTROL_MSG_TYPE_INJECT_KEYCODE = 0
     internal const val SC_CONTROL_MSG_TYPE_INJECT_TEXT = 1
+    internal const val SC_CONTROL_MSG_TYPE_SET_DISPLAY_POWER = 10
     internal const val SC_CONTROL_MSG_TYPE_UHID_CREATE = 12
     internal const val SC_CONTROL_MSG_TYPE_UHID_INPUT = 13
     internal const val SC_CONTROL_MSG_TYPE_UHID_DESTROY = 14
@@ -1283,9 +1331,13 @@ object ScrcpySessionManager {
         0xC0.toByte()
     )
 
+    private const val PREFS_NAME = "myserver_screen_host"
+    private const val KEY_UHID_DISABLED_FP = "uhid_disabled_fingerprint"
+
     private val secureRandom = SecureRandom()
     private val sessions = ConcurrentHashMap<String, ScrcpyHostInstance>()
     private val signalPumpRunning = AtomicBoolean(false)
+    private val uhidRetriedThisStart = AtomicBoolean(false)
     private var signalPumpThread: Thread? = null
     private var appContext: Context? = null
 
@@ -1305,6 +1357,31 @@ object ScrcpySessionManager {
 
     @Volatile
     var onStateChanged: (() -> Unit)? = null
+
+    internal fun isUhidDisabledForDevice(context: Context): Boolean {
+        if (uhidDisabledByCrash) return true
+        return try {
+            val sp = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            val saved = sp.getString(KEY_UHID_DISABLED_FP, null)
+            val matches = !saved.isNullOrEmpty() && saved == android.os.Build.FINGERPRINT
+            if (matches) uhidDisabledByCrash = true
+            matches
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    internal fun markUhidDisabledForDevice(context: Context?) {
+        uhidDisabledByCrash = true
+        if (context == null) return
+        try {
+            context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putString(KEY_UHID_DISABLED_FP, android.os.Build.FINGERPRINT)
+                .apply()
+        } catch (_: Throwable) {
+        }
+    }
 
     internal fun generateScidHex(): String {
         val positive = secureRandom.nextInt() and 0x7FFFFFFF
@@ -1418,6 +1495,8 @@ object ScrcpySessionManager {
 
     fun anyPrivacyPaused(): Boolean = sessions.values.any { it.isRunning() && it.isPrivacyPaused }
 
+    fun anyPhysicalScreenOff(): Boolean = sessions.values.any { it.isRunning() && it.isPhysicalScreenOff }
+
     fun primaryActiveMode(): String {
         val main = sessions[MAIN_STREAM_ID]
         if (main != null && main.isRunning()) return main.activeMode
@@ -1427,6 +1506,7 @@ object ScrcpySessionManager {
 
     fun startMain(context: Context, hostConfigJson: String): Boolean {
         baseHostConfigJson = hostConfigJson
+        uhidRetriedThisStart.set(false)
         val ok = startStream(
             context = context,
             hostConfigJson = hostConfigJson,
@@ -1807,6 +1887,40 @@ object ScrcpySessionManager {
             spec = spec,
             onTerminated = { endedId, endedInst ->
                 val removed = sessions.remove(endedId, endedInst)
+                val ctx = appContext
+                val canAutoRetry = removed &&
+                    endedId == MAIN_STREAM_ID &&
+                    endedInst.shouldRetryWithoutUhid &&
+                    endedInst.lastStopReason == "video_stream_closed" &&
+                    ctx != null &&
+                    uhidRetriedThisStart.compareAndSet(false, true)
+                if (canAutoRetry && ctx != null) {
+                    lastError = ""
+                    lastStopReason = ""
+                    val retryCfg = baseHostConfigJson
+                    Thread({
+                        SystemClock.sleep(150L)
+                        if (sessions[MAIN_STREAM_ID] == null && lastStopReason != "manual_stop") {
+                            val ok = startStream(
+                                context = ctx,
+                                hostConfigJson = retryCfg,
+                                spec = StreamLaunchSpec(
+                                    streamId = MAIN_STREAM_ID,
+                                    displayMode = "main",
+                                    audioEnabled = true,
+                                    skipUhidRetry = true
+                                )
+                            )
+                            if (ok) {
+                                ensureSignalPumpRunning(ctx)
+                            }
+                        }
+                    }, "MyServer-UhidRetry").apply {
+                        isDaemon = true
+                        start()
+                    }
+                    return@ScrcpyHostInstance
+                }
                 if (endedId == MAIN_STREAM_ID) {
                     if (endedInst.lastError.isNotEmpty()) {
                         lastError = endedInst.lastError
@@ -1815,7 +1929,6 @@ object ScrcpySessionManager {
                         lastStopReason = endedInst.lastStopReason
                     }
                 }
-                val ctx = appContext
                 if (activeCount() == 0 && ctx != null) {
                     appContext = null
                     stopSignalPump()
@@ -2215,6 +2328,9 @@ object ScrcpyShizukuHost {
 
     val isPrivacyPaused: Boolean
         get() = ScrcpySessionManager.getInstance(ScrcpySessionManager.MAIN_STREAM_ID)?.isPrivacyPaused ?: false
+
+    val isPhysicalScreenOff: Boolean
+        get() = ScrcpySessionManager.anyPhysicalScreenOff()
 
     fun isTurboAvailable(): Boolean {
         return PrivilegedBridge.isShizukuAuthorized() || PrivilegedBridge.isRootAvailable()

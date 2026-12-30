@@ -5273,6 +5273,7 @@ class MainActivity : TauriActivity() {
                     put("running", running)
                     put("engine", engine)
                     put("privacyPaused", ScrcpyShizukuHost.isPrivacyPaused || ScreenCaptureService.isPrivacyPaused || hostStateObj.optBoolean("privacy_paused", false))
+                    put("screenOff", ScrcpyShizukuHost.isPhysicalScreenOff)
                     put("turboAvailable", ScrcpyShizukuHost.isTurboAvailable())
                     put("shizukuAuthorized", PrivilegedBridge.isShizukuAuthorized())
                     put("shizukuRunning", PrivilegedBridge.isShizukuRunning())
