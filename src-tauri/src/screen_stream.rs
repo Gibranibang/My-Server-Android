@@ -215,6 +215,58 @@ fn has_idr_android(bitstream: &[u8]) -> bool {
         .any(|nal| !nal.is_empty() && (nal[0] & 0x1F) == 5)
 }
 
+fn has_slice_nal_android(bitstream: &[u8]) -> bool {
+    split_annex_b_nals_android(bitstream)
+        .iter()
+        .any(|nal| !nal.is_empty() && matches!(nal[0] & 0x1F, 1..=5))
+}
+
+fn extract_sps_profile_idc_android(bitstream: &[u8]) -> Option<u8> {
+    for nal in split_annex_b_nals_android(bitstream) {
+        if nal.len() >= 2 && (nal[0] & 0x1F) == 7 {
+            return Some(nal[1]);
+        }
+    }
+    None
+}
+
+fn pick_h264_pt_for_writer(rtc: &mut Rtc, mid: Mid, preferred_profile_idc: Option<u8>) -> Option<Pt> {
+    let writer = rtc.writer(mid)?;
+    let mut best_pm1_exact: Option<Pt> = None;
+    let mut best_pm1_cb: Option<Pt> = None;
+    let mut best_pm1_any: Option<Pt> = None;
+    let mut best_any: Option<Pt> = None;
+    for p in writer.payload_params() {
+        let spec = p.spec();
+        if spec.codec != str0m::format::Codec::H264 {
+            continue;
+        }
+        if best_any.is_none() {
+            best_any = Some(p.pt());
+        }
+        if spec.format.packetization_mode == Some(1) {
+            if best_pm1_any.is_none() {
+                best_pm1_any = Some(p.pt());
+            }
+            if let Some(plid) = spec.format.profile_level_id {
+                let prof = ((plid >> 16) & 0xFF) as u8;
+                if let Some(want) = preferred_profile_idc {
+                    if prof == want && best_pm1_exact.is_none() {
+                        best_pm1_exact = Some(p.pt());
+                    }
+                }
+                if plid == 0x42e01f && best_pm1_cb.is_none() {
+                    best_pm1_cb = Some(p.pt());
+                }
+            }
+        }
+    }
+    best_pm1_exact
+        .or(best_pm1_cb)
+        .or(best_pm1_any)
+        .or(best_any)
+}
+
 pub const VIDEO_RING_CAPACITY: usize = 16;
 pub const AUDIO_RING_CAPACITY: usize = 24;
 pub const VIDEO_FLAG_KEYFRAME: u32 = 1 << 0;
@@ -2497,12 +2549,7 @@ impl ActiveHostRtc {
                     Event::MediaAdded(media) => {
                         if media.kind == MediaKind::Video && self.video_mid.is_none() {
                             self.video_mid = Some(media.mid);
-                            if let Some(writer) = self.rtc.writer(media.mid) {
-                                self.video_pt = writer
-                                    .payload_params()
-                                    .find(|p| p.spec().codec == str0m::format::Codec::H264)
-                                    .map(|p| p.pt());
-                            }
+                            self.video_pt = pick_h264_pt_for_writer(&mut self.rtc, media.mid, None);
                         } else if media.kind == MediaKind::Audio && self.audio_mid.is_none() {
                             self.audio_mid = Some(media.mid);
                             if let Some(writer) = self.rtc.writer(media.mid) {
@@ -2676,11 +2723,21 @@ async fn run_host_loop(
                     HostCmd::PrivacyPaused(paused) => {
                         if let Some(rtc) = active_rtc.as_mut() {
                             rtc.privacy_paused = paused;
+                            let msg = SignalingMessage::PrivacyPause {
+                                session_id: rtc.session_id.clone(),
+                                paused,
+                            };
+                            if let Ok(t) = msg.to_json() {
+                                let _ = ws_write.send(WsMessage::Text(t.into())).await;
+                            }
                         }
                     }
                     HostCmd::VideoFrame { data, is_keyframe } => {
                         if has_sps_pps_android(&data) {
                             cached_sps_pps = Some(extract_sps_pps_prefix_android(&data));
+                        }
+                        if !has_slice_nal_android(&data) {
+                            continue;
                         }
                         let is_idr = is_keyframe || has_idr_android(&data);
                         let payload = if is_idr && !has_sps_pps_android(&data) {
@@ -2700,31 +2757,43 @@ async fn run_host_loop(
                         }
                         if let Some(rtc) = active_rtc.as_mut() {
                             if rtc.dtls_connected && !rtc.privacy_paused {
-                                if let (Some(mid), Some(pt)) = (rtc.video_mid, rtc.video_pt) {
-                                    if rtc.needs_keyframe_resend && !is_idr {
-                                        if let Some(ref cached) = cached_last_idr {
-                                            let pts_90k = (rtc.started_at.elapsed().as_micros() as u64)
-                                                .saturating_mul(90) / 1000;
-                                            if let Some(writer) = rtc.rtc.writer(mid) {
-                                                let mt = MediaTime::new(pts_90k, Frequency::NINETY_KHZ);
-                                                let _ = writer.write(pt, Instant::now(), mt, cached.clone());
-                                            }
-                                            rtc.needs_keyframe_resend = false;
-                                            rtc.last_video_sent_at = Instant::now();
-                                            rtc.drain_outputs(&input_queue, &state).await;
+                                if let Some(mid) = rtc.video_mid {
+                                    if is_idr {
+                                        let prof = cached_sps_pps
+                                            .as_deref()
+                                            .and_then(extract_sps_profile_idc_android);
+                                        if let Some(matched_pt) =
+                                            pick_h264_pt_for_writer(&mut rtc.rtc, mid, prof)
+                                        {
+                                            rtc.video_pt = Some(matched_pt);
                                         }
                                     }
-                                    let pts_90k = (rtc.started_at.elapsed().as_micros() as u64)
-                                        .saturating_mul(90) / 1000;
-                                    if let Some(writer) = rtc.rtc.writer(mid) {
-                                        let mt = MediaTime::new(pts_90k, Frequency::NINETY_KHZ);
-                                        let _ = writer.write(pt, Instant::now(), mt, payload);
+                                    if let Some(pt) = rtc.video_pt {
+                                        if rtc.needs_keyframe_resend && !is_idr {
+                                            if let Some(ref cached) = cached_last_idr {
+                                                let pts_90k = (rtc.started_at.elapsed().as_micros() as u64)
+                                                    .saturating_mul(90) / 1000;
+                                                if let Some(writer) = rtc.rtc.writer(mid) {
+                                                    let mt = MediaTime::new(pts_90k, Frequency::NINETY_KHZ);
+                                                    let _ = writer.write(pt, Instant::now(), mt, cached.clone());
+                                                }
+                                                rtc.needs_keyframe_resend = false;
+                                                rtc.last_video_sent_at = Instant::now();
+                                                rtc.drain_outputs(&input_queue, &state).await;
+                                            }
+                                        }
+                                        let pts_90k = (rtc.started_at.elapsed().as_micros() as u64)
+                                            .saturating_mul(90) / 1000;
+                                        if let Some(writer) = rtc.rtc.writer(mid) {
+                                            let mt = MediaTime::new(pts_90k, Frequency::NINETY_KHZ);
+                                            let _ = writer.write(pt, Instant::now(), mt, payload);
+                                        }
+                                        if is_idr {
+                                            rtc.needs_keyframe_resend = false;
+                                        }
+                                        rtc.last_video_sent_at = Instant::now();
+                                        rtc.drain_outputs(&input_queue, &state).await;
                                     }
-                                    if is_idr {
-                                        rtc.needs_keyframe_resend = false;
-                                    }
-                                    rtc.last_video_sent_at = Instant::now();
-                                    rtc.drain_outputs(&input_queue, &state).await;
                                 }
                             }
                         }
@@ -2872,6 +2941,21 @@ async fn run_host_loop(
                         SignalingMessage::PrivacyPause { paused, .. } => {
                             if let Some(rtc) = active_rtc.as_mut() {
                                 rtc.privacy_paused = paused;
+                                if !paused {
+                                    rtc.needs_keyframe_resend = true;
+                                }
+                            }
+                            if let Ok(mut dq) = input_queue.lock() {
+                                if dq.len() >= 64 {
+                                    dq.pop_front();
+                                }
+                                dq.push_back(
+                                    serde_json::json!({ "kind": "privacy_paused", "paused": paused })
+                                        .to_string(),
+                                );
+                                if !paused {
+                                    dq.push_back("{\"kind\":\"request_keyframe\"}".to_string());
+                                }
                             }
                             if let Ok(mut s) = state.lock() {
                                 s.privacy_paused = paused;

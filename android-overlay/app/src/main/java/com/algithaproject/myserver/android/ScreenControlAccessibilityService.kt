@@ -4,6 +4,7 @@ import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
 import android.content.Context
 import android.graphics.Path
+import android.media.AudioManager
 import android.os.Build
 import android.provider.Settings
 import android.util.DisplayMetrics
@@ -170,6 +171,16 @@ class ScreenControlAccessibilityService : AccessibilityService() {
     }
 
     private fun performNav(actionCode: Int): Boolean {
+        if (actionCode == NAV_VOL_UP || actionCode == NAV_VOL_DOWN) {
+            return try {
+                val am = getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return false
+                val dir = if (actionCode == NAV_VOL_UP) AudioManager.ADJUST_RAISE else AudioManager.ADJUST_LOWER
+                am.adjustStreamVolume(AudioManager.STREAM_MUSIC, dir, AudioManager.FLAG_SHOW_UI)
+                true
+            } catch (_: Throwable) {
+                false
+            }
+        }
         val globalAction = when (actionCode) {
             NAV_BACK -> GLOBAL_ACTION_BACK
             NAV_HOME -> GLOBAL_ACTION_HOME

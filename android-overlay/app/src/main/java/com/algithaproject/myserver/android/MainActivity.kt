@@ -5272,7 +5272,7 @@ class MainActivity : TauriActivity() {
                 JSONObject().apply {
                     put("running", running)
                     put("engine", engine)
-                    put("privacyPaused", ScreenCaptureService.isPrivacyPaused || hostStateObj.optBoolean("privacy_paused", false))
+                    put("privacyPaused", ScrcpyShizukuHost.isPrivacyPaused || ScreenCaptureService.isPrivacyPaused || hostStateObj.optBoolean("privacy_paused", false))
                     put("turboAvailable", ScrcpyShizukuHost.isTurboAvailable())
                     put("shizukuAuthorized", PrivilegedBridge.isShizukuAuthorized())
                     put("shizukuRunning", PrivilegedBridge.isShizukuRunning())

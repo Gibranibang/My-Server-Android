@@ -494,6 +494,18 @@ class ScreenCaptureService : Service() {
                 setInteger(MediaFormat.KEY_FRAME_RATE, effectiveFps)
                 setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
                 setLong(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER, 100_000L)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                    try {
+                        setInteger(MediaFormat.KEY_COLOR_RANGE, MediaFormat.COLOR_RANGE_LIMITED)
+                    } catch (_: Throwable) {
+                    }
+                }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    try {
+                        setInteger(MediaFormat.KEY_MAX_B_FRAMES, 0)
+                    } catch (_: Throwable) {
+                    }
+                }
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                     try {
                         setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
@@ -631,9 +643,10 @@ class ScreenCaptureService : Service() {
                     SystemClock.sleep(8L)
                     continue
                 }
-                if (isPrivacyPaused) continue
                 try {
-                    handleIncomingInputJson(JSONObject(raw))
+                    val obj = JSONObject(raw)
+                    if (isPrivacyPaused && obj.optString("kind") != "privacy_paused") continue
+                    handleIncomingInputJson(obj)
                 } catch (_: Throwable) {
                 }
             }
@@ -645,6 +658,26 @@ class ScreenCaptureService : Service() {
 
     private fun handleIncomingInputJson(obj: JSONObject) {
         when (obj.optString("kind")) {
+            "privacy_paused" -> {
+                val nextPaused = obj.optBoolean("paused", false)
+                if (isPrivacyPaused != nextPaused) {
+                    isPrivacyPaused = nextPaused
+                    if (isPrivacyPaused) {
+                        pointerDown = false
+                        ScreenControlAccessibilityService.releaseAllPointers()
+                    } else {
+                        try {
+                            val b = Bundle().apply {
+                                putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME, 0)
+                            }
+                            videoEncoder?.setParameters(b)
+                        } catch (_: Throwable) {
+                        }
+                    }
+                    try { onStateChanged?.invoke() } catch (_: Throwable) {}
+                    updateNotification()
+                }
+            }
             "move_abs" -> {
                 curX = obj.optDouble("x", 0.5).toFloat().coerceIn(0f, 1f)
                 curY = obj.optDouble("y", 0.5).toFloat().coerceIn(0f, 1f)
@@ -652,7 +685,10 @@ class ScreenCaptureService : Service() {
             }
             "mouse_btn" -> {
                 val pressed = obj.optBoolean("pressed", false)
-                if (pressed) {
+                val btn = obj.optInt("button", 0)
+                if (btn == 1 && !pressed) {
+                    ScreenControlAccessibilityService.performNavAction(ScreenControlAccessibilityService.NAV_BACK)
+                } else if (pressed) {
                     pointerDown = true
                     dragStartX = curX
                     dragStartY = curY
@@ -664,6 +700,40 @@ class ScreenCaptureService : Service() {
                         ScreenControlAccessibilityService.dispatchTap(curX, curY)
                     } else {
                         ScreenControlAccessibilityService.dispatchDrag(dragStartX, dragStartY, curX, curY, 160L)
+                    }
+                }
+            }
+            "touch_point" -> {
+                val tx = obj.optDouble("x", 0.5).toFloat().coerceIn(0f, 1f)
+                val ty = obj.optDouble("y", 0.5).toFloat().coerceIn(0f, 1f)
+                val tact = obj.optInt("action", 1)
+                when (tact) {
+                    0 -> {
+                        curX = tx
+                        curY = ty
+                        dragStartX = tx
+                        dragStartY = ty
+                        pointerDown = true
+                    }
+                    1 -> {
+                        curX = tx
+                        curY = ty
+                    }
+                    2 -> {
+                        if (pointerDown) {
+                            pointerDown = false
+                            val dx = kotlin.math.abs(tx - dragStartX)
+                            val dy = kotlin.math.abs(ty - dragStartY)
+                            if (dx < 0.02f && dy < 0.02f) {
+                                ScreenControlAccessibilityService.dispatchTap(tx, ty)
+                            } else {
+                                ScreenControlAccessibilityService.dispatchDrag(dragStartX, dragStartY, tx, ty, 160L)
+                            }
+                        }
+                    }
+                    3 -> {
+                        pointerDown = false
+                        ScreenControlAccessibilityService.releaseAllPointers()
                     }
                 }
             }

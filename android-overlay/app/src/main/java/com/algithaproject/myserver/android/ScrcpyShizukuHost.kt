@@ -26,6 +26,13 @@ object ScrcpyShizukuHost {
     const val SCRCPY_ASSET_NAME = "scrcpy-server"
     const val SCRCPY_SERVER_SHA256 = "24c077cb675b72adfa759e9d46a561585201a999fba172e196de85c71aae7e56"
     private const val SOCKET_NAME = "myserver_scrcpy_stream"
+    // Exact wire flags from Genymobile/scrcpy v5.2 Streamer.java
+    private const val PACKET_FLAG_SESSION = 1L shl 63
+    private const val PACKET_FLAG_CONFIG = 1L shl 62
+    private const val PACKET_FLAG_KEY_FRAME = 1L shl 61
+    private const val VIDEO_CODEC_ID_H264 = 0x68323634
+    private const val AUDIO_CODEC_ID_OPUS = 0x6f707573
+    private const val SC_CONTROL_MSG_TYPE_RESET_VIDEO = 17
 
     private val running = AtomicBoolean(false)
     private var serverProc: Process? = null
@@ -47,6 +54,16 @@ object ScrcpyShizukuHost {
     @Volatile
     var lastError: String = ""
         private set
+
+    @Volatile
+    var isPrivacyPaused: Boolean = false
+        private set
+
+    @Volatile
+    private var lastResetVideoMs: Long = 0L
+
+    @Volatile
+    private var lastVideoFrameMs: Long = 0L
 
     @Volatile
     private var videoWidth: Int = 720
@@ -142,6 +159,7 @@ object ScrcpyShizukuHost {
             append(" audio=true")
             append(" audio_codec=opus")
             append(" video_codec=h264")
+            append(" video_codec_options=i-frame-interval=1")
             append(" max_size=1280")
             append(" max_fps=60")
             append(" video_bit_rate=8000000")
@@ -155,6 +173,9 @@ object ScrcpyShizukuHost {
 
         running.set(true)
         activeMode = execMode
+        isPrivacyPaused = false
+        lastResetVideoMs = 0L
+        lastVideoFrameMs = 0L
         try { onStateChanged?.invoke() } catch (_: Throwable) {}
 
         val proc = PrivilegedBridge.spawnPrivilegedProcess(execMode, cmd)
@@ -244,24 +265,43 @@ object ScrcpyShizukuHost {
             }
 
             val dis = DataInputStream(vs.inputStream)
-            // Read video stream header (codec_id u32 + width u32 + height u32)
-            dis.readInt()
-            val vw = dis.readInt()
-            val vh = dis.readInt()
-            if (vw > 0 && vh > 0) {
-                videoWidth = vw
-                videoHeight = vh
+            // Read 4-byte video stream codec_id ("h264" = 0x68323634).
+            // In scrcpy v5.2, Streamer.writeSessionMeta() follows immediately as a
+            // 12-byte header packet ([PACKET_FLAG_SESSION | width][height]) with NO payload.
+            val codecId = dis.readInt()
+            if (codecId != VIDEO_CODEC_ID_H264) {
+                lastError = "Unsupported scrcpy video codec: 0x${Integer.toHexString(codecId)}"
+                return
             }
 
             while (running.get()) {
                 val ptsAndFlags = dis.readLong()
-                val packetLen = dis.readInt()
-                if (packetLen <= 0 || packetLen > 4 * 1024 * 1024) continue
+                val sizeOrHeight = dis.readInt()
+                if ((ptsAndFlags and PACKET_FLAG_SESSION) != 0L) {
+                    val vw = (ptsAndFlags and 0xFFFFFFFFL).toInt()
+                    val vh = sizeOrHeight
+                    if (vw > 0 && vh > 0) {
+                        videoWidth = vw
+                        videoHeight = vh
+                    }
+                    continue
+                }
+                val packetLen = sizeOrHeight
+                if (packetLen <= 0) continue
+                if (packetLen > 4 * 1024 * 1024) {
+                    lastError = "scrcpy video stream desync (len=$packetLen)"
+                    break
+                }
                 val data = ByteArray(packetLen)
                 dis.readFully(data)
-                val isConfig = (ptsAndFlags and (1L shl 63)) != 0L
-                val isKey = (ptsAndFlags and (1L shl 62)) != 0L
-                ScreenStreamHostBridge.pushVideoFrame(data, isKey || isConfig)
+                val isConfig = (ptsAndFlags and PACKET_FLAG_CONFIG) != 0L
+                val isKey = (ptsAndFlags and PACKET_FLAG_KEY_FRAME) != 0L
+                if (!isConfig) {
+                    lastVideoFrameMs = SystemClock.elapsedRealtime()
+                }
+                if (!isPrivacyPaused || isConfig) {
+                    ScreenStreamHostBridge.pushVideoFrame(data, isKey && !isConfig)
+                }
             }
         } catch (t: Throwable) {
             if (running.get() && lastError.isEmpty()) {
@@ -278,18 +318,20 @@ object ScrcpyShizukuHost {
                 val adis = DataInputStream(sock.inputStream)
                 // Audio header: codec_id u32 ("opus" = 0x6f707573)
                 val codecId = adis.readInt()
-                if (codecId != 0x6f707573) {
+                if (codecId != AUDIO_CODEC_ID_OPUS) {
                     return@Thread
                 }
                 while (running.get()) {
                     val ptsAndFlags = adis.readLong()
                     val len = adis.readInt()
-                    if (len <= 0 || len > 512 * 1024) continue
+                    if ((ptsAndFlags and PACKET_FLAG_SESSION) != 0L) continue
+                    if (len <= 0) continue
+                    if (len > 512 * 1024) break
                     val data = ByteArray(len)
                     adis.readFully(data)
-                    // Skip OpusHead / codec config packets (bit 63 = PACKET_FLAG_CONFIG)
-                    val isConfig = (ptsAndFlags and (1L shl 63)) != 0L
-                    if (!isConfig) {
+                    // Skip OpusHead / codec config packets (scrcpy v5.2: bit 62 = PACKET_FLAG_CONFIG)
+                    val isConfig = (ptsAndFlags and PACKET_FLAG_CONFIG) != 0L
+                    if (!isConfig && !isPrivacyPaused) {
                         ScreenStreamHostBridge.pushAudioPacket(data)
                     }
                 }
@@ -326,8 +368,9 @@ object ScrcpyShizukuHost {
         val h = videoHeight.coerceAtLeast(1)
         val x = (xNorm.coerceIn(0f, 1f) * (w - 1)).toInt().coerceIn(0, w - 1)
         val y = (yNorm.coerceIn(0f, 1f) * (h - 1)).toInt().coerceIn(0, h - 1)
-        val hscroll = (dx.toFloat() / 120f).coerceIn(-1f, 1f)
-        val vscroll = (dy.toFloat() / 120f).coerceIn(-1f, 1f)
+        // scrcpy ControlMessageReader multiplies i16FixedPointToFloat(short) by 16
+        val hscroll = (dx.toFloat() / 120f / 16f).coerceIn(-1f, 1f)
+        val vscroll = (dy.toFloat() / 120f / 16f).coerceIn(-1f, 1f)
         val hFixed = (hscroll * 32767f).toInt().coerceIn(-32768, 32767)
         val vFixed = (vscroll * 32767f).toInt().coerceIn(-32768, 32767)
         synchronized(out) {
@@ -436,6 +479,24 @@ object ScrcpyShizukuHost {
                     val out = controlOut ?: continue
                     val obj = org.json.JSONObject(raw)
                     when (obj.optString("kind")) {
+                        "privacy_paused" -> {
+                            isPrivacyPaused = obj.optBoolean("paused", false)
+                            if (isPrivacyPaused && pointerPressed) {
+                                pointerPressed = false
+                                writeTouchEvent(out, android.view.MotionEvent.ACTION_UP, curPointerX, curPointerY, 0, 0, 0)
+                            }
+                            try { onStateChanged?.invoke() } catch (_: Throwable) {}
+                        }
+                        "request_keyframe" -> {
+                            val nowMs = SystemClock.elapsedRealtime()
+                            if (nowMs - lastResetVideoMs >= 2500L && (lastVideoFrameMs == 0L || nowMs - lastVideoFrameMs >= 1500L)) {
+                                lastResetVideoMs = nowMs
+                                synchronized(out) {
+                                    out.writeByte(SC_CONTROL_MSG_TYPE_RESET_VIDEO)
+                                    out.flush()
+                                }
+                            }
+                        }
                         "move_abs" -> {
                             curPointerX = obj.optDouble("x", 0.5).toFloat().coerceIn(0f, 1f)
                             curPointerY = obj.optDouble("y", 0.5).toFloat().coerceIn(0f, 1f)
@@ -564,6 +625,7 @@ object ScrcpyShizukuHost {
     fun stop() {
         if (!running.getAndSet(false)) return
         activeMode = "none"
+        isPrivacyPaused = false
         try { serverProc?.destroyForcibly() } catch (_: Throwable) {}
         serverProc = null
         try { controlSocket?.close() } catch (_: Throwable) {}
