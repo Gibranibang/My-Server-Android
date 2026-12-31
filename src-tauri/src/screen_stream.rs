@@ -26,6 +26,7 @@ use serde_json::Value;
 use std::collections::{HashMap, VecDeque};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket};
 use std::panic::AssertUnwindSafe;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Once, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use str0m::change::{SdpAnswer, SdpOffer, SdpPendingOffer};
@@ -512,6 +513,8 @@ struct ScreenStreamRuntime {
     route_cache: Mutex<Option<Arc<RwLock<HashMap<String, CachedRoute>>>>>,
     active_session: Mutex<Option<SessionHandle>>,
     active_hosts: Mutex<HashMap<String, HostHandle>>,
+    audio_focus_stream: Mutex<Option<String>>,
+    last_audio_demand: AtomicBool,
     host_signal_queue: Mutex<VecDeque<String>>,
     tokio_rt: Mutex<Option<tokio::runtime::Runtime>>,
 }
@@ -524,6 +527,8 @@ fn runtime() -> &'static ScreenStreamRuntime {
         route_cache: Mutex::new(None),
         active_session: Mutex::new(None),
         active_hosts: Mutex::new(HashMap::new()),
+        audio_focus_stream: Mutex::new(None),
+        last_audio_demand: AtomicBool::new(false),
         host_signal_queue: Mutex::new(VecDeque::with_capacity(64)),
         tokio_rt: Mutex::new(None),
     })
@@ -2526,6 +2531,12 @@ impl HostAudioQueue {
         }
     }
 
+    fn clear(&self) {
+        if let Ok(mut q) = self.inner.lock() {
+            q.clear();
+        }
+    }
+
     #[cfg(test)]
     fn dropped_count(&self) -> u64 {
         self.dropped.load(std::sync::atomic::Ordering::Relaxed)
@@ -2590,6 +2601,111 @@ struct HostHandle {
     audio_queue: Arc<HostAudioQueue>,
     input_queue: Arc<Mutex<VecDeque<String>>>,
     state: Arc<Mutex<HostSessionSnapshot>>,
+    has_viewer: Arc<AtomicBool>,
+    audio_muted: Arc<AtomicBool>,
+    connected_at_ms: Arc<Mutex<u64>>,
+}
+
+fn set_audio_focus_stream(stream_id: &str, focused: bool, muted: Option<bool>) {
+    let sid = sanitize_stream_id(stream_id);
+    let prev_focus = runtime()
+        .audio_focus_stream
+        .lock()
+        .ok()
+        .and_then(|f| f.clone());
+    if let Some(m) = muted {
+        let queue_to_clear = runtime().active_hosts.lock().ok().and_then(|g| {
+            g.get(&sid).map(|h| {
+                h.audio_muted.store(m, Ordering::Relaxed);
+                if m {
+                    Some(Arc::clone(&h.audio_queue))
+                } else {
+                    None
+                }
+            })
+        });
+        if let Some(Some(q)) = queue_to_clear {
+            q.clear();
+        }
+    }
+    let clear_stream_id = if focused && muted != Some(true) {
+        if let Ok(mut f) = runtime().audio_focus_stream.lock() {
+            *f = Some(sid.clone());
+        }
+        prev_focus.filter(|p| p != &sid)
+    } else {
+        if let Ok(mut f) = runtime().audio_focus_stream.lock() {
+            if f.as_deref() == Some(sid.as_str()) {
+                *f = None;
+            }
+        }
+        Some(sid)
+    };
+    if let Some(old_sid) = clear_stream_id {
+        let old_q = runtime()
+            .active_hosts
+            .lock()
+            .ok()
+            .and_then(|g| g.get(&old_sid).map(|h| Arc::clone(&h.audio_queue)));
+        if let Some(q) = old_q {
+            q.clear();
+        }
+    }
+}
+
+fn has_active_audio_demand() -> bool {
+    let Ok(g) = runtime().active_hosts.lock() else {
+        return false;
+    };
+    g.values()
+        .any(|h| h.has_viewer.load(Ordering::Relaxed) && !h.audio_muted.load(Ordering::Relaxed))
+}
+
+fn sync_audio_demand(force: bool) {
+    let active = has_active_audio_demand();
+    let prev = runtime()
+        .last_audio_demand
+        .swap(active, Ordering::Relaxed);
+    if force || prev != active {
+        push_host_signal_event(
+            serde_json::json!({
+                "type": "audio_demand",
+                "active": active
+            })
+            .to_string(),
+        );
+    }
+}
+
+fn resolve_audio_target_queue() -> Option<Arc<HostAudioQueue>> {
+    let preferred = runtime()
+        .audio_focus_stream
+        .lock()
+        .ok()
+        .and_then(|f| f.clone());
+    let g = runtime().active_hosts.lock().ok()?;
+    if let Some(ref pref_id) = preferred {
+        if let Some(h) = g.get(pref_id) {
+            if h.has_viewer.load(Ordering::Relaxed) && !h.audio_muted.load(Ordering::Relaxed) {
+                return Some(Arc::clone(&h.audio_queue));
+            }
+        }
+    }
+    let mut best: Option<(u64, Arc<HostAudioQueue>)> = None;
+    for h in g.values() {
+        if !h.has_viewer.load(Ordering::Relaxed) || h.audio_muted.load(Ordering::Relaxed) {
+            continue;
+        }
+        let ts = h.connected_at_ms.lock().map(|v| *v).unwrap_or(0);
+        match best {
+            None => best = Some((ts, Arc::clone(&h.audio_queue))),
+            Some((best_ts, _)) if ts >= best_ts => {
+                best = Some((ts, Arc::clone(&h.audio_queue)));
+            }
+            _ => {}
+        }
+    }
+    best.map(|(_, q)| q)
 }
 
 pub fn http_to_host_ws_url(
@@ -2681,6 +2797,9 @@ pub fn start_host_stream(mut cfg: ScreenHostConfig) -> Result<(), String> {
     let video_queue = Arc::new(HostVideoQueue::new(HOST_VIDEO_QUEUE_CAP));
     let audio_queue = Arc::new(HostAudioQueue::new(HOST_AUDIO_QUEUE_CAP));
     let input_queue = Arc::new(Mutex::new(VecDeque::with_capacity(64)));
+    let has_viewer = Arc::new(AtomicBool::new(false));
+    let audio_muted = Arc::new(AtomicBool::new(false));
+    let connected_at_ms = Arc::new(Mutex::new(0u64));
     let (cmd_tx, cmd_rx) = mpsc::unbounded_channel::<HostCmd>();
 
     let handle = HostHandle {
@@ -2689,6 +2808,9 @@ pub fn start_host_stream(mut cfg: ScreenHostConfig) -> Result<(), String> {
         audio_queue: Arc::clone(&audio_queue),
         input_queue: Arc::clone(&input_queue),
         state: Arc::clone(&state),
+        has_viewer: Arc::clone(&has_viewer),
+        audio_muted: Arc::clone(&audio_muted),
+        connected_at_ms: Arc::clone(&connected_at_ms),
     };
     if let Ok(mut g) = runtime().active_hosts.lock() {
         g.insert(sid.clone(), handle);
@@ -2696,6 +2818,7 @@ pub fn start_host_stream(mut cfg: ScreenHostConfig) -> Result<(), String> {
 
     let state_clone = Arc::clone(&state);
     let iq_clone = Arc::clone(&input_queue);
+    let hv_done = Arc::clone(&has_viewer);
     let sid_clone = sid.clone();
     spawn_client_task(async move {
         let caught = AssertUnwindSafe(run_host_loop(
@@ -2705,6 +2828,9 @@ pub fn start_host_stream(mut cfg: ScreenHostConfig) -> Result<(), String> {
             audio_queue,
             iq_clone,
             Arc::clone(&state_clone),
+            has_viewer,
+            audio_muted,
+            connected_at_ms,
         ))
         .catch_unwind()
         .await;
@@ -2732,6 +2858,8 @@ pub fn start_host_stream(mut cfg: ScreenHostConfig) -> Result<(), String> {
             }
             s.updated_at_ms = now_unix_ms();
         }
+        hv_done.store(false, Ordering::Relaxed);
+        set_audio_focus_stream(&sid_clone, false, None);
         if let Ok(mut g) = runtime().active_hosts.lock() {
             let remove_it = g
                 .get(&sid_clone)
@@ -2741,6 +2869,7 @@ pub fn start_host_stream(mut cfg: ScreenHostConfig) -> Result<(), String> {
                 g.remove(&sid_clone);
             }
         }
+        sync_audio_demand(false);
     });
     Ok(())
 }
@@ -2757,6 +2886,10 @@ pub fn stop_host_stream(stream_id: &str) {
         .ok()
         .and_then(|mut g| g.remove(&sid));
     if let Some(handle) = prev {
+        handle.has_viewer.store(false, Ordering::Relaxed);
+        handle.audio_queue.clear();
+        set_audio_focus_stream(&sid, false, None);
+        sync_audio_demand(false);
         let _ = handle.cmd_tx.send(HostCmd::Stop);
         if let Ok(mut s) = handle.state.lock() {
             s.active = false;
@@ -2774,7 +2907,13 @@ pub fn stop_all_host_streams() {
         .ok()
         .map(|mut g| g.drain().map(|(_, h)| h).collect())
         .unwrap_or_default();
+    if let Ok(mut f) = runtime().audio_focus_stream.lock() {
+        *f = None;
+    }
+    runtime().last_audio_demand.store(false, Ordering::Relaxed);
     for handle in all {
+        handle.has_viewer.store(false, Ordering::Relaxed);
+        handle.audio_queue.clear();
         let _ = handle.cmd_tx.send(HostCmd::Stop);
         if let Ok(mut s) = handle.state.lock() {
             s.active = false;
@@ -2840,6 +2979,14 @@ pub fn push_host_audio_packet(data: Vec<u8>) {
 
 pub fn push_host_audio_packet_for(stream_id: &str, data: Vec<u8>) {
     let sid = sanitize_stream_id(stream_id);
+    if sid == MAIN_STREAM_ID {
+        // Route Android's single global audio stream strictly to whichever viewer window currently holds focus
+        // (falling back to the most recently connected open viewer when main or the focused window closes).
+        if let Some(aq) = resolve_audio_target_queue() {
+            aq.push(data);
+        }
+        return;
+    }
     let q = runtime()
         .active_hosts
         .lock()
@@ -3084,6 +3231,8 @@ impl ActiveHostRtc {
 
     async fn drain_outputs(
         &mut self,
+        stream_id: &str,
+        has_viewer: &Arc<AtomicBool>,
         input_queue: &Arc<Mutex<VecDeque<String>>>,
         state: &Arc<Mutex<HostSessionSnapshot>>,
     ) {
@@ -3103,6 +3252,8 @@ impl ActiveHostRtc {
                         self.dtls_connected = true;
                         self.needs_keyframe_resend = true;
                         self.has_sent_first_frame = false;
+                        has_viewer.store(true, Ordering::Relaxed);
+                        sync_audio_demand(false);
                         if let Ok(mut dq) = input_queue.lock() {
                             if !dq.iter().any(|item| item.contains("\"request_keyframe\"")) {
                                 dq.push_back("{\"kind\":\"request_keyframe\"}".to_string());
@@ -3116,6 +3267,8 @@ impl ActiveHostRtc {
                     Event::IceConnectionStateChange(st) => match st {
                         IceConnectionState::Connected | IceConnectionState::Completed => {
                             self.connected = true;
+                            has_viewer.store(true, Ordering::Relaxed);
+                            sync_audio_demand(false);
                             if !self.has_sent_first_frame {
                                 self.needs_keyframe_resend = true;
                             }
@@ -3132,6 +3285,9 @@ impl ActiveHostRtc {
                         IceConnectionState::Disconnected => {
                             self.connected = false;
                             self.dtls_connected = false;
+                            has_viewer.store(false, Ordering::Relaxed);
+                            set_audio_focus_stream(stream_id, false, None);
+                            sync_audio_demand(false);
                             if let Ok(mut dq) = input_queue.lock() {
                                 dq.push_back("{\"kind\":\"release_all\"}".to_string());
                             }
@@ -3201,6 +3357,9 @@ async fn run_host_loop(
     audio_queue: Arc<HostAudioQueue>,
     input_queue: Arc<Mutex<VecDeque<String>>>,
     state: Arc<Mutex<HostSessionSnapshot>>,
+    has_viewer: Arc<AtomicBool>,
+    audio_muted: Arc<AtomicBool>,
+    connected_at_ms: Arc<Mutex<u64>>,
 ) -> Result<(), String> {
     let stream_id = sanitize_stream_id(&cfg.stream_id);
     let is_virtual = cfg.display_mode.eq_ignore_ascii_case("virtual") && stream_id != MAIN_STREAM_ID;
@@ -3483,7 +3642,7 @@ async fn run_host_loop(
                                         }
                                         rtc.needs_keyframe_resend = false;
                                         rtc.last_video_sent_at = Instant::now();
-                                        rtc.drain_outputs(&input_queue, &state).await;
+                                        rtc.drain_outputs(&stream_id, &has_viewer, &input_queue, &state).await;
                                     }
                                 }
                                 let pts_90k = (rtc.started_at.elapsed().as_micros() as u64)
@@ -3497,14 +3656,17 @@ async fn run_host_loop(
                                 }
                                 rtc.has_sent_first_frame = true;
                                 rtc.last_video_sent_at = Instant::now();
-                                rtc.drain_outputs(&input_queue, &state).await;
+                                rtc.drain_outputs(&stream_id, &has_viewer, &input_queue, &state).await;
                             }
                         }
                     }
                 }
             }
 
-            data = audio_queue.pop(), if audio_enabled => {
+            data = audio_queue.pop() => {
+                if !has_viewer.load(Ordering::Relaxed) || audio_muted.load(Ordering::Relaxed) {
+                    continue;
+                }
                 if let Some(rtc) = active_rtc.as_mut() {
                     if rtc.dtls_connected && !rtc.privacy_paused {
                         if let (Some(mid), Some(pt)) = (rtc.audio_mid, rtc.audio_pt) {
@@ -3516,7 +3678,7 @@ async fn run_host_loop(
                                     let _ = writer.write(pt, Instant::now(), mt, data);
                                     rtc.audio_pts_48k = rtc.audio_pts_48k.saturating_add(dur_samples);
                                 }
-                                rtc.drain_outputs(&input_queue, &state).await;
+                                rtc.drain_outputs(&stream_id, &has_viewer, &input_queue, &state).await;
                             } else if let Some(enc) = pcm_opus_enc.as_mut() {
                                 // Standard mode (`AudioPlaybackCapture`): 48kHz stereo 16-bit LE PCM
                                 for chunk in data.chunks_exact(2) {
@@ -3536,7 +3698,7 @@ async fn run_host_loop(
                                     }
                                     pcm_residual.drain(..frame_len);
                                 }
-                                rtc.drain_outputs(&input_queue, &state).await;
+                                rtc.drain_outputs(&stream_id, &has_viewer, &input_queue, &state).await;
                             }
                         }
                     }
@@ -3567,6 +3729,20 @@ async fn run_host_loop(
                         )
                     {
                         push_host_signal_event(text.to_string());
+                        continue;
+                    }
+                    if msg_type == "audio_focus" {
+                        let req_sid = val.get("session_id").and_then(|v| v.as_str()).unwrap_or("");
+                        let matches_active = active_rtc
+                            .as_ref()
+                            .map(|r| req_sid.is_empty() || r.session_id == req_sid)
+                            .unwrap_or(false);
+                        if matches_active {
+                            let focused = val.get("focused").and_then(|v| v.as_bool()).unwrap_or(true);
+                            let muted = val.get("muted").and_then(|v| v.as_bool());
+                            set_audio_focus_stream(&stream_id, focused, muted);
+                            sync_audio_demand(false);
+                        }
                         continue;
                     }
                     if msg_type == "display_power" {
@@ -3689,13 +3865,20 @@ async fn run_host_loop(
                                             dq.push_back("{\"kind\":\"display_power\",\"on\":true}".to_string());
                                         }
                                     }
-                                    host_rtc.drain_outputs(&input_queue, &state).await;
+                                    host_rtc.drain_outputs(&stream_id, &has_viewer, &input_queue, &state).await;
                                     if let Ok(mut s) = state.lock() {
                                         s.session_id = Some(session_id);
                                         s.state = "connecting".to_string();
                                         s.last_error = None;
                                         s.updated_at_ms = now_unix_ms();
                                     }
+                                    has_viewer.store(true, Ordering::Relaxed);
+                                    audio_muted.store(false, Ordering::Relaxed);
+                                    if let Ok(mut ts) = connected_at_ms.lock() {
+                                        *ts = now_unix_ms();
+                                    }
+                                    set_audio_focus_stream(&stream_id, true, Some(false));
+                                    sync_audio_demand(false);
                                     active_rtc = Some(host_rtc);
                                 }
                                 Err(err) => {
@@ -3718,7 +3901,7 @@ async fn run_host_loop(
                             if let Some(rtc) = active_rtc.as_mut() {
                                 if let Ok(cand) = Candidate::from_sdp_string(&candidate) {
                                     rtc.rtc.add_remote_candidate(cand);
-                                    rtc.drain_outputs(&input_queue, &state).await;
+                                    rtc.drain_outputs(&stream_id, &has_viewer, &input_queue, &state).await;
                                 }
                             } else {
                                 pending_ice.entry(session_id).or_default().push(candidate);
@@ -3770,6 +3953,10 @@ async fn run_host_loop(
                         }
                         SignalingMessage::SessionKick { reason, .. } => {
                             active_rtc = None;
+                            has_viewer.store(false, Ordering::Relaxed);
+                            audio_queue.clear();
+                            set_audio_focus_stream(&stream_id, false, None);
+                            sync_audio_demand(false);
                             if let Ok(mut dq) = input_queue.lock() {
                                 dq.push_back("{\"kind\":\"release_all\"}".to_string());
                                 dq.push_back("{\"kind\":\"display_power\",\"on\":true}".to_string());
@@ -3795,6 +3982,10 @@ async fn run_host_loop(
                         }
                         SignalingMessage::SessionRevoked { reason, .. } => {
                             active_rtc = None;
+                            has_viewer.store(false, Ordering::Relaxed);
+                            audio_queue.clear();
+                            set_audio_focus_stream(&stream_id, false, None);
+                            sync_audio_demand(false);
                             if let Ok(mut dq) = input_queue.lock() {
                                 dq.push_back("{\"kind\":\"release_all\"}".to_string());
                                 dq.push_back("{\"kind\":\"display_power\",\"on\":true}".to_string());
@@ -3846,7 +4037,7 @@ async fn run_host_loop(
                             }
                         }
                     }
-                    rtc.drain_outputs(&input_queue, &state).await;
+                    rtc.drain_outputs(&stream_id, &has_viewer, &input_queue, &state).await;
                 }
             }
 
@@ -3860,7 +4051,7 @@ async fn run_host_loop(
                     let dst = pick_matching_local_addr(&rtc.local_candidate_addrs, src.ip());
                     if let Ok(receive) = Receive::new(Protocol::Udp, src, dst, &udp_buf[..n]) {
                         let _ = rtc.rtc.handle_input(Input::Receive(Instant::now(), receive));
-                        rtc.drain_outputs(&input_queue, &state).await;
+                        rtc.drain_outputs(&stream_id, &has_viewer, &input_queue, &state).await;
                     }
                 }
             }

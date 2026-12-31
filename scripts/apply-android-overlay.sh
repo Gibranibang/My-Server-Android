@@ -541,6 +541,15 @@ dependencies {
 EOF
     echo "Added AndroidX ViewPager2 1.1.0 and ExifInterface 1.3.7 dependencies to ${APP_GRADLE}."
   fi
+  if ! grep -q "play-services-mlkit-document-scanner" "${APP_GRADLE}"; then
+    cat >> "${APP_GRADLE}" <<'EOF'
+
+dependencies {
+    implementation("com.google.android.gms:play-services-mlkit-document-scanner:16.0.0")
+}
+EOF
+    echo "Added Google ML Kit Document Scanner 16.0.0 dependency to ${APP_GRADLE}."
+  fi
 fi
 
 echo "Applied MyServer Android overlay to ${TARGET_MAIN}."

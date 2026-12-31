@@ -90,6 +90,9 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsAnimationCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import com.google.mlkit.vision.documentscanner.GmsDocumentScannerOptions
+import com.google.mlkit.vision.documentscanner.GmsDocumentScanning
+import com.google.mlkit.vision.documentscanner.GmsDocumentScanningResult
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedInputStream
@@ -129,6 +132,7 @@ class MainActivity : TauriActivity() {
         private const val REQ_AUDIO_RECORD_PERM = 4119
         private const val REQ_CAMERA_PERM = 4120
         private const val REQ_SCREEN_CAPTURE = 4125
+        private const val REQ_MLKIT_DOC_SCANNER = 4135
         private const val REQ_MOBILE_SHARE_TREE_PICKER = 9304
         private const val DOWNLOAD_CHANNEL_ID = "myserver_downloads"
         private val downloadNotifSeq = AtomicInteger(5200)
@@ -776,6 +780,83 @@ class MainActivity : TauriActivity() {
             } else {
                 notifyScreenHostStatusChanged()
             }
+        } else if (requestCode == REQ_MLKIT_DOC_SCANNER) {
+            if (resultCode == RESULT_OK) {
+                val scanResult = try {
+                    GmsDocumentScanningResult.fromActivityResultIntent(data)
+                } catch (_: Throwable) {
+                    null
+                }
+                val pages = scanResult?.pages
+                if (pages.isNullOrEmpty()) {
+                    dispatchNativeDocScanResult(
+                        JSONObject()
+                            .put("status", "error")
+                            .put("message", "No scanned pages returned")
+                            .put("fallback", true)
+                    )
+                } else {
+                    val uris = pages.map { it.imageUri }
+                    Thread {
+                        try {
+                            val dir = File(cacheDir, "mlkit_scans")
+                            if (!dir.exists()) dir.mkdirs()
+                            val ts = System.currentTimeMillis()
+                            val arr = JSONArray()
+                            uris.forEachIndexed { idx, uri ->
+                                val outFile = File(dir, "scan_${ts}_${idx + 1}.jpg")
+                                contentResolver.openInputStream(uri)?.use { inp ->
+                                    FileOutputStream(outFile).use { out ->
+                                        inp.copyTo(out, bufferSize = 32 * 1024)
+                                    }
+                                }
+                                if (outFile.exists() && outFile.length() > 0L) {
+                                    val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                                    try { BitmapFactory.decodeFile(outFile.absolutePath, opts) } catch (_: Throwable) {}
+                                    arr.put(
+                                        JSONObject()
+                                            .put("path", outFile.absolutePath)
+                                            .put("name", "Scan_${ts}_${idx + 1}.jpg")
+                                            .put("width", opts.outWidth.coerceAtLeast(0))
+                                            .put("height", opts.outHeight.coerceAtLeast(0))
+                                            .put("size", outFile.length())
+                                    )
+                                }
+                            }
+                            if (arr.length() > 0) {
+                                dispatchNativeDocScanResult(
+                                    JSONObject()
+                                        .put("status", "ok")
+                                        .put("pages", arr)
+                                )
+                            } else {
+                                dispatchNativeDocScanResult(
+                                    JSONObject()
+                                        .put("status", "error")
+                                        .put("message", "Failed to read scanned pages")
+                                        .put("fallback", true)
+                                )
+                            }
+                        } catch (e: Throwable) {
+                            dispatchNativeDocScanResult(
+                                JSONObject()
+                                    .put("status", "error")
+                                    .put("message", e.message ?: "Failed to save scanned pages")
+                                    .put("fallback", true)
+                            )
+                        }
+                    }.start()
+                }
+            } else if (resultCode == RESULT_CANCELED) {
+                dispatchNativeDocScanResult(JSONObject().put("status", "cancelled"))
+            } else {
+                dispatchNativeDocScanResult(
+                    JSONObject()
+                        .put("status", "error")
+                        .put("message", "Document scanner closed unexpectedly")
+                        .put("fallback", true)
+                )
+            }
         } else if (requestCode == REQ_MOBILE_SHARE_TREE_PICKER && resultCode == RESULT_OK) {
             val treeUri = data?.data ?: return
             try {
@@ -803,6 +884,44 @@ class MainActivity : TauriActivity() {
                 )
             }
         }
+    }
+
+    private fun dispatchNativeDocScanResult(payload: JSONObject) {
+        val quoted = JSONObject.quote(payload.toString())
+        runOnUiThread {
+            try {
+                activeWebView?.evaluateJavascript(
+                    "if(typeof window.__onNativeDocScanResult==='function'){window.__onNativeDocScanResult(JSON.parse($quoted));}",
+                    null
+                )
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
+    private fun resolveAllowedMlKitScanFile(rawPath: String): File? {
+        if (rawPath.isBlank()) return null
+        return try {
+            val baseDir = File(cacheDir, "mlkit_scans").canonicalFile
+            val candidate = File(rawPath).canonicalFile
+            val basePrefix = baseDir.path + File.separator
+            if (candidate.path.startsWith(basePrefix) && candidate.isFile) candidate else null
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    private fun pruneStaleMlKitScanCache() {
+        try {
+            val dir = File(cacheDir, "mlkit_scans")
+            if (!dir.exists() || !dir.isDirectory) return
+            val cutoff = System.currentTimeMillis() - (2L * 60L * 60L * 1000L)
+            dir.listFiles()?.forEach { f ->
+                try {
+                    if (f.isFile && f.lastModified() < cutoff) f.delete()
+                } catch (_: Throwable) {}
+            }
+        } catch (_: Throwable) {}
     }
 
     private fun notifyScreenHostStatusChanged() {
@@ -4414,6 +4533,101 @@ class MainActivity : TauriActivity() {
     }
 
     inner class NativeAndroidBridge(private val activity: MainActivity) {
+        @JavascriptInterface
+        fun isNativeDocScannerAvailable(): Boolean {
+            return try {
+                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.LOLLIPOP) return false
+                val am = activity.getSystemService(Context.ACTIVITY_SERVICE) as? android.app.ActivityManager
+                if (am != null) {
+                    val mi = android.app.ActivityManager.MemoryInfo()
+                    am.getMemoryInfo(mi)
+                    // ML Kit Document Scanner requires >= 1.7 GB total RAM
+                    if (mi.totalMem in 1L..1_650_000_000L) return false
+                }
+                Class.forName("com.google.mlkit.vision.documentscanner.GmsDocumentScanning")
+                true
+            } catch (_: Throwable) {
+                false
+            }
+        }
+
+        @JavascriptInterface
+        fun startNativeDocScanner(pageLimit: Int): Boolean {
+            if (!isNativeDocScannerAvailable()) return false
+            val limit = pageLimit.coerceIn(1, 30)
+            activity.pruneStaleMlKitScanCache()
+            activity.runOnUiThread {
+                try {
+                    val options = GmsDocumentScannerOptions.Builder()
+                        .setScannerMode(GmsDocumentScannerOptions.SCANNER_MODE_FULL)
+                        .setGalleryImportAllowed(true)
+                        .setPageLimit(limit)
+                        .setResultFormats(GmsDocumentScannerOptions.RESULT_FORMAT_JPEG)
+                        .build()
+                    val scanner = GmsDocumentScanning.getClient(options)
+                    scanner.getStartScanIntent(activity)
+                        .addOnSuccessListener { intentSender ->
+                            try {
+                                @Suppress("DEPRECATION")
+                                activity.startIntentSenderForResult(
+                                    intentSender,
+                                    REQ_MLKIT_DOC_SCANNER,
+                                    null,
+                                    0,
+                                    0,
+                                    0
+                                )
+                            } catch (e: Throwable) {
+                                activity.dispatchNativeDocScanResult(
+                                    JSONObject()
+                                        .put("status", "error")
+                                        .put("message", e.message ?: "Could not launch ML Kit scanner")
+                                        .put("fallback", true)
+                                )
+                            }
+                        }
+                        .addOnFailureListener { e ->
+                            activity.dispatchNativeDocScanResult(
+                                JSONObject()
+                                    .put("status", "error")
+                                    .put("message", e.message ?: "Google Play Services ML Kit unavailable")
+                                    .put("fallback", true)
+                            )
+                        }
+                } catch (e: Throwable) {
+                    activity.dispatchNativeDocScanResult(
+                        JSONObject()
+                            .put("status", "error")
+                            .put("message", e.message ?: "ML Kit initialization failed")
+                            .put("fallback", true)
+                    )
+                }
+            }
+            return true
+        }
+
+        @JavascriptInterface
+        fun readNativeDocScanFileBase64(path: String): String {
+            return try {
+                val f = activity.resolveAllowedMlKitScanFile(path) ?: return ""
+                val bytes = f.readBytes()
+                if (bytes.isEmpty()) return ""
+                Base64.encodeToString(bytes, Base64.NO_WRAP)
+            } catch (_: Throwable) {
+                ""
+            }
+        }
+
+        @JavascriptInterface
+        fun cleanupNativeDocScanFile(path: String): Boolean {
+            return try {
+                val f = activity.resolveAllowedMlKitScanFile(path) ?: return false
+                f.delete()
+            } catch (_: Throwable) {
+                false
+            }
+        }
+
         @JavascriptInterface
         fun updateMusicNotification(payloadJson: String) {
             if (payloadJson.isBlank()) return

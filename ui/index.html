@@ -16639,6 +16639,25 @@
     #desktopTargetPickerModal .dtp-device-icon.is-inbox { background: var(--accent-card); color: var(--accent-card-ink); }
     #desktopTargetPickerModal .dtp-device-icon .dtp-icon-dot { position: absolute; right: -2px; bottom: -2px; width: 10px; height: 10px; border-radius: 999px; background: var(--brand-green); border: 2px solid var(--card); }
     #desktopTargetPickerModal .dtp-device-action { font-size: 12px; font-weight: 600; color: var(--ink-muted); flex-shrink: 0; }
+    #desktopTargetPickerModal .dtp-account-group { border-radius: 18px; background: var(--card); box-shadow: var(--shadow-card); overflow: hidden; display: flex; flex-direction: column; }
+    html[data-theme="dark"] #desktopTargetPickerModal .dtp-account-group { border: 1px solid var(--line); box-shadow: none; }
+    #desktopTargetPickerModal .dtp-account-head { width: 100%; min-height: 52px; padding: 10px 14px; border: none; background: transparent; color: var(--ink); display: flex; align-items: center; justify-content: space-between; gap: 10px; text-align: left; cursor: pointer; font-family: inherit; }
+    #desktopTargetPickerModal .dtp-account-head:hover { background: var(--sec-surface); }
+    #desktopTargetPickerModal .dtp-account-id { display: flex; align-items: center; gap: 10px; min-width: 0; flex: 1; }
+    #desktopTargetPickerModal .dtp-account-avatar { width: 34px; height: 34px; border-radius: 999px; display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; background: var(--accent-card); color: var(--accent-card-ink); font-size: 13px; font-weight: 800; text-transform: uppercase; }
+    #desktopTargetPickerModal .dtp-account-meta { display: flex; flex-direction: column; min-width: 0; gap: 1px; }
+    #desktopTargetPickerModal .dtp-account-name { font-size: 13.5px; font-weight: 800; color: var(--ink); line-height: 1.25; }
+    #desktopTargetPickerModal .dtp-account-sub { font-size: 11.5px; font-weight: 500; color: var(--ink-muted); line-height: 1.25; }
+    #desktopTargetPickerModal .dtp-account-right { display: inline-flex; align-items: center; gap: 8px; flex-shrink: 0; }
+    #desktopTargetPickerModal .dtp-account-count { display: inline-flex; align-items: center; justify-content: center; min-width: 24px; height: 22px; padding: 0 7px; border-radius: 999px; background: var(--sec-surface); color: var(--ink); font-size: 11.5px; font-weight: 700; font-variant-numeric: tabular-nums; }
+    #desktopTargetPickerModal .dtp-account-chevron { color: var(--ink-muted); transition: transform 160ms ease; display: inline-flex; }
+    #desktopTargetPickerModal .dtp-account-group.is-open .dtp-account-chevron { transform: rotate(180deg); }
+    #desktopTargetPickerModal .dtp-account-devices { display: flex; flex-direction: column; gap: 6px; padding: 10px 10px 10px; border-top: 1px solid var(--line); }
+    #desktopTargetPickerModal .dtp-account-devices .dtp-device-btn { border-radius: 13px !important; background: var(--sec-surface) !important; box-shadow: none !important; border: 1px solid transparent !important; min-height: 48px !important; padding: 9px 12px !important; }
+    html[data-theme="dark"] #desktopTargetPickerModal .dtp-account-devices .dtp-device-btn { background: rgba(255, 255, 255, 0.04) !important; border: 1px solid var(--line) !important; }
+    #desktopTargetPickerModal .dtp-account-devices .dtp-device-btn:hover { border-color: var(--accent-border) !important; }
+    #desktopTargetPickerModal .dtp-account-devices .dtp-device-icon { background: var(--card); }
+    html[data-theme="dark"] #desktopTargetPickerModal .dtp-account-devices .dtp-device-icon { background: rgba(255, 255, 255, 0.06); }
     #desktopTargetPickerModal .dtp-device-btn { border: none !important; border-radius: 18px !important; background: var(--card) !important; box-shadow: var(--shadow-card) !important; padding: 12px 14px !important; min-height: 54px !important; }
     html[data-theme="dark"] #desktopTargetPickerModal .dtp-file-banner, html[data-theme="dark"] #desktopTargetPickerModal .dtp-device-btn { border: 1px solid var(--line) !important; box-shadow: none !important; }
     #desktopTargetPickerModal .dtp-online-dot { background: var(--brand-green) !important; box-shadow: 0 0 0 3px color-mix(in srgb, var(--brand-green) 22%, transparent); }
@@ -24971,13 +24990,21 @@
                 'err',
                 { center: true, syncServer: true, category: 'backup', dedupeKey: 'bkp:local:error', action: { view: 'backup' } }
               );
-            } else if (nextSt === 'completed' && Number(localSt.filesFailed || 0) > 0 && typeof v3PushNotification === 'function') {
-              const failedCnt = Number(localSt.filesFailed) || 0;
+            } else if ((nextSt === 'partial' || (nextSt === 'completed' && Number(localSt.filesFailed || 0) > 0)) && typeof v3PushNotification === 'function') {
+              const failedCnt = Number(localSt.filesFailed || (Array.isArray(localSt.failedItems) ? localSt.failedItems.length : 0)) || 0;
               v3PushNotification(
                 currentLang === 'id' ? 'Phone Backup Selesai Sebagian' : 'Phone Backup Finished with Errors',
                 currentLang === 'id' ? `${failedCnt} file gagal dicadangkan.` : `${failedCnt} file(s) failed to back up.`,
                 'warn',
                 { center: true, syncServer: true, category: 'backup', dedupeKey: 'bkp:local:partial', action: { view: 'backup' } }
+              );
+            } else if (nextSt === 'auth_required' && typeof v3PushNotification === 'function') {
+              const authMsg = String(localSt.lastError || (currentLang === 'id' ? 'Sesi berakhir. Buka Phone Backup untuk menyambungkan ulang.' : 'Session expired. Open Phone Backup to reconnect.'));
+              v3PushNotification(
+                currentLang === 'id' ? 'Phone Backup Perlu Login' : 'Phone Backup Sign-in Required',
+                authMsg,
+                'warn',
+                { center: true, syncServer: true, category: 'backup', dedupeKey: 'bkp:local:auth', action: { view: 'backup' } }
               );
             }
           }
@@ -25078,6 +25105,8 @@
       if (s === 'waiting_wifi') return 'Wi-Fi wait';
       if (s === 'waiting_charging') return 'Charger wait';
       if (s === 'completed') return t('done');
+      if (s === 'partial') return currentLang === 'id' ? 'Sebagian' : 'Partial';
+      if (s === 'auth_required') return currentLang === 'id' ? 'Login ulang' : 'Sign in';
       if (s === 'error') return 'Error';
       return s || 'Active';
     }
@@ -30197,7 +30226,7 @@
         const totalDevs = ownDevices.length + otherAccounts.reduce((acc, a) => acc + ((a && Array.isArray(a.devices)) ? a.devices.length : 0), 0);
         countEl.textContent = String(totalDevs);
       }
-      const expandedAccounts = new Set();
+      const collapsedAccounts = new Set();
 
       function createDeviceButton(primaryLabel, secondaryLabel, showOnlineDot, iconKind = 'desktop') {
         const btn = document.createElement('button');
@@ -30406,46 +30435,76 @@
             const devs = Array.isArray(acc.devices) ? acc.devices : [];
             if (!uname || !devs.length) return;
 
-            const accWrap = document.createElement('div');
-            accWrap.style.cssText = 'display:flex;flex-direction:column;gap:6px;';
+            const isOpen = !collapsedAccounts.has(uname);
+            const accGroup = document.createElement('div');
+            accGroup.className = 'dtp-account-group' + (isOpen ? ' is-open' : '');
 
-            const isExp = expandedAccounts.has(uname);
-            const accLabel = devs.length === 1
-              ? `@${uname} (${devs[0].device_name || devs[0].device_id})`
-              : `@${uname}`;
-            const accRight = devs.length > 1
-              ? (currentLang === 'id' ? `${devs.length} perangkat ${isExp ? '▾' : '▸'}` : `${devs.length} devices ${isExp ? '▾' : '▸'}`)
-              : (currentLang === 'id' ? 'Butuh izin' : 'Approval');
-            const accBtn = createDeviceButton(accLabel, accRight, false);
-            if (devs.length > 1) accBtn.setAttribute('aria-expanded', String(isExp));
+            const accHead = document.createElement('button');
+            accHead.type = 'button';
+            accHead.className = 'dtp-account-head';
+            accHead.setAttribute('aria-expanded', String(isOpen));
 
-            accBtn.onclick = () => {
-              if (devs.length === 1) {
-                handleOtherDevicePick(devs[0], uname);
-                return;
-              }
-              if (expandedAccounts.has(uname)) expandedAccounts.delete(uname);
-              else expandedAccounts.add(uname);
+            const idWrap = document.createElement('span');
+            idWrap.className = 'dtp-account-id';
+            const avatar = document.createElement('span');
+            avatar.className = 'dtp-account-avatar';
+            avatar.setAttribute('aria-hidden', 'true');
+            avatar.textContent = uname.slice(0, 1).toUpperCase();
+            const meta = document.createElement('span');
+            meta.className = 'dtp-account-meta';
+            const nameEl = document.createElement('span');
+            nameEl.className = 'dtp-account-name truncate';
+            nameEl.textContent = `@${uname}`;
+            const subEl = document.createElement('span');
+            subEl.className = 'dtp-account-sub truncate';
+            subEl.textContent = currentLang === 'id'
+              ? `${devs.length} perangkat · Butuh persetujuan`
+              : `${devs.length} device${devs.length === 1 ? '' : 's'} · Requires approval`;
+            meta.appendChild(nameEl);
+            meta.appendChild(subEl);
+            idWrap.appendChild(avatar);
+            idWrap.appendChild(meta);
+
+            const rightWrap = document.createElement('span');
+            rightWrap.className = 'dtp-account-right';
+            const cnt = document.createElement('span');
+            cnt.className = 'dtp-account-count';
+            cnt.textContent = String(devs.length);
+            const chev = document.createElement('span');
+            chev.className = 'dtp-account-chevron';
+            chev.setAttribute('aria-hidden', 'true');
+            chev.innerHTML = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>';
+            rightWrap.appendChild(cnt);
+            rightWrap.appendChild(chev);
+
+            accHead.appendChild(idWrap);
+            accHead.appendChild(rightWrap);
+            accHead.onclick = () => {
+              if (collapsedAccounts.has(uname)) collapsedAccounts.delete(uname);
+              else collapsedAccounts.add(uname);
               renderPickerList();
             };
-            accWrap.appendChild(accBtn);
+            accGroup.appendChild(accHead);
 
-            if (devs.length > 1 && isExp) {
-              const subList = document.createElement('div');
-              subList.className = 'dtp-sublist';
+            if (isOpen) {
+              const devList = document.createElement('div');
+              devList.className = 'dtp-account-devices';
               devs.forEach((dev) => {
+                const plat = String(dev.platform || 'desktop').toLowerCase();
+                const isMob = plat === 'android' || plat === 'ios';
                 const devBtn = createDeviceButton(
                   dev.device_name || dev.device_id,
-                  currentLang === 'id' ? 'Pilih' : 'Select',
-                  true
+                  currentLang === 'id' ? 'Butuh izin' : 'Approval',
+                  true,
+                  isMob ? 'mobile' : 'desktop'
                 );
                 devBtn.onclick = () => handleOtherDevicePick(dev, uname);
-                subList.appendChild(devBtn);
+                devList.appendChild(devBtn);
               });
-              accWrap.appendChild(subList);
+              accGroup.appendChild(devList);
             }
 
-            listEl.appendChild(accWrap);
+            listEl.appendChild(accGroup);
           });
         }
       }
