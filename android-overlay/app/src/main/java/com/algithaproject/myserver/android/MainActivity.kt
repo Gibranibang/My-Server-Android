@@ -4996,11 +4996,6 @@ class MainActivity : TauriActivity() {
             activity.shareWithExternalApp(url = url, filename = filename, authToken = authToken)
         }
 
-        @JavascriptInterface
-        fun getDeviceName(): String {
-            return ClipboardSyncClient.getDeviceName()
-        }
-
         private fun emitApkToast(title: String, message: String, @Suppress("UNUSED_PARAMETER") variant: String = "ok") {
             val fullMsg = if (message.isNotBlank()) "$title: $message" else title
             android.util.Log.i("MyServerAPK", fullMsg)
