@@ -90,6 +90,13 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsAnimationCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import com.google.android.gms.common.ConnectionResult
+import com.google.android.gms.common.GoogleApiAvailability
+import com.google.android.gms.common.api.ApiException
+import com.google.android.gms.common.moduleinstall.InstallStatusListener
+import com.google.android.gms.common.moduleinstall.ModuleInstall
+import com.google.android.gms.common.moduleinstall.ModuleInstallRequest
+import com.google.android.gms.common.moduleinstall.ModuleInstallStatusUpdate
 import com.google.mlkit.vision.documentscanner.GmsDocumentScannerOptions
 import com.google.mlkit.vision.documentscanner.GmsDocumentScanning
 import com.google.mlkit.vision.documentscanner.GmsDocumentScanningResult
@@ -4533,6 +4540,12 @@ class MainActivity : TauriActivity() {
     }
 
     inner class NativeAndroidBridge(private val activity: MainActivity) {
+        private fun formatMlKitError(e: Throwable, prefix: String): String {
+            val codePart = if (e is ApiException) " (code=${e.statusCode})" else ""
+            val detail = (e.message ?: e.javaClass.simpleName).trim()
+            return "$prefix$codePart: $detail"
+        }
+
         @JavascriptInterface
         fun isNativeDocScannerAvailable(): Boolean {
             return try {
@@ -4543,6 +4556,13 @@ class MainActivity : TauriActivity() {
                     am.getMemoryInfo(mi)
                     // ML Kit Document Scanner requires >= 1.7 GB total RAM
                     if (mi.totalMem in 1L..1_650_000_000L) return false
+                }
+                val gmsStatus = GoogleApiAvailability.getInstance().isGooglePlayServicesAvailable(activity)
+                if (gmsStatus == ConnectionResult.SERVICE_MISSING ||
+                    gmsStatus == ConnectionResult.SERVICE_DISABLED ||
+                    gmsStatus == ConnectionResult.SERVICE_INVALID
+                ) {
+                    return false
                 }
                 Class.forName("com.google.mlkit.vision.documentscanner.GmsDocumentScanning")
                 true
@@ -4558,6 +4578,18 @@ class MainActivity : TauriActivity() {
             activity.pruneStaleMlKitScanCache()
             activity.runOnUiThread {
                 try {
+                    val gmsAvail = GoogleApiAvailability.getInstance()
+                    val gmsStatus = gmsAvail.isGooglePlayServicesAvailable(activity)
+                    if (gmsStatus != ConnectionResult.SUCCESS) {
+                        val reason = gmsAvail.getErrorString(gmsStatus)
+                        activity.dispatchNativeDocScanResult(
+                            JSONObject()
+                                .put("status", "error")
+                                .put("message", "Google Play Services unavailable ($reason, code=$gmsStatus)")
+                                .put("fallback", false)
+                        )
+                        return@runOnUiThread
+                    }
                     val options = GmsDocumentScannerOptions.Builder()
                         .setScannerMode(GmsDocumentScannerOptions.SCANNER_MODE_FULL)
                         .setGalleryImportAllowed(true)
@@ -4565,41 +4597,123 @@ class MainActivity : TauriActivity() {
                         .setResultFormats(GmsDocumentScannerOptions.RESULT_FORMAT_JPEG)
                         .build()
                     val scanner = GmsDocumentScanning.getClient(options)
-                    scanner.getStartScanIntent(activity)
-                        .addOnSuccessListener { intentSender ->
-                            try {
-                                @Suppress("DEPRECATION")
-                                activity.startIntentSenderForResult(
-                                    intentSender,
-                                    REQ_MLKIT_DOC_SCANNER,
-                                    null,
-                                    0,
-                                    0,
-                                    0
-                                )
-                            } catch (e: Throwable) {
-                                activity.dispatchNativeDocScanResult(
-                                    JSONObject()
-                                        .put("status", "error")
-                                        .put("message", e.message ?: "Could not launch ML Kit scanner")
-                                        .put("fallback", true)
-                                )
-                            }
-                        }
-                        .addOnFailureListener { e ->
+                    val launchScannerIntent = {
+                        try {
+                            scanner.getStartScanIntent(activity)
+                                .addOnSuccessListener { intentSender ->
+                                    try {
+                                        @Suppress("DEPRECATION")
+                                        activity.startIntentSenderForResult(
+                                            intentSender,
+                                            REQ_MLKIT_DOC_SCANNER,
+                                            null,
+                                            0,
+                                            0,
+                                            0
+                                        )
+                                    } catch (e: Throwable) {
+                                        activity.dispatchNativeDocScanResult(
+                                            JSONObject()
+                                                .put("status", "error")
+                                                .put("message", formatMlKitError(e, "Could not launch ML Kit"))
+                                                .put("fallback", false)
+                                        )
+                                    }
+                                }
+                                .addOnFailureListener { e ->
+                                    activity.dispatchNativeDocScanResult(
+                                        JSONObject()
+                                            .put("status", "error")
+                                            .put("message", formatMlKitError(e, "ML Kit error"))
+                                            .put("fallback", false)
+                                    )
+                                }
+                        } catch (e: Throwable) {
                             activity.dispatchNativeDocScanResult(
                                 JSONObject()
                                     .put("status", "error")
-                                    .put("message", e.message ?: "Google Play Services ML Kit unavailable")
-                                    .put("fallback", true)
+                                    .put("message", formatMlKitError(e, "ML Kit init failed"))
+                                    .put("fallback", false)
                             )
+                        }
+                    }
+
+                    val moduleInstallClient = ModuleInstall.getClient(activity)
+                    moduleInstallClient.areModulesAvailable(scanner)
+                        .addOnSuccessListener { availResp ->
+                            if (availResp.areModulesAvailable()) {
+                                launchScannerIntent()
+                            } else {
+                                activity.dispatchNativeDocScanResult(
+                                    JSONObject()
+                                        .put("status", "downloading")
+                                        .put("message", "Downloading Google ML Kit scanner module...")
+                                )
+                                val launchedOnce = AtomicBoolean(false)
+                                val listener = object : InstallStatusListener {
+                                    override fun onInstallStatusUpdated(update: ModuleInstallStatusUpdate) {
+                                        when (update.installState) {
+                                            ModuleInstallStatusUpdate.InstallState.STATE_COMPLETED -> {
+                                                moduleInstallClient.unregisterListener(this)
+                                                if (launchedOnce.compareAndSet(false, true)) {
+                                                    launchScannerIntent()
+                                                }
+                                            }
+                                            ModuleInstallStatusUpdate.InstallState.STATE_FAILED -> {
+                                                moduleInstallClient.unregisterListener(this)
+                                                activity.dispatchNativeDocScanResult(
+                                                    JSONObject()
+                                                        .put("status", "error")
+                                                        .put("message", "ML Kit module download failed (code=${update.errorCode})")
+                                                        .put("fallback", false)
+                                                )
+                                            }
+                                            ModuleInstallStatusUpdate.InstallState.STATE_CANCELED -> {
+                                                moduleInstallClient.unregisterListener(this)
+                                                activity.dispatchNativeDocScanResult(
+                                                    JSONObject()
+                                                        .put("status", "error")
+                                                        .put("message", "ML Kit module download cancelled")
+                                                        .put("fallback", false)
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                                val req = ModuleInstallRequest.newBuilder()
+                                    .addApi(scanner)
+                                    .setListener(listener)
+                                    .build()
+                                moduleInstallClient.installModules(req)
+                                    .addOnSuccessListener { installResp ->
+                                        if (installResp.areModulesAlreadyInstalled()) {
+                                            moduleInstallClient.unregisterListener(listener)
+                                            if (launchedOnce.compareAndSet(false, true)) {
+                                                launchScannerIntent()
+                                            }
+                                        }
+                                    }
+                                    .addOnFailureListener { e ->
+                                        moduleInstallClient.unregisterListener(listener)
+                                        activity.dispatchNativeDocScanResult(
+                                            JSONObject()
+                                                .put("status", "error")
+                                                .put("message", formatMlKitError(e, "ML Kit module install failed"))
+                                                .put("fallback", false)
+                                        )
+                                    }
+                            }
+                        }
+                        .addOnFailureListener {
+                            // Fall back to direct intent request if ModuleInstall query itself is unsupported on this ROM
+                            launchScannerIntent()
                         }
                 } catch (e: Throwable) {
                     activity.dispatchNativeDocScanResult(
                         JSONObject()
                             .put("status", "error")
-                            .put("message", e.message ?: "ML Kit initialization failed")
-                            .put("fallback", true)
+                            .put("message", formatMlKitError(e, "ML Kit initialization failed"))
+                            .put("fallback", false)
                     )
                 }
             }

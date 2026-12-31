@@ -552,4 +552,25 @@ EOF
   fi
 fi
 
+APP_PROGUARD="${ROOT_DIR}/src-tauri/gen/android/app/proguard-rules.pro"
+if [ -d "$(dirname "${APP_PROGUARD}")" ]; then
+  if [ ! -f "${APP_PROGUARD}" ] || ! grep -q "com.google.mlkit" "${APP_PROGUARD}"; then
+    cat >> "${APP_PROGUARD}" <<'EOF'
+
+# Google ML Kit Document Scanner & Play Services dynamic IPC keep rules (prevent R8 stripping in release APKs)
+-keep class com.google.mlkit.** { *; }
+-dontwarn com.google.mlkit.**
+-keep class com.google.android.gms.internal.mlkit_** { *; }
+-dontwarn com.google.android.gms.internal.mlkit_**
+-keep class * implements com.google.firebase.components.ComponentRegistrar {
+    public <init>();
+}
+-keepclassmembers class * implements android.os.Parcelable {
+    public static final android.os.Parcelable$Creator CREATOR;
+}
+EOF
+    echo "Added ML Kit R8/ProGuard keep rules to ${APP_PROGUARD}."
+  fi
+fi
+
 echo "Applied MyServer Android overlay to ${TARGET_MAIN}."

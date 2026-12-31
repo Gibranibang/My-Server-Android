@@ -196,9 +196,11 @@ class ScrcpyHostInstance(
     private val onStartupFailure: ((StreamLaunchSpec, String) -> Unit)? = null
 ) {
     private val isMain: Boolean = streamId == ScrcpySessionManager.MAIN_STREAM_ID
-    // Main host delegates audio to ScrcpyAudioSidecar so REMOTE_SUBMIX is only held
-    // while at least one unmuted viewer window is actively connected.
-    private val serverHasAudio: Boolean = spec.audioEnabled && !isMain
+    private val serverSwapLock = Any()
+    @Volatile
+    private var currentServerAudio: Boolean = false
+    @Volatile
+    private var currentServerPath: String = ""
     private val running = AtomicBoolean(false)
     private val instanceRunId = AtomicLong(0L)
     private val startupFailureReported = AtomicBoolean(false)
@@ -552,24 +554,157 @@ class ScrcpyHostInstance(
     }
 
     fun start(context: Context, execMode: String, serverPath: String, hostConfigJson: String): Boolean {
-        if (running.get()) return true
-        if (!startRustHost(hostConfigJson)) {
-            lastError = "Rust host engine failed to start ($streamId)"
-            return false
+        synchronized(serverSwapLock) {
+            if (running.get()) return true
+            if (!startRustHost(hostConfigJson)) {
+                lastError = "Rust host engine failed to start ($streamId)"
+                return false
+            }
+            appContext = context.applicationContext
+            // Main starts with audio=false when zero viewers are connected so the phone
+            // speaker stays free during idle / Always-On; swaps to audio=true once a viewer
+            // connects (using the exact proven scrcpy-server command).
+            val initialAudio = if (isMain) ScrcpySessionManager.isAudioDemandActive() else spec.audioEnabled
+            val ok = launchServerProcessLocked(
+                context = context,
+                execMode = execMode,
+                serverPath = serverPath,
+                withAudio = initialAudio,
+                resetRuntimeFlags = true
+            )
+            if (!ok) {
+                stopRustHost()
+                appContext = null
+                try { onChange() } catch (_: Throwable) {}
+            }
+            return ok
         }
+    }
+
+    fun setServerAudioEnabled(withAudio: Boolean): Boolean {
+        if (!isMain) return false
+        synchronized(serverSwapLock) {
+            if (!running.get()) return false
+            if (currentServerAudio == withAudio) return true
+            val ctx = appContext ?: ScrcpySessionManager.getSavedAppContext() ?: return false
+            val execMode = activeMode
+            val jarPath = currentServerPath
+            if (jarPath.isBlank() || (execMode != PrivilegedBridge.MODE_SHIZUKU && execMode != PrivilegedBridge.MODE_ROOT)) {
+                return false
+            }
+
+            // Bump runId FIRST so old proc/video/audio/control threads never trigger stop()
+            // or mark UHID as broken during the intentional in-place audio toggle.
+            instanceRunId.incrementAndGet()
+            val oldProc = serverProc
+            val oldScid = activeScid
+            val oldControlOut = controlOut
+            val oldControlSock = controlSocket
+            val oldAudioSock = audioSocket
+            val oldVideoSock = videoSocket
+            val oldReader = readerThread
+            val oldStdout = stdoutThread
+            val oldAudio = audioThread
+            val oldCtlIn = controlInThread
+            val oldInput = inputThread
+
+            serverProc = null
+            controlOut = null
+            controlSocket = null
+            audioSocket = null
+            videoSocket = null
+            readerThread = null
+            stdoutThread = null
+            audioThread = null
+            controlInThread = null
+            inputThread = null
+
+            if (uhidKeyboardActive && oldControlOut != null) {
+                uhidKeyboardActive = false
+                try {
+                    resetKeyboardState()
+                    writeUhidKeyboardReport(oldControlOut, ByteArray(8))
+                    writeUhidDestroyKeyboard(oldControlOut)
+                } catch (_: Throwable) {
+                }
+            } else {
+                uhidKeyboardActive = false
+                resetKeyboardState()
+            }
+            pointerPressed = false
+            try { oldControlSock?.close() } catch (_: Throwable) {}
+            try { oldAudioSock?.close() } catch (_: Throwable) {}
+            try { oldVideoSock?.close() } catch (_: Throwable) {}
+            try { oldProc?.destroyForcibly() } catch (_: Throwable) {}
+
+            // Wait briefly so AudioFlinger releases REMOTE_SUBMIX cleanly before respawning.
+            val exited = if (oldProc != null) {
+                try { oldProc.waitFor(250L, TimeUnit.MILLISECONDS) } catch (_: Throwable) { false }
+            } else {
+                true
+            }
+            if (!exited && oldScid.isNotEmpty()) {
+                try {
+                    PrivilegedBridge.runShellCommand(execMode, "pkill -f '[s]cid=$oldScid' || true")
+                } catch (_: Throwable) {
+                }
+                SystemClock.sleep(80L)
+            }
+            try {
+                oldReader?.join(120L)
+                oldStdout?.join(80L)
+                oldAudio?.join(120L)
+                oldCtlIn?.join(80L)
+                oldInput?.join(120L)
+            } catch (_: Throwable) {
+            }
+
+            val ok = launchServerProcessLocked(
+                context = ctx,
+                execMode = execMode,
+                serverPath = jarPath,
+                withAudio = withAudio,
+                resetRuntimeFlags = false
+            )
+            if (!ok) {
+                running.set(false)
+                activeMode = "none"
+                activeScid = ""
+                audioStatus = "error"
+                controlStatus = "idle"
+                currentServerAudio = false
+                stopRustHost()
+                appContext = null
+                onTerminated(streamId, this)
+                try { onChange() } catch (_: Throwable) {}
+            }
+            return ok
+        }
+    }
+
+    private fun launchServerProcessLocked(
+        context: Context,
+        execMode: String,
+        serverPath: String,
+        withAudio: Boolean,
+        resetRuntimeFlags: Boolean
+    ): Boolean {
         lastError = ""
-        lastStopReason = ""
+        if (resetRuntimeFlags) {
+            lastStopReason = ""
+            isPrivacyPaused = false
+            isPhysicalScreenOff = false
+            shouldRetryWithoutUhid = false
+        }
         lastStdoutLine = ""
         lastStdoutErrorLine = ""
         procExitCode = null
         procStderrSummary = ""
         uhidSentForSession = false
-        shouldRetryWithoutUhid = false
-        isPhysicalScreenOff = false
         procDoneLatch = CountDownLatch(1)
         audioError = ""
         controlError = ""
-        audioStatus = if (isMain) ScrcpySessionManager.audioSidecarStatus() else if (serverHasAudio) "connecting" else "disabled"
+        audioStatus = if (isMain && !withAudio) "standby" else if (withAudio) "connecting" else "disabled"
         controlStatus = "connecting"
         keyboardMode = "idle"
         uhidKeyboardActive = false
@@ -578,8 +713,9 @@ class ScrcpyHostInstance(
 
         val sessionScid = ScrcpySessionManager.generateScidHex()
         activeScid = sessionScid
+        currentServerAudio = withAudio
+        currentServerPath = serverPath
         val socketName = "scrcpy_$sessionScid"
-        appContext = context.applicationContext
         val uhidLockedForMode = ScrcpySessionManager.isUhidDisabledForDevice(context, execMode)
         val probeNodeOk = if (!spec.skipUhidRetry && !uhidLockedForMode) {
             PrivilegedBridge.runShellCommand(execMode, "test -c /dev/uhid && exec 3<>/dev/uhid")
@@ -607,8 +743,8 @@ class ScrcpyHostInstance(
             append("CLASSPATH=").append(serverPath)
             append(" app_process / com.genymobile.scrcpy.Server ").append(ScrcpyShizukuHost.SCRCPY_VERSION)
             append(" tunnel_forward=true")
-            append(" audio=").append(if (serverHasAudio) "true" else "false")
-            if (serverHasAudio) {
+            append(" audio=").append(if (withAudio) "true" else "false")
+            if (withAudio) {
                 append(" audio_codec=opus")
             }
             append(" video_codec=h264")
@@ -637,7 +773,6 @@ class ScrcpyHostInstance(
         val myRunId = instanceRunId.incrementAndGet()
         running.set(true)
         activeMode = execMode
-        isPrivacyPaused = false
         lastResetVideoMs = 0L
         lastResizeDisplayMs = 0L
         lastRequestedResizeW = 0
@@ -651,11 +786,9 @@ class ScrcpyHostInstance(
             running.set(false)
             activeMode = "none"
             activeScid = ""
+            currentServerAudio = false
             audioStatus = "idle"
             controlStatus = "idle"
-            stopRustHost()
-            appContext = null
-            try { onChange() } catch (_: Throwable) {}
             return false
         }
         serverProc = proc
@@ -666,7 +799,7 @@ class ScrcpyHostInstance(
                     while (true) {
                         val line = reader.readLine() ?: break
                         val trimmed = line.trim()
-                        if (trimmed.isNotEmpty()) {
+                        if (trimmed.isNotEmpty() && instanceRunId.get() == myRunId) {
                             lastStdoutLine = trimmed.take(180)
                             if (trimmed.contains("ERROR") || trimmed.contains("Exception") ||
                                 trimmed.contains("Failed") || trimmed.contains("Permission") || trimmed.contains("denied")
@@ -688,41 +821,43 @@ class ScrcpyHostInstance(
             try {
                 val errOut = proc.errorStream.bufferedReader().readText().trim()
                 val code = proc.waitFor()
-                procExitCode = code
-                val summary = if (errOut.isNotEmpty()) {
-                    val lines = errOut.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.toList()
-                    val keyIdx = lines.indexOfFirst {
-                        it.contains("Exception") || it.contains("Error") || it.contains("ERROR") ||
-                            it.contains("Failed") || it.contains("Permission") || it.contains("denied")
-                    }
-                    val causedLine = lines.drop(if (keyIdx >= 0) keyIdx + 1 else 0).firstOrNull {
-                        it.startsWith("Caused by:", ignoreCase = true)
-                    }
-                    val rawSummary = when {
-                        keyIdx >= 0 && causedLine != null -> "${lines[keyIdx]} | $causedLine"
-                        keyIdx >= 0 -> lines[keyIdx]
-                        else -> lines.lastOrNull() ?: "scrcpy-server exited ($code)"
-                    }
-                    rawSummary.take(220)
-                } else if (lastStdoutErrorLine.isNotEmpty()) {
-                    lastStdoutErrorLine
-                } else if (lastStdoutLine.isNotEmpty()) {
-                    lastStdoutLine
-                } else {
-                    "scrcpy-server exited ($code)"
-                }
-                procStderrSummary = summary
-                if (running.get() && instanceRunId.get() == myRunId) {
-                    lastError = summary
-                }
                 if (instanceRunId.get() == myRunId) {
+                    procExitCode = code
+                    val summary = if (errOut.isNotEmpty()) {
+                        val lines = errOut.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.toList()
+                        val keyIdx = lines.indexOfFirst {
+                            it.contains("Exception") || it.contains("Error") || it.contains("ERROR") ||
+                                it.contains("Failed") || it.contains("Permission") || it.contains("denied")
+                        }
+                        val causedLine = lines.drop(if (keyIdx >= 0) keyIdx + 1 else 0).firstOrNull {
+                            it.startsWith("Caused by:", ignoreCase = true)
+                        }
+                        val rawSummary = when {
+                            keyIdx >= 0 && causedLine != null -> "${lines[keyIdx]} | $causedLine"
+                            keyIdx >= 0 -> lines[keyIdx]
+                            else -> lines.lastOrNull() ?: "scrcpy-server exited ($code)"
+                        }
+                        rawSummary.take(220)
+                    } else if (lastStdoutErrorLine.isNotEmpty()) {
+                        lastStdoutErrorLine
+                    } else if (lastStdoutLine.isNotEmpty()) {
+                        lastStdoutLine
+                    } else {
+                        "scrcpy-server exited ($code)"
+                    }
+                    procStderrSummary = summary
+                    if (running.get()) {
+                        lastError = summary
+                    }
                     maybeMarkUhidFailureAndRetry(summary)
                 }
             } catch (t: Throwable) {
-                val msg = "scrcpy-server error: ${t.message ?: t.javaClass.simpleName}"
-                procStderrSummary = msg
-                if (running.get() && instanceRunId.get() == myRunId && lastError.isEmpty()) {
-                    lastError = msg
+                if (instanceRunId.get() == myRunId) {
+                    val msg = "scrcpy-server error: ${t.message ?: t.javaClass.simpleName}"
+                    procStderrSummary = msg
+                    if (running.get() && lastError.isEmpty()) {
+                        lastError = msg
+                    }
                 }
             } finally {
                 myLatch.countDown()
@@ -736,7 +871,7 @@ class ScrcpyHostInstance(
         }
 
         readerThread = Thread({
-            connectAndPumpVideo(socketName, probeUhid, myRunId)
+            connectAndPumpVideo(socketName, probeUhid, withAudio, myRunId)
         }, "MyServer-ScrcpyVid-$streamId").apply {
             isDaemon = true
             start()
@@ -745,7 +880,7 @@ class ScrcpyHostInstance(
         return true
     }
 
-    private fun connectAndPumpVideo(socketName: String, enableUhidKeyboard: Boolean, myRunId: Long) {
+    private fun connectAndPumpVideo(socketName: String, enableUhidKeyboard: Boolean, withAudio: Boolean, myRunId: Long) {
         var connected = false
         for (attempt in 0 until 40) {
             if (!running.get() || instanceRunId.get() != myRunId) return
@@ -769,15 +904,15 @@ class ScrcpyHostInstance(
         try {
             val vs = videoSocket ?: return
             // Connect tunnel_forward sockets in strict order BEFORE reading headers:
-            // 1) videoSocket  2) audioSocket (only if serverHasAudio)  3) controlSocket
-            if (serverHasAudio) {
+            // 1) videoSocket  2) audioSocket (only if withAudio)  3) controlSocket
+            if (withAudio) {
                 try {
                     val asock = LocalSocket()
                     asock.connect(LocalSocketAddress(socketName, LocalSocketAddress.Namespace.ABSTRACT))
                     audioSocket = asock
                     audioStatus = "connected"
                     audioError = ""
-                    startAudioPump(asock)
+                    startAudioPump(asock, myRunId)
                 } catch (t: Throwable) {
                     audioStatus = "error"
                     audioError = "audio socket failed: ${t.message ?: t.javaClass.simpleName}".take(160)
@@ -796,7 +931,7 @@ class ScrcpyHostInstance(
                     try {
                         val ins = cs.inputStream
                         val buf = ByteArray(1024)
-                        while (running.get() && ins.read(buf) != -1) {
+                        while (running.get() && instanceRunId.get() == myRunId && ins.read(buf) != -1) {
                             // Drain DeviceMessage output (clipboard / UHID LED reports)
                         }
                     } catch (_: Throwable) {
@@ -809,6 +944,12 @@ class ScrcpyHostInstance(
                 keyboardMode = "inject_meta"
                 controlStatus = "connected"
                 controlError = ""
+                if (isPhysicalScreenOff) {
+                    try {
+                        writeSetDisplayPower(out, false)
+                    } catch (_: Throwable) {
+                    }
+                }
                 if (spec.displayMode.equals("virtual", ignoreCase = true) && !spec.appPackage.isNullOrBlank()) {
                     if (appLaunched.compareAndSet(false, true)) {
                         try {
@@ -818,7 +959,7 @@ class ScrcpyHostInstance(
                         }
                     }
                 }
-                startControlPump()
+                startControlPump(myRunId)
                 try { onChange() } catch (_: Throwable) {}
             } catch (t: Throwable) {
                 controlStatus = "error"
@@ -859,7 +1000,7 @@ class ScrcpyHostInstance(
                 }
             }
 
-            while (running.get()) {
+            while (running.get() && instanceRunId.get() == myRunId) {
                 val ptsAndFlags = dis.readLong()
                 val sizeOrHeight = dis.readInt()
                 if ((ptsAndFlags and ScrcpySessionManager.PACKET_FLAG_SESSION) != 0L) {
@@ -914,30 +1055,34 @@ class ScrcpyHostInstance(
         }
     }
 
-    private fun startAudioPump(sock: LocalSocket) {
+    private fun startAudioPump(sock: LocalSocket, myRunId: Long) {
         audioThread = Thread({
             try {
                 val adis = DataInputStream(sock.inputStream)
                 val codecId = adis.readInt()
                 if (codecId != ScrcpySessionManager.AUDIO_CODEC_ID_OPUS) {
-                    audioStatus = "error"
-                    audioError = if (codecId == 0) {
-                        "audio disabled by device or capture policy"
-                    } else {
-                        "unsupported scrcpy audio codec: 0x${Integer.toHexString(codecId)}"
+                    if (instanceRunId.get() == myRunId) {
+                        audioStatus = "error"
+                        audioError = if (codecId == 0) {
+                            "audio disabled by device or capture policy"
+                        } else {
+                            "unsupported scrcpy audio codec: 0x${Integer.toHexString(codecId)}"
+                        }
+                        try { onChange() } catch (_: Throwable) {}
                     }
-                    try { onChange() } catch (_: Throwable) {}
                     return@Thread
                 }
-                while (running.get()) {
+                while (running.get() && instanceRunId.get() == myRunId) {
                     val ptsAndFlags = adis.readLong()
                     val len = adis.readInt()
                     if ((ptsAndFlags and ScrcpySessionManager.PACKET_FLAG_SESSION) != 0L) continue
                     if (len <= 0) continue
                     if (len > 512 * 1024) {
-                        audioStatus = "error"
-                        audioError = "audio stream desync (len=$len)"
-                        try { onChange() } catch (_: Throwable) {}
+                        if (instanceRunId.get() == myRunId) {
+                            audioStatus = "error"
+                            audioError = "audio stream desync (len=$len)"
+                            try { onChange() } catch (_: Throwable) {}
+                        }
                         break
                     }
                     val data = ByteArray(len)
@@ -948,7 +1093,7 @@ class ScrcpyHostInstance(
                     }
                 }
             } catch (t: Throwable) {
-                if (running.get() && audioError.isEmpty()) {
+                if (running.get() && instanceRunId.get() == myRunId && audioError.isEmpty()) {
                     audioStatus = "closed"
                     audioError = "audio stream closed: ${t.message ?: t.javaClass.simpleName}".take(160)
                     try { onChange() } catch (_: Throwable) {}
@@ -1019,9 +1164,9 @@ class ScrcpyHostInstance(
         }
     }
 
-    private fun startControlPump() {
+    private fun startControlPump(myRunId: Long) {
         inputThread = Thread({
-            while (running.get()) {
+            while (running.get() && instanceRunId.get() == myRunId) {
                 val raw = pollInputEventJson()
                 if (raw.isNullOrBlank()) {
                     SystemClock.sleep(6L)
@@ -1253,10 +1398,10 @@ class ScrcpyHostInstance(
             put("activeScid", activeScid)
             put("privacyPaused", isPrivacyPaused)
             put("screenOff", isPhysicalScreenOff)
-            put("audioStatus", if (isMain) ScrcpySessionManager.audioSidecarStatus() else audioStatus)
+            put("audioStatus", audioStatus)
             put("controlStatus", controlStatus)
             put("keyboardMode", keyboardMode)
-            put("audioError", if (isMain) ScrcpySessionManager.audioSidecarError() else audioError)
+            put("audioError", audioError)
             put("controlError", controlError)
             put("lastError", lastError)
             put("width", videoWidth)
@@ -1268,9 +1413,13 @@ class ScrcpyHostInstance(
         if (!running.getAndSet(false)) return
         lastStopReason = reason
         instanceRunId.incrementAndGet()
+        val oldProc = serverProc
+        val oldScid = activeScid
+        val oldMode = activeMode
         appContext = null
         activeMode = "none"
         activeScid = ""
+        currentServerAudio = false
         audioStatus = "idle"
         controlStatus = "idle"
         keyboardMode = "idle"
@@ -1302,7 +1451,7 @@ class ScrcpyHostInstance(
             softImeExecMode = "none"
             ScrcpySessionManager.releaseSoftKeyboardSuppression(modeToRestore)
         }
-        try { serverProc?.destroyForcibly() } catch (_: Throwable) {}
+        try { oldProc?.destroyForcibly() } catch (_: Throwable) {}
         serverProc = null
         try { controlSocket?.close() } catch (_: Throwable) {}
         controlSocket = null
@@ -1311,6 +1460,19 @@ class ScrcpyHostInstance(
         audioSocket = null
         try { videoSocket?.close() } catch (_: Throwable) {}
         videoSocket = null
+        if (oldProc != null && oldScid.isNotEmpty() &&
+            (oldMode == PrivilegedBridge.MODE_SHIZUKU || oldMode == PrivilegedBridge.MODE_ROOT)
+        ) {
+            Thread({
+                val exited = try { oldProc.waitFor(200L, TimeUnit.MILLISECONDS) } catch (_: Throwable) { false }
+                if (!exited) {
+                    try { PrivilegedBridge.runShellCommand(oldMode, "pkill -f '[s]cid=$oldScid' || true") } catch (_: Throwable) {}
+                }
+            }, "MyServer-ScrcpyReap-$streamId").apply {
+                isDaemon = true
+                start()
+            }
+        }
         stopRustHost()
         if (!isMain && lastVideoFrameMs == 0L && lastError.isNotEmpty()) {
             if (startupFailureReported.compareAndSet(false, true)) {
@@ -1332,310 +1494,6 @@ class ScrcpyHostInstance(
         audioThread = null
         controlInThread = null
         inputThread = null
-    }
-}
-
-/**
- * On-demand audio-only `scrcpy-server v5.2` sidecar (`video=false audio=true control=false`).
- * Keeps Android's physical speaker completely free whenever zero unmuted viewer windows
- * are connected (including Always-On idle and after closing all windows).
- */
-private object ScrcpyAudioSidecar {
-    private val desiredActive = AtomicBoolean(false)
-    private val running = AtomicBoolean(false)
-    private val runId = AtomicLong(0L)
-
-    @Volatile
-    private var serverProc: Process? = null
-
-    @Volatile
-    private var audioSocket: LocalSocket? = null
-
-    @Volatile
-    private var activeScid: String = ""
-
-    @Volatile
-    private var activeMode: String = "none"
-
-    @Volatile
-    private var readerThread: Thread? = null
-
-    @Volatile
-    var status: String = "idle"
-        private set
-
-    @Volatile
-    var lastError: String = ""
-        private set
-
-    fun setStandby() {
-        if (!running.get() && !desiredActive.get()) {
-            status = "standby"
-            lastError = ""
-        }
-    }
-
-    fun start(execMode: String, serverPath: String, onChange: () -> Unit) {
-        if (execMode != PrivilegedBridge.MODE_SHIZUKU && execMode != PrivilegedBridge.MODE_ROOT) return
-        if (serverPath.isBlank()) return
-        synchronized(this) {
-            desiredActive.set(true)
-            if (running.get() && activeMode == execMode) return
-            if (running.get()) {
-                stopLocked("mode_switch", mainStillRunning = true)
-            }
-            val myRunId = runId.incrementAndGet()
-            running.set(true)
-            activeMode = execMode
-            status = "connecting"
-            lastError = ""
-            try { onChange() } catch (_: Throwable) {}
-
-            val t = Thread({
-                runLoop(execMode, serverPath, myRunId, onChange)
-            }, "MyServer-ScrcpyAudSidecar").apply {
-                isDaemon = true
-                start()
-            }
-            readerThread = t
-        }
-    }
-
-    fun stop(reason: String, mainStillRunning: Boolean, onChange: () -> Unit) {
-        val threadToJoin: Thread?
-        synchronized(this) {
-            desiredActive.set(false)
-            threadToJoin = stopLocked(reason, mainStillRunning)
-        }
-        if (threadToJoin != null && threadToJoin !== Thread.currentThread()) {
-            try { threadToJoin.join(180L) } catch (_: Throwable) {}
-        }
-        try { onChange() } catch (_: Throwable) {}
-    }
-
-    private fun stopLocked(reason: String, mainStillRunning: Boolean): Thread? {
-        runId.incrementAndGet()
-        running.set(false)
-        val oldSock = audioSocket
-        val oldProc = serverProc
-        val oldScid = activeScid
-        val oldMode = activeMode
-        val oldThread = readerThread
-        audioSocket = null
-        serverProc = null
-        activeScid = ""
-        activeMode = "none"
-        readerThread = null
-        status = if (mainStillRunning) "standby" else "idle"
-        if (reason != "error") {
-            lastError = ""
-        }
-        try { oldSock?.close() } catch (_: Throwable) {}
-        try { oldProc?.destroyForcibly() } catch (_: Throwable) {}
-        if (oldProc != null && oldScid.isNotEmpty() &&
-            (oldMode == PrivilegedBridge.MODE_SHIZUKU || oldMode == PrivilegedBridge.MODE_ROOT)
-        ) {
-            Thread({
-                val exited = try {
-                    oldProc.waitFor(200L, TimeUnit.MILLISECONDS)
-                } catch (_: Throwable) {
-                    false
-                }
-                if (!exited) {
-                    try {
-                        PrivilegedBridge.runShellCommand(oldMode, "pkill -f 'scid=$oldScid' || true")
-                    } catch (_: Throwable) {
-                    }
-                }
-            }, "MyServer-ScrcpyAudReap").apply {
-                isDaemon = true
-                start()
-            }
-        }
-        return oldThread
-    }
-
-    private fun runLoop(execMode: String, serverPath: String, myRunId: Long, onChange: () -> Unit) {
-        val scid = ScrcpySessionManager.generateScidHex()
-        val socketName = "scrcpy_$scid"
-        val safeJar = serverPath.replace("'", "'\\''")
-        val cmd = buildString {
-            append("export CLASSPATH='").append(safeJar).append("'; exec app_process / com.genymobile.scrcpy.Server ")
-            append(ScrcpyShizukuHost.SCRCPY_VERSION)
-            append(" tunnel_forward=true")
-            append(" video=false")
-            append(" audio=true")
-            append(" audio_codec=opus")
-            append(" control=false")
-            append(" cleanup=false")
-            append(" stay_awake=false")
-            append(" send_device_meta=false")
-            append(" send_frame_meta=true")
-            append(" send_dummy_byte=false")
-            append(" scid=").append(scid)
-        }
-
-        if (!desiredActive.get() || runId.get() != myRunId) return
-        val proc = PrivilegedBridge.spawnPrivilegedProcess(execMode, cmd)
-        if (proc == null) {
-            synchronized(this) {
-                if (runId.get() == myRunId) {
-                    running.set(false)
-                    activeMode = "none"
-                    status = "error"
-                    lastError = "Failed to spawn audio capture via $execMode"
-                }
-            }
-            try { onChange() } catch (_: Throwable) {}
-            return
-        }
-
-        synchronized(this) {
-            if (!desiredActive.get() || runId.get() != myRunId) {
-                try { proc.destroyForcibly() } catch (_: Throwable) {}
-                return
-            }
-            serverProc = proc
-            activeScid = scid
-        }
-
-        val errRef = java.util.concurrent.atomic.AtomicReference("")
-        Thread({
-            try {
-                proc.inputStream.use { ins ->
-                    val buf = ByteArray(1024)
-                    while (ins.read(buf) != -1) {}
-                }
-            } catch (_: Throwable) {
-            }
-        }, "MyServer-ScrcpyAudOut").apply {
-            isDaemon = true
-            start()
-        }
-        Thread({
-            try {
-                val errText = proc.errorStream.bufferedReader().readText().trim()
-                if (errText.isNotEmpty()) {
-                    val summary = errText.lineSequence()
-                        .map { it.trim() }
-                        .filter { it.isNotEmpty() }
-                        .firstOrNull {
-                            it.contains("Exception") || it.contains("Error") || it.contains("ERROR") ||
-                                it.contains("Failed") || it.contains("Permission") || it.contains("denied")
-                        } ?: errText.lineSequence().lastOrNull().orEmpty()
-                    errRef.set(summary.take(180))
-                }
-            } catch (_: Throwable) {
-            }
-        }, "MyServer-ScrcpyAudErr").apply {
-            isDaemon = true
-            start()
-        }
-
-        var localSock: LocalSocket? = null
-        try {
-            var connected = false
-            for (attempt in 0 until 40) {
-                if (!desiredActive.get() || runId.get() != myRunId) return
-                try {
-                    val s = LocalSocket()
-                    s.connect(LocalSocketAddress(socketName, LocalSocketAddress.Namespace.ABSTRACT))
-                    localSock = s
-                    connected = true
-                    break
-                } catch (_: Throwable) {
-                    SystemClock.sleep(100L)
-                }
-            }
-            if (!connected || localSock == null) {
-                if (runId.get() == myRunId && desiredActive.get()) {
-                    lastError = errRef.get().ifEmpty { "audio sidecar socket timed out ($socketName)" }
-                    status = "error"
-                }
-                return
-            }
-            synchronized(this) {
-                if (!desiredActive.get() || runId.get() != myRunId) {
-                    try { localSock?.close() } catch (_: Throwable) {}
-                    return
-                }
-                audioSocket = localSock
-                status = "connected"
-                lastError = ""
-            }
-            try { onChange() } catch (_: Throwable) {}
-
-            val adis = DataInputStream(localSock?.inputStream ?: return)
-            val codecId = adis.readInt()
-            if (codecId != ScrcpySessionManager.AUDIO_CODEC_ID_OPUS) {
-                if (runId.get() == myRunId && desiredActive.get()) {
-                    status = "error"
-                    lastError = if (codecId == 0) {
-                        "audio disabled by device or capture policy"
-                    } else {
-                        "unsupported scrcpy audio codec: 0x${Integer.toHexString(codecId)}"
-                    }
-                }
-                return
-            }
-
-            while (running.get() && desiredActive.get() && runId.get() == myRunId) {
-                val ptsAndFlags = adis.readLong()
-                val len = adis.readInt()
-                if ((ptsAndFlags and ScrcpySessionManager.PACKET_FLAG_SESSION) != 0L) continue
-                if (len <= 0) continue
-                if (len > 512 * 1024) {
-                    status = "error"
-                    lastError = "audio stream desync (len=$len)"
-                    break
-                }
-                val data = ByteArray(len)
-                adis.readFully(data)
-                val isConfig = (ptsAndFlags and ScrcpySessionManager.PACKET_FLAG_CONFIG) != 0L
-                if (!isConfig && !ScrcpySessionManager.anyPrivacyPaused()) {
-                    ScreenStreamHostBridge.pushAudioPacket(data)
-                }
-            }
-        } catch (t: Throwable) {
-            if (runId.get() == myRunId && desiredActive.get() && lastError.isEmpty()) {
-                val reason = errRef.get().ifEmpty { t.message ?: t.javaClass.simpleName }
-                lastError = "audio sidecar closed: $reason".take(180)
-                status = "error"
-            }
-        } finally {
-            try { localSock?.close() } catch (_: Throwable) {}
-            val mainUp = ScrcpySessionManager.getInstance(ScrcpySessionManager.MAIN_STREAM_ID)?.isRunning() == true
-            val shouldReap = synchronized(this) {
-                if (runId.get() == myRunId) {
-                    audioSocket = null
-                    val p = serverProc
-                    serverProc = null
-                    val sc = activeScid
-                    activeScid = ""
-                    val md = activeMode
-                    activeMode = "none"
-                    running.set(false)
-                    readerThread = null
-                    if (!desiredActive.get()) {
-                        status = if (mainUp) "standby" else "idle"
-                    } else if (status != "error") {
-                        status = if (mainUp) "standby" else "idle"
-                    }
-                    try { p?.destroyForcibly() } catch (_: Throwable) {}
-                    if (p != null && sc.isNotEmpty()) Triple(p, sc, md) else null
-                } else {
-                    null
-                }
-            }
-            if (shouldReap != null) {
-                val (p, sc, md) = shouldReap
-                val exited = try { p.waitFor(200L, TimeUnit.MILLISECONDS) } catch (_: Throwable) { false }
-                if (!exited && (md == PrivilegedBridge.MODE_SHIZUKU || md == PrivilegedBridge.MODE_ROOT)) {
-                    try { PrivilegedBridge.runShellCommand(md, "pkill -f 'scid=$sc' || true") } catch (_: Throwable) {}
-                }
-            }
-            try { onChange() } catch (_: Throwable) {}
-        }
     }
 }
 
@@ -1696,10 +1554,7 @@ object ScrcpySessionManager {
     private var appContext: Context? = null
 
     @Volatile
-    private var lastServerPath: String = ""
-
-    @Volatile
-    private var lastServerExecMode: String = ""
+    private var lastAudioDemand: Boolean = false
 
     @Volatile
     private var baseHostConfigJson: String = "{}"
@@ -1990,9 +1845,7 @@ object ScrcpySessionManager {
         }
     }
 
-    fun audioSidecarStatus(): String = ScrcpyAudioSidecar.status
-
-    fun audioSidecarError(): String = ScrcpyAudioSidecar.lastError
+    fun isAudioDemandActive(): Boolean = lastAudioDemand
 
     fun getInstance(streamId: String): ScrcpyHostInstance? = sessions[streamId]
 
@@ -2122,26 +1975,10 @@ object ScrcpySessionManager {
         when (msgType) {
             "audio_demand" -> {
                 val active = obj.optBoolean("active", false)
-                if (active) {
-                    val mainInst = sessions[MAIN_STREAM_ID]
-                    if (mainInst != null && mainInst.isRunning()) {
-                        val execMode = mainInst.activeMode
-                            .takeIf { it == PrivilegedBridge.MODE_SHIZUKU || it == PrivilegedBridge.MODE_ROOT }
-                            ?: lastServerExecMode.ifEmpty { currentPreferredExecMode(context) }
-                        val jarPath = lastServerPath.ifEmpty { extractAndVerifyServerJar(context, execMode).orEmpty() }
-                        if (jarPath.isNotEmpty() &&
-                            (execMode == PrivilegedBridge.MODE_SHIZUKU || execMode == PrivilegedBridge.MODE_ROOT)
-                        ) {
-                            ScrcpyAudioSidecar.start(execMode, jarPath) {
-                                notifyStateChanged()
-                            }
-                        }
-                    }
-                } else {
-                    val mainUp = sessions[MAIN_STREAM_ID]?.isRunning() == true
-                    ScrcpyAudioSidecar.stop("no_active_viewer", mainStillRunning = mainUp) {
-                        notifyStateChanged()
-                    }
+                lastAudioDemand = active
+                val mainInst = sessions[MAIN_STREAM_ID]
+                if (mainInst != null && mainInst.isRunning()) {
+                    mainInst.setServerAudioEnabled(active)
                 }
             }
             "app_catalog_request" -> {
@@ -2401,11 +2238,6 @@ object ScrcpySessionManager {
             return false
         }
         val serverPath = extractAndVerifyServerJar(context, execMode) ?: return false
-        lastServerPath = serverPath
-        lastServerExecMode = execMode
-        if (spec.streamId == MAIN_STREAM_ID) {
-            ScrcpyAudioSidecar.setStandby()
-        }
         if (spec.streamId == MAIN_STREAM_ID && activeCount() == 0) {
             PrivilegedBridge.runShellCommand(execMode, "pkill -f '[c]om.genymobile.scrcpy.Server' || true")
         }
@@ -2457,9 +2289,7 @@ object ScrcpySessionManager {
                     return@ScrcpyHostInstance
                 }
                 if (endedId == MAIN_STREAM_ID) {
-                    ScrcpyAudioSidecar.stop("main_terminated", mainStillRunning = false) {
-                        notifyStateChanged()
-                    }
+                    lastAudioDemand = false
                     if (endedInst.lastError.isNotEmpty()) {
                         lastError = endedInst.lastError
                     }
@@ -2468,9 +2298,7 @@ object ScrcpySessionManager {
                     }
                 }
                 if (activeCount() == 0 && ctx != null) {
-                    ScrcpyAudioSidecar.stop("all_terminated", mainStillRunning = false) {
-                        notifyStateChanged()
-                    }
+                    lastAudioDemand = false
                     appContext = null
                     stopSignalPump()
                     TurboScreenHostService.stop(ctx)
@@ -2545,15 +2373,11 @@ object ScrcpySessionManager {
         val inst = sessions.remove(streamId)
         if (streamId == MAIN_STREAM_ID) {
             lastStopReason = reason
-            ScrcpyAudioSidecar.stop("main_stopped", mainStillRunning = false) {
-                notifyStateChanged()
-            }
+            lastAudioDemand = false
         }
         inst?.stop(reason)
         if (!fromService && activeCount() == 0) {
-            ScrcpyAudioSidecar.stop("all_stopped", mainStillRunning = false) {
-                notifyStateChanged()
-            }
+            lastAudioDemand = false
             stopSignalPump()
             val ctx = appContext
             appContext = null
@@ -2566,9 +2390,7 @@ object ScrcpySessionManager {
 
     fun stopAll(fromService: Boolean = false, reason: String = "manual_stop") {
         lastStopReason = reason
-        ScrcpyAudioSidecar.stop("stop_all", mainStillRunning = false) {
-            notifyStateChanged()
-        }
+        lastAudioDemand = false
         stopSignalPump()
         val ctx = appContext
         if (fromService) {
@@ -2858,13 +2680,13 @@ object ScrcpyShizukuHost {
         get() = ScrcpySessionManager.getInstance(ScrcpySessionManager.MAIN_STREAM_ID)?.keyboardMode ?: "idle"
 
     val audioStatus: String
-        get() = if (isRunning()) ScrcpySessionManager.audioSidecarStatus() else "idle"
+        get() = ScrcpySessionManager.getInstance(ScrcpySessionManager.MAIN_STREAM_ID)?.audioStatus ?: "idle"
 
     val controlStatus: String
         get() = ScrcpySessionManager.getInstance(ScrcpySessionManager.MAIN_STREAM_ID)?.controlStatus ?: "idle"
 
     val audioError: String
-        get() = ScrcpySessionManager.audioSidecarError()
+        get() = ScrcpySessionManager.getInstance(ScrcpySessionManager.MAIN_STREAM_ID)?.audioError ?: ""
 
     val controlError: String
         get() = ScrcpySessionManager.getInstance(ScrcpySessionManager.MAIN_STREAM_ID)?.controlError ?: ""
