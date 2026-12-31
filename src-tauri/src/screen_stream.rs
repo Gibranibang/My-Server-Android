@@ -2364,7 +2364,7 @@ impl Default for HostSessionSnapshot {
     }
 }
 
-const HOST_VIDEO_QUEUE_CAP: usize = 8;
+const HOST_VIDEO_QUEUE_CAP: usize = 24;
 const HOST_AUDIO_QUEUE_CAP: usize = 24;
 
 struct HostVideoPacket {
@@ -2376,6 +2376,7 @@ struct HostVideoQueueInner {
     frames: VecDeque<HostVideoPacket>,
     latest_sps_pps: Option<Vec<u8>>,
     dropped: u64,
+    needs_keyframe: bool,
 }
 
 struct HostVideoQueue {
@@ -2391,6 +2392,7 @@ impl HostVideoQueue {
                 frames: VecDeque::with_capacity(cap.max(1)),
                 latest_sps_pps: None,
                 dropped: 0,
+                needs_keyframe: false,
             }),
             notify: Notify::new(),
             cap: cap.max(1),
@@ -2417,6 +2419,7 @@ impl HostVideoQueue {
                 inner.frames.pop_front();
             }
             inner.dropped = inner.dropped.saturating_add(1);
+            inner.needs_keyframe = true;
         }
         inner.frames.push_back(HostVideoPacket {
             data,
@@ -2424,6 +2427,15 @@ impl HostVideoQueue {
         });
         drop(inner);
         self.notify.notify_one();
+    }
+
+    fn take_needs_keyframe(&self) -> bool {
+        let Ok(mut inner) = self.inner.lock() else {
+            return false;
+        };
+        let flag = inner.needs_keyframe;
+        inner.needs_keyframe = false;
+        flag
     }
 
     fn try_pop(&self) -> Option<(HostVideoPacket, Option<Vec<u8>>)> {
@@ -2996,6 +3008,7 @@ struct ActiveHostRtc {
     connected: bool,
     dtls_connected: bool,
     needs_keyframe_resend: bool,
+    has_sent_first_frame: bool,
     last_video_sent_at: Instant,
     started_at: Instant,
     next_deadline: Instant,
@@ -3060,6 +3073,7 @@ impl ActiveHostRtc {
                 connected: false,
                 dtls_connected: false,
                 needs_keyframe_resend: true,
+                has_sent_first_frame: false,
                 last_video_sent_at: now,
                 started_at: now,
                 next_deadline: now + Duration::from_millis(20),
@@ -3088,8 +3102,11 @@ impl ActiveHostRtc {
                         self.connected = true;
                         self.dtls_connected = true;
                         self.needs_keyframe_resend = true;
+                        self.has_sent_first_frame = false;
                         if let Ok(mut dq) = input_queue.lock() {
-                            dq.push_back("{\"kind\":\"request_keyframe\"}".to_string());
+                            if !dq.iter().any(|item| item.contains("\"request_keyframe\"")) {
+                                dq.push_back("{\"kind\":\"request_keyframe\"}".to_string());
+                            }
                         }
                         if let Ok(mut s) = state.lock() {
                             s.state = "streaming".to_string();
@@ -3099,9 +3116,13 @@ impl ActiveHostRtc {
                     Event::IceConnectionStateChange(st) => match st {
                         IceConnectionState::Connected | IceConnectionState::Completed => {
                             self.connected = true;
-                            self.needs_keyframe_resend = true;
+                            if !self.has_sent_first_frame {
+                                self.needs_keyframe_resend = true;
+                            }
                             if let Ok(mut dq) = input_queue.lock() {
-                                dq.push_back("{\"kind\":\"request_keyframe\"}".to_string());
+                                if !dq.iter().any(|item| item.contains("\"request_keyframe\"")) {
+                                    dq.push_back("{\"kind\":\"request_keyframe\"}".to_string());
+                                }
                             }
                             if let Ok(mut s) = state.lock() {
                                 s.state = "streaming".to_string();
@@ -3132,12 +3153,18 @@ impl ActiveHostRtc {
                         }
                     }
                     Event::KeyframeRequest(_) => {
-                        self.needs_keyframe_resend = true;
+                        // Mid-stream PLI: request a FRESH IDR via RESET_VIDEO instead of
+                        // injecting a stale cached IDR that breaks DPB references ("TV rusak").
+                        if !self.has_sent_first_frame {
+                            self.needs_keyframe_resend = true;
+                        }
                         if let Ok(mut dq) = input_queue.lock() {
-                            if dq.len() >= 64 {
-                                dq.pop_front();
+                            if !dq.iter().any(|item| item.contains("\"request_keyframe\"")) {
+                                if dq.len() >= 64 {
+                                    dq.pop_front();
+                                }
+                                dq.push_back("{\"kind\":\"request_keyframe\"}".to_string());
                             }
-                            dq.push_back("{\"kind\":\"request_keyframe\"}".to_string());
                         }
                     }
                     Event::ChannelOpen(cid, label) => {
@@ -3350,6 +3377,7 @@ async fn run_host_loop(
                             rtc.privacy_paused = paused;
                             if !paused {
                                 rtc.needs_keyframe_resend = true;
+                                rtc.has_sent_first_frame = false;
                             }
                             let msg = SignalingMessage::PrivacyPause {
                                 session_id: rtc.session_id.clone(),
@@ -3397,6 +3425,16 @@ async fn run_host_loop(
             }
 
             (pkt, latest_cfg) = video_queue.pop() => {
+                if video_queue.take_needs_keyframe() {
+                    if let Ok(mut dq) = input_queue.lock() {
+                        if !dq.iter().any(|item| item.contains("\"request_keyframe\"")) {
+                            if dq.len() >= 64 {
+                                dq.pop_front();
+                            }
+                            dq.push_back("{\"kind\":\"request_keyframe\"}".to_string());
+                        }
+                    }
+                }
                 if let Some(cfg_bytes) = latest_cfg {
                     cached_sps_pps = Some(cfg_bytes);
                 }
@@ -3457,6 +3495,7 @@ async fn run_host_loop(
                                 if is_idr {
                                     rtc.needs_keyframe_resend = false;
                                 }
+                                rtc.has_sent_first_frame = true;
                                 rtc.last_video_sent_at = Instant::now();
                                 rtc.drain_outputs(&input_queue, &state).await;
                             }
@@ -3690,6 +3729,7 @@ async fn run_host_loop(
                                 rtc.privacy_paused = paused;
                                 if !paused {
                                     rtc.needs_keyframe_resend = true;
+                                    rtc.has_sent_first_frame = false;
                                 }
                             }
                             if let Ok(mut dq) = input_queue.lock() {
@@ -3785,10 +3825,13 @@ async fn run_host_loop(
 
             _ = tick.tick(), if active_rtc.is_some() => {
                 if let Some(rtc) = active_rtc.as_mut() {
+                    // Only resend cached IDR before the first live frame (initial connect / resume).
+                    // Never blast a stale IDR mid-stream or it corrupts the decoder DPB ("TV rusak").
                     if rtc.dtls_connected
                         && !rtc.privacy_paused
                         && (rtc.needs_keyframe_resend
-                            || rtc.last_video_sent_at.elapsed() >= Duration::from_millis(500))
+                            || (!rtc.has_sent_first_frame
+                                && rtc.last_video_sent_at.elapsed() >= Duration::from_millis(500)))
                     {
                         if let (Some(mid), Some(pt)) = (rtc.video_mid, rtc.video_pt) {
                             if let Some(ref cached) = cached_last_idr {

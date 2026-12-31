@@ -593,10 +593,10 @@ class ScrcpyHostInstance(
                 append(" audio_codec=opus")
             }
             append(" video_codec=h264")
-            append(" video_codec_options=i-frame-interval=1")
+            append(" video_codec_options=i-frame-interval=2,repeat-previous-frame-after:long=100000")
             append(" max_size=1280")
             append(" max_fps=60")
-            append(" video_bit_rate=8000000")
+            append(" video_bit_rate=10000000")
             append(" control=true")
             append(" cleanup=true")
             append(" stay_awake=true")
@@ -1020,7 +1020,9 @@ class ScrcpyHostInstance(
                         }
                         "request_keyframe" -> {
                             val nowMs = SystemClock.elapsedRealtime()
-                            if (nowMs - lastResetVideoMs >= 2500L && (lastVideoFrameMs == 0L || nowMs - lastVideoFrameMs >= 1500L)) {
+                            // Allow prompt PLI recovery during motion (450ms cooldown)
+                            // so packet loss never stays corrupted ("TV rusak") for 1.5s+.
+                            if (nowMs - lastResetVideoMs >= 450L) {
                                 lastResetVideoMs = nowMs
                                 synchronized(out) {
                                     out.writeByte(ScrcpySessionManager.SC_CONTROL_MSG_TYPE_RESET_VIDEO)
@@ -1307,7 +1309,7 @@ class ScrcpyHostInstance(
  */
 object ScrcpySessionManager {
     const val MAIN_STREAM_ID = "main"
-    const val MAX_CONCURRENT_STREAMS = 2
+    const val MAX_CONCURRENT_STREAMS = 3
 
     // Exact wire flags from Genymobile/scrcpy v5.2 Streamer.java
     internal const val PACKET_FLAG_SESSION = 1L shl 63
