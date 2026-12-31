@@ -187,6 +187,16 @@ if app_el is not None:
         rcv = ET.SubElement(app_el, "receiver")
         rcv.set(attr("name"), ".SelfUpdateReceiver")
         rcv.set(attr("exported"), "false")
+    if ".ScreenHostBootReceiver" not in existing_receivers:
+        rcv = ET.SubElement(app_el, "receiver")
+        rcv.set(attr("name"), ".ScreenHostBootReceiver")
+        rcv.set(attr("enabled"), "true")
+        rcv.set(attr("exported"), "true")
+        inf = ET.SubElement(rcv, "intent-filter")
+        a1 = ET.SubElement(inf, "action")
+        a1.set(attr("name"), "android.intent.action.BOOT_COMPLETED")
+        a2 = ET.SubElement(inf, "action")
+        a2.set(attr("name"), "android.intent.action.MY_PACKAGE_REPLACED")
     if ".NativeBackupService" not in existing_services:
         svc = ET.SubElement(app_el, "service")
         svc.set(attr("name"), ".NativeBackupService")

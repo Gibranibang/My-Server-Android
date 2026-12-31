@@ -27,6 +27,7 @@ class TurboScreenHostService : Service() {
 
     companion object {
         const val ACTION_START = "com.algithaproject.myserver.TURBO_HOST_START"
+        const val ACTION_AUTO_START = "com.algithaproject.myserver.TURBO_HOST_AUTO_START"
         const val ACTION_STOP = "com.algithaproject.myserver.TURBO_HOST_STOP"
         const val ACTION_REFRESH = "com.algithaproject.myserver.TURBO_HOST_REFRESH"
         const val ACTION_TOGGLE_PRIVACY = "com.algithaproject.myserver.TURBO_HOST_PRIVACY"
@@ -56,6 +57,24 @@ class TurboScreenHostService : Service() {
             try {
                 val intent = Intent(appCtx, TurboScreenHostService::class.java).apply {
                     action = ACTION_START
+                    putExtra(EXTRA_GENERATION, gen)
+                }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    appCtx.startForegroundService(intent)
+                } else {
+                    appCtx.startService(intent)
+                }
+            } catch (_: Throwable) {
+            }
+        }
+
+        fun startAutoHost(context: Context) {
+            val appCtx = context.applicationContext
+            val gen = generationSeq.incrementAndGet()
+            activeGeneration = gen
+            try {
+                val intent = Intent(appCtx, TurboScreenHostService::class.java).apply {
+                    action = ACTION_AUTO_START
                     putExtra(EXTRA_GENERATION, gen)
                 }
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -161,8 +180,35 @@ class TurboScreenHostService : Service() {
                 updateNotification()
                 return START_STICKY
             }
+            ACTION_AUTO_START -> {
+                val intentGen = intent.getLongExtra(EXTRA_GENERATION, 0L)
+                if (intentGen > 0L) {
+                    serviceGeneration = intentGen
+                    if (intentGen > activeGeneration) {
+                        activeGeneration = intentGen
+                    }
+                } else if (serviceGeneration == 0L) {
+                    serviceGeneration = activeGeneration
+                }
+                startForegroundContract()
+                isRunning = true
+                acquireWakeLock()
+                acquireWifiLock()
+                updateNotification()
+                tryAutoStartHost()
+                return START_STICKY
+            }
             null -> {
                 if (ScrcpySessionManager.activeCount() == 0) {
+                    if (ScrcpySessionManager.isAlwaysOnEnabled(applicationContext)) {
+                        startForegroundContract()
+                        isRunning = true
+                        acquireWakeLock()
+                        acquireWifiLock()
+                        updateNotification()
+                        tryAutoStartHost()
+                        return START_STICKY
+                    }
                     shutdownService()
                     return START_NOT_STICKY
                 }
@@ -328,6 +374,56 @@ class TurboScreenHostService : Service() {
                 lock.release()
             }
         } catch (_: Throwable) {
+        }
+    }
+
+    private fun tryAutoStartHost() {
+        val appCtx = applicationContext
+        if (ScrcpySessionManager.activeCount() > 0) return
+        val savedRaw = ScrcpySessionManager.getSavedHostConfigJson(appCtx) ?: run {
+            shutdownService()
+            return
+        }
+        Thread({
+            for (attempt in 0 until 4) {
+                if (ScrcpySessionManager.activeCount() > 0) return@Thread
+                if (!ScrcpySessionManager.isAlwaysOnEnabled(appCtx)) {
+                    shutdownService()
+                    return@Thread
+                }
+                if (ScrcpyShizukuHost.isTurboAvailable()) {
+                    try {
+                        val obj = org.json.JSONObject(savedRaw)
+                        val ipsArr = org.json.JSONArray()
+                        for (ip in ScreenStreamNativeBridge.collectLocalIpv4Addresses()) {
+                            ipsArr.put(ip)
+                        }
+                        obj.put("localIps", ipsArr)
+                        if (!obj.has("platform")) obj.put("platform", "android")
+                        val execMode = when {
+                            PrivilegedBridge.isShizukuAuthorized() -> PrivilegedBridge.MODE_SHIZUKU
+                            PrivilegedBridge.isRootAvailable() -> PrivilegedBridge.MODE_ROOT
+                            else -> "standard"
+                        }
+                        obj.put("engine", execMode)
+                        val ok = ScrcpyShizukuHost.start(appCtx, obj.toString())
+                        if (ok) {
+                            updateNotification()
+                            return@Thread
+                        }
+                    } catch (_: Throwable) {
+                    }
+                }
+                if (attempt < 3) {
+                    try { Thread.sleep(5000L) } catch (_: Throwable) { return@Thread }
+                }
+            }
+            if (ScrcpySessionManager.activeCount() == 0) {
+                shutdownService()
+            }
+        }, "MyServer-TurboAutoStart").apply {
+            isDaemon = true
+            start()
         }
     }
 

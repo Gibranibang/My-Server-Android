@@ -646,6 +646,18 @@ class MainActivity : TauriActivity() {
         Thread { pruneOpenCacheDir() }.start()
         Thread { SelfUpdateReceiver.cleanupCache(applicationContext) }.start()
         Thread { CrashDiagnosticsStore.captureHistoricalProcessExits(applicationContext) }.start()
+        Thread {
+            try {
+                if (ScrcpySessionManager.isAlwaysOnEnabled(applicationContext) &&
+                    !ScrcpyShizukuHost.isRunning() &&
+                    !ScrcpySessionManager.getSavedHostConfigJson(applicationContext).isNullOrBlank()
+                ) {
+                    ScrcpyShizukuHost.onStateChanged = { notifyScreenHostStatusChanged() }
+                    TurboScreenHostService.startAutoHost(applicationContext)
+                }
+            } catch (_: Throwable) {
+            }
+        }.start()
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -5274,6 +5286,8 @@ class MainActivity : TauriActivity() {
                     put("engine", engine)
                     put("privacyPaused", ScrcpyShizukuHost.isPrivacyPaused || ScreenCaptureService.isPrivacyPaused || hostStateObj.optBoolean("privacy_paused", false))
                     put("screenOff", ScrcpyShizukuHost.isPhysicalScreenOff)
+                    put("alwaysOn", ScrcpySessionManager.isAlwaysOnEnabled(activity))
+                    put("alwaysOnSupported", ScrcpyShizukuHost.isTurboAvailable())
                     put("turboAvailable", ScrcpyShizukuHost.isTurboAvailable())
                     put("shizukuAuthorized", PrivilegedBridge.isShizukuAuthorized())
                     put("shizukuRunning", PrivilegedBridge.isShizukuRunning())
@@ -5329,6 +5343,7 @@ class MainActivity : TauriActivity() {
                         else -> "standard"
                     }
                     obj.put("engine", execMode)
+                    ScrcpySessionManager.saveHostConfigJson(activity.applicationContext, obj.toString())
                     ScrcpyShizukuHost.onStateChanged = { notifyScreenHostStatusChanged() }
                     val ok = ScrcpyShizukuHost.start(activity.applicationContext, obj.toString())
                     notifyScreenHostStatusChanged()
@@ -5347,6 +5362,37 @@ class MainActivity : TauriActivity() {
                     } catch (_: Throwable) {
                     }
                 }
+                true
+            } catch (_: Throwable) {
+                false
+            }
+        }
+
+        @JavascriptInterface
+        fun setScreenHostAlwaysOn(enabled: Boolean, configJson: String): Boolean {
+            return try {
+                val appCtx = activity.applicationContext
+                if (configJson.isNotBlank()) {
+                    val obj = JSONObject(configJson)
+                    val ipsArr = JSONArray()
+                    for (ip in ScreenStreamNativeBridge.collectLocalIpv4Addresses()) {
+                        ipsArr.put(ip)
+                    }
+                    obj.put("localIps", ipsArr)
+                    if (!obj.has("platform")) obj.put("platform", "android")
+                    ScrcpySessionManager.saveHostConfigJson(appCtx, obj.toString())
+                }
+                if (enabled && !ScrcpyShizukuHost.isTurboAvailable()) {
+                    ScrcpySessionManager.setAlwaysOnEnabled(appCtx, false)
+                    notifyScreenHostStatusChanged()
+                    return false
+                }
+                ScrcpySessionManager.setAlwaysOnEnabled(appCtx, enabled)
+                if (enabled && !ScrcpyShizukuHost.isRunning() && ScrcpyShizukuHost.isTurboAvailable()) {
+                    ScrcpyShizukuHost.onStateChanged = { notifyScreenHostStatusChanged() }
+                    TurboScreenHostService.startAutoHost(appCtx)
+                }
+                notifyScreenHostStatusChanged()
                 true
             } catch (_: Throwable) {
                 false

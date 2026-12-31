@@ -473,6 +473,22 @@ class ScrcpyHostInstance(
         }
     }
 
+    private fun maybeMarkUhidFailureAndRetry(errText: String) {
+        if (!uhidSentForSession) return
+        val matchesUhid = errText.contains("Controller error", ignoreCase = true) ||
+            errText.contains("EACCES", ignoreCase = true) ||
+            errText.contains("uhid", ignoreCase = true) ||
+            errText.contains("InputManager", ignoreCase = true) ||
+            errText.contains("ErrnoException", ignoreCase = true) ||
+            lastVideoFrameMs == 0L
+        if (!matchesUhid) return
+        val ctx = appContext ?: ScrcpySessionManager.getSavedAppContext()
+        ScrcpySessionManager.markUhidDisabledForDevice(ctx)
+        if (isMain && lastVideoFrameMs == 0L && !spec.skipUhidRetry) {
+            shouldRetryWithoutUhid = true
+        }
+    }
+
     private fun writeSetDisplayPower(out: DataOutputStream, on: Boolean) {
         synchronized(out) {
             out.writeByte(ScrcpySessionManager.SC_CONTROL_MSG_TYPE_SET_DISPLAY_POWER)
@@ -680,6 +696,9 @@ class ScrcpyHostInstance(
                 if (running.get() && instanceRunId.get() == myRunId) {
                     lastError = summary
                 }
+                if (instanceRunId.get() == myRunId) {
+                    maybeMarkUhidFailureAndRetry(summary)
+                }
             } catch (t: Throwable) {
                 val msg = "scrcpy-server error: ${t.message ?: t.javaClass.simpleName}"
                 procStderrSummary = msg
@@ -852,18 +871,7 @@ class ScrcpyHostInstance(
                     val realErr = procStderrSummary
                         .ifEmpty { lastStdoutErrorLine }
                         .ifEmpty { lastStdoutLine }
-                    if (uhidSentForSession &&
-                        (realErr.contains("Controller error", ignoreCase = true) ||
-                            realErr.contains("uhid", ignoreCase = true) ||
-                            realErr.contains("InputManager", ignoreCase = true) ||
-                            realErr.contains("ErrnoException", ignoreCase = true) ||
-                            lastVideoFrameMs == 0L)
-                    ) {
-                        ScrcpySessionManager.markUhidDisabledForDevice(appContext)
-                        if (isMain && lastVideoFrameMs == 0L && !spec.skipUhidRetry) {
-                            shouldRetryWithoutUhid = true
-                        }
-                    }
+                    maybeMarkUhidFailureAndRetry(realErr)
                     if (lastError.isEmpty()) {
                         lastError = if (realErr.isNotEmpty()) {
                             realErr
@@ -1333,6 +1341,8 @@ object ScrcpySessionManager {
 
     private const val PREFS_NAME = "myserver_screen_host"
     private const val KEY_UHID_DISABLED_FP = "uhid_disabled_fingerprint"
+    private const val KEY_ALWAYS_ON = "host_always_on"
+    private const val KEY_LAST_CONFIG_JSON = "host_last_config_json"
 
     private val secureRandom = SecureRandom()
     private val sessions = ConcurrentHashMap<String, ScrcpyHostInstance>()
@@ -1358,6 +1368,48 @@ object ScrcpySessionManager {
     @Volatile
     var onStateChanged: (() -> Unit)? = null
 
+    internal fun getSavedAppContext(): Context? = appContext
+
+    internal fun isAlwaysOnEnabled(context: Context): Boolean {
+        return try {
+            context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .getBoolean(KEY_ALWAYS_ON, false)
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    internal fun setAlwaysOnEnabled(context: Context, enabled: Boolean) {
+        try {
+            context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putBoolean(KEY_ALWAYS_ON, enabled)
+                .commit()
+        } catch (_: Throwable) {
+        }
+    }
+
+    internal fun saveHostConfigJson(context: Context, configJson: String) {
+        if (configJson.isBlank()) return
+        try {
+            context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putString(KEY_LAST_CONFIG_JSON, configJson)
+                .apply()
+        } catch (_: Throwable) {
+        }
+    }
+
+    internal fun getSavedHostConfigJson(context: Context): String? {
+        return try {
+            val raw = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .getString(KEY_LAST_CONFIG_JSON, null)
+            if (raw.isNullOrBlank()) null else raw
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
     internal fun isUhidDisabledForDevice(context: Context): Boolean {
         if (uhidDisabledByCrash) return true
         return try {
@@ -1378,7 +1430,7 @@ object ScrcpySessionManager {
             context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
                 .edit()
                 .putString(KEY_UHID_DISABLED_FP, android.os.Build.FINGERPRINT)
-                .apply()
+                .commit()
         } catch (_: Throwable) {
         }
     }
@@ -1891,7 +1943,7 @@ object ScrcpySessionManager {
                 val canAutoRetry = removed &&
                     endedId == MAIN_STREAM_ID &&
                     endedInst.shouldRetryWithoutUhid &&
-                    endedInst.lastStopReason == "video_stream_closed" &&
+                    (endedInst.lastStopReason == "video_stream_closed" || endedInst.lastStopReason == "scrcpy_proc_exit") &&
                     ctx != null &&
                     uhidRetriedThisStart.compareAndSet(false, true)
                 if (canAutoRetry && ctx != null) {
