@@ -3,8 +3,15 @@ package com.algithaproject.myserver.android
 import android.annotation.SuppressLint
 import android.app.AlertDialog
 import android.content.Context
+import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.ColorFilter
+import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.PixelFormat
+import android.graphics.RectF
 import android.graphics.Typeface
+import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
 import android.media.AudioAttributes
 import android.media.AudioFormat
@@ -38,11 +45,13 @@ import android.view.inputmethod.InputMethodManager
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.activity.OnBackPressedCallback
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.res.ResourcesCompat
+import androidx.core.graphics.PathParser
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
@@ -409,6 +418,7 @@ class NativeRemoteScreenActivity : AppCompatActivity() {
     private var isTrackpadMode: Boolean = false
     private var hudVisible: Boolean = true
     private var barCollapsed: Boolean = false
+    private var chromeHidden: Boolean = false
     private var stopArmed: Boolean = false
     private val monitors = ArrayList<MonitorItem>()
     private var activeMonitorId: String = ""
@@ -426,17 +436,19 @@ class NativeRemoteScreenActivity : AppCompatActivity() {
     private lateinit var hudPanel: LinearLayout
     private lateinit var bottomBarScroll: HorizontalScrollView
     private lateinit var bottomBar: LinearLayout
-    private lateinit var barToggleBtn: TextView
+    private lateinit var barToggleBtn: ImageView
+    private lateinit var chromeRestoreBtn: ImageView
+    private lateinit var bottomBarRowView: LinearLayout
     private lateinit var statusBanner: TextView
     private lateinit var titleText: TextView
     private lateinit var statusPill: TextView
     private lateinit var routeBadge: TextView
     private lateinit var hudMetricsText: TextView
-    private lateinit var btnMode: TextView
-    private lateinit var btnMute: TextView
-    private lateinit var btnHud: TextView
-    private lateinit var btnStop: TextView
-    private lateinit var btnMonitor: TextView
+    private lateinit var btnMode: ImageView
+    private lateinit var btnMute: ImageView
+    private lateinit var btnHud: ImageView
+    private lateinit var btnStop: ImageView
+    private lateinit var btnMonitor: ImageView
     private lateinit var zoomResetBadge: TextView
     private lateinit var imeCaptureEdit: EditText
 
@@ -617,6 +629,153 @@ class NativeRemoteScreenActivity : AppCompatActivity() {
         }
     }
 
+    /** Stroke icon drawn from 24x24 SVG path data (same glyphs as the web viewer). */
+    private class SvgIconDrawable(
+        private val specs: List<Pair<Path, Boolean>>,
+        private val color: Int,
+        private val label: String? = null
+    ) : Drawable() {
+        private val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeCap = Paint.Cap.ROUND
+            strokeJoin = Paint.Join.ROUND
+            this.color = this@SvgIconDrawable.color
+        }
+        private val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.FILL
+            this.color = this@SvgIconDrawable.color
+        }
+        private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            this.color = this@SvgIconDrawable.color
+            typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+            textAlign = Paint.Align.CENTER
+        }
+
+        override fun draw(canvas: Canvas) {
+            val b = bounds
+            if (b.width() <= 0 || b.height() <= 0) return
+            val scale = min(b.width(), b.height()) / 24f
+            canvas.save()
+            canvas.translate(b.left.toFloat(), b.top.toFloat())
+            canvas.scale(scale, scale)
+            stroke.strokeWidth = 2f
+            for ((path, filled) in specs) {
+                canvas.drawPath(path, if (filled) fill else stroke)
+            }
+            if (!label.isNullOrEmpty()) {
+                textPaint.textSize = 6.8f
+                canvas.drawText(label, 12f, 14.6f, textPaint)
+            }
+            canvas.restore()
+        }
+
+        override fun setAlpha(alpha: Int) {
+            stroke.alpha = alpha
+            fill.alpha = alpha
+            textPaint.alpha = alpha
+        }
+
+        override fun setColorFilter(colorFilter: ColorFilter?) {
+            stroke.colorFilter = colorFilter
+            fill.colorFilter = colorFilter
+            textPaint.colorFilter = colorFilter
+        }
+
+        @Deprecated("Deprecated in Java")
+        override fun getOpacity(): Int = PixelFormat.TRANSLUCENT
+    }
+
+    private fun iconSpecs(kind: String): Pair<List<Pair<String, Boolean>>, String?> {
+        return when (kind) {
+            "direct" -> listOf("M4 4l7.07 17 2.51-7.39L21 11.07z" to false) to null
+            "trackpad" -> listOf("M5.5 4h13A2.5 2.5 0 0 1 21 6.5v11a2.5 2.5 0 0 1-2.5 2.5h-13A2.5 2.5 0 0 1 3 17.5v-11A2.5 2.5 0 0 1 5.5 4z" to false, "M3 15h18" to false, "M12 15v5" to false) to null
+            "esc" -> listOf("M5 5h14a3 3 0 0 1 3 3v8a3 3 0 0 1-3 3H5a3 3 0 0 1-3-3V8a3 3 0 0 1 3-3z" to false) to "ESC"
+            "win" -> listOf("M4.5 3h6a1.5 1.5 0 0 1 1.5 1.5v6a1.5 1.5 0 0 1-1.5 1.5h-6A1.5 1.5 0 0 1 3 10.5v-6A1.5 1.5 0 0 1 4.5 3z" to false, "M13.5 3h6A1.5 1.5 0 0 1 21 4.5v6a1.5 1.5 0 0 1-1.5 1.5h-6a1.5 1.5 0 0 1-1.5-1.5v-6A1.5 1.5 0 0 1 13.5 3z" to false, "M4.5 13h6a1.5 1.5 0 0 1 1.5 1.5v6a1.5 1.5 0 0 1-1.5 1.5h-6A1.5 1.5 0 0 1 3 20.5v-6A1.5 1.5 0 0 1 4.5 13z" to false, "M13.5 13h6a1.5 1.5 0 0 1 1.5 1.5v6a1.5 1.5 0 0 1-1.5 1.5h-6a1.5 1.5 0 0 1-1.5-1.5v-6a1.5 1.5 0 0 1 1.5-1.5z" to false) to null
+            "alttab" -> listOf("M5 7h9a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2z" to false, "M8 7V5a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2h-3" to false) to null
+            "rclick" -> listOf("M7 3h10a3 3 0 0 1 3 3v12a3 3 0 0 1-3 3H7a3 3 0 0 1-3-3V6a3 3 0 0 1 3-3z" to false, "M12 3v8" to false, "M4 11h16" to false) to null
+            "keyboard" -> listOf("M4.5 5h15A2.5 2.5 0 0 1 22 7.5v9a2.5 2.5 0 0 1-2.5 2.5h-15A2.5 2.5 0 0 1 2 16.5v-9A2.5 2.5 0 0 1 4.5 5z" to false, "M6 9h.01" to false, "M10 9h.01" to false, "M14 9h.01" to false, "M18 9h.01" to false, "M8 15h8" to false) to null
+            "monitor" -> listOf("M4.5 3h15A2.5 2.5 0 0 1 22 5.5v9a2.5 2.5 0 0 1-2.5 2.5h-15A2.5 2.5 0 0 1 2 14.5v-9A2.5 2.5 0 0 1 4.5 3z" to false, "M8 21h8" to false, "M12 17v4" to false) to null
+            "audio_on" -> listOf("M11 5L6 9H2v6h4l5 4z" to false, "M15.5 8.5a5 5 0 0 1 0 7" to false, "M19.1 5a10 10 0 0 1 0 14" to false) to null
+            "audio_off" -> listOf("M11 5L6 9H2v6h4l5 4z" to false, "M22 9l-6 6" to false, "M16 9l6 6" to false) to null
+            "hud" -> listOf("M22 12h-4l-3 9L9 3l-3 9H2" to false) to null
+            "stop" -> listOf("M8 6h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2z" to true) to null
+            "chrome_hide" -> listOf("M8 3H5a2 2 0 0 0-2 2v3" to false, "M21 8V5a2 2 0 0 0-2-2h-3" to false, "M3 16v3a2 2 0 0 0 2 2h3" to false, "M16 21h3a2 2 0 0 0 2-2v-3" to false) to null
+            "chrome_show" -> listOf("M5.5 4h13A2.5 2.5 0 0 1 21 6.5v11a2.5 2.5 0 0 1-2.5 2.5h-13A2.5 2.5 0 0 1 3 17.5v-11A2.5 2.5 0 0 1 5.5 4z" to false, "M3 9h18" to false, "M3 15h18" to false) to null
+            else -> emptyList<Pair<String, Boolean>>() to null
+        }
+    }
+
+    private fun makeIconDrawable(kind: String, color: Int): Drawable {
+        val (raw, label) = iconSpecs(kind)
+        val parsed = raw.mapNotNull { (d, filled) ->
+            try {
+                PathParser.createPathFromPathData(d)?.let { it to filled }
+            } catch (_: Throwable) {
+                null
+            }
+        }
+        return SvgIconDrawable(parsed, color, label)
+    }
+
+    private fun setIcon(btn: ImageView, kind: String, color: Int) {
+        btn.setImageDrawable(makeIconDrawable(kind, color))
+    }
+
+    private fun makeIconButton(
+        kind: String,
+        description: String,
+        bg: Int = COLOR_SURFACE_ALT,
+        fg: Int = COLOR_INK,
+        strokeColor: Int = COLOR_STROKE
+    ): ImageView {
+        return ImageView(this).apply {
+            setImageDrawable(makeIconDrawable(kind, fg))
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            contentDescription = description
+            background = makePillBg(bg, strokeColor, 999)
+            setPadding(dp(9), dp(9), dp(9), dp(9))
+            isClickable = true
+            isFocusable = true
+            minimumWidth = dp(40)
+            minimumHeight = dp(40)
+        }
+    }
+
+    private fun setIconButtonStyle(btn: ImageView, kind: String, bg: Int, fg: Int, strokeColor: Int = COLOR_STROKE) {
+        setIcon(btn, kind, fg)
+        btn.background = makePillBg(bg, if (bg == COLOR_ACCENT || bg == COLOR_DANGER || bg == COLOR_BLUE) Color.TRANSPARENT else strokeColor, 999)
+    }
+
+    private fun applyChromeHidden() {
+        val vis = if (chromeHidden) View.GONE else View.VISIBLE
+        topBar.visibility = vis
+        bottomBarRowView.visibility = vis
+        hudPanel.visibility = if (chromeHidden || !hudVisible) View.GONE else View.VISIBLE
+        chromeRestoreBtn.visibility = if (chromeHidden) View.VISIBLE else View.GONE
+    }
+
+    private fun toggleChromeHidden() {
+        chromeHidden = !chromeHidden
+        applyChromeHidden()
+    }
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
+            val isF11 = event.keyCode == KeyEvent.KEYCODE_F11 && !event.isCtrlPressed && !event.isAltPressed
+            val isAltF = event.keyCode == KeyEvent.KEYCODE_F && event.isAltPressed && !event.isCtrlPressed && !event.isShiftPressed
+            val isAltShiftH = event.keyCode == KeyEvent.KEYCODE_H && event.isAltPressed && event.isShiftPressed
+            if (isF11 || isAltF) {
+                toggleChromeHidden()
+                return true
+            }
+            if (isAltShiftH) {
+                btnHud.performClick()
+                return true
+            }
+        }
+        return super.dispatchKeyEvent(event)
+    }
+
     @SuppressLint("ClickableViewAccessibility")
     private fun buildUi() {
         rootFrame = FrameLayout(this).apply {
@@ -727,17 +886,6 @@ class NativeRemoteScreenActivity : AppCompatActivity() {
             gravity = Gravity.CENTER_VERTICAL
         }
 
-        val btnBack = makeActionButton("Back", COLOR_SURFACE, COLOR_INK).apply {
-            contentDescription = "Exit Remote PC"
-            setOnClickListener {
-                exitReason = "user_exit"
-                ScreenStreamNativeBridge.releaseAllInputs()
-                ScreenStreamNativeBridge.stopClient()
-                finish()
-            }
-        }
-        topBar.addView(btnBack)
-
         titleText = TextView(this).apply {
             text = hostName
             setTextColor(COLOR_INK)
@@ -831,31 +979,31 @@ class NativeRemoteScreenActivity : AppCompatActivity() {
             setPadding(dp(8), dp(6), dp(8), dp(6))
         }
 
-        btnMode = makeActionButton("Direct", COLOR_ACCENT, COLOR_ACCENT_INK).apply {
+        btnMode = makeIconButton("direct", "Input mode: Direct", COLOR_ACCENT, COLOR_ACCENT_INK).apply {
             setOnClickListener {
                 ScreenStreamNativeBridge.releaseAllInputs()
                 isTrackpadMode = !isTrackpadMode
-                text = if (isTrackpadMode) "Trackpad" else "Direct"
-                background = makePillBg(
+                contentDescription = if (isTrackpadMode) "Input mode: Trackpad" else "Input mode: Direct"
+                setIconButtonStyle(
+                    this,
+                    if (isTrackpadMode) "trackpad" else "direct",
                     if (isTrackpadMode) COLOR_BLUE else COLOR_ACCENT,
-                    Color.TRANSPARENT,
-                    999
+                    COLOR_ACCENT_INK
                 )
-                setTextColor(COLOR_ACCENT_INK)
             }
         }
         addBarItem(btnMode)
 
-        addBarItem(makeActionButton("Esc").apply {
+        addBarItem(makeIconButton("esc", "Esc").apply {
             setOnClickListener { sendQuickKey(0x01, false) }
         })
-        addBarItem(makeActionButton("Win").apply {
+        addBarItem(makeIconButton("win", "Win / Start").apply {
             setOnClickListener { sendQuickKey(0x5B, true) }
         })
-        addBarItem(makeActionButton("Alt+Tab").apply {
+        addBarItem(makeIconButton("alttab", "Alt+Tab").apply {
             setOnClickListener { sendAltTab() }
         })
-        addBarItem(makeActionButton("R-Click").apply {
+        addBarItem(makeIconButton("rclick", "Right click").apply {
             setOnClickListener {
                 if (isViewOnly) return@setOnClickListener
                 ScreenStreamNativeBridge.sendInputPacket(ScreenInputPacketEncoder.mouseBtn(1, true))
@@ -864,41 +1012,45 @@ class NativeRemoteScreenActivity : AppCompatActivity() {
                 }, 35L)
             }
         })
-        addBarItem(makeActionButton("Keys").apply {
+        addBarItem(makeIconButton("keyboard", "Keyboard").apply {
             setOnClickListener { openImeKeyboard() }
         })
 
-        btnMonitor = makeActionButton("Display 1").apply {
+        btnMonitor = makeIconButton("monitor", "Display 1").apply {
             setOnClickListener { showMonitorPicker() }
         }
         addBarItem(btnMonitor)
 
-        btnMute = makeActionButton("Audio").apply {
+        btnMute = makeIconButton("audio_on", "Audio on").apply {
             setOnClickListener {
                 val muted = !audioMuted.get()
                 audioMuted.set(muted)
-                text = if (muted) "Muted" else "Audio"
-                background = makePillBg(if (muted) COLOR_SURFACE else COLOR_SURFACE_ALT, COLOR_STROKE, 999)
-                setTextColor(if (muted) COLOR_MUTED else COLOR_INK)
+                contentDescription = if (muted) "Audio muted" else "Audio on"
+                setIconButtonStyle(
+                    this,
+                    if (muted) "audio_off" else "audio_on",
+                    if (muted) COLOR_SURFACE else COLOR_SURFACE_ALT,
+                    if (muted) COLOR_MUTED else COLOR_INK
+                )
             }
         }
         addBarItem(btnMute)
 
-        btnHud = makeActionButton("HUD", COLOR_ACCENT, COLOR_ACCENT_INK).apply {
+        btnHud = makeIconButton("hud", "Toggle HUD (Alt+Shift+H)", COLOR_ACCENT, COLOR_ACCENT_INK).apply {
             setOnClickListener {
                 hudVisible = !hudVisible
-                hudPanel.visibility = if (hudVisible) View.VISIBLE else View.GONE
-                background = makePillBg(
+                hudPanel.visibility = if (hudVisible && !chromeHidden) View.VISIBLE else View.GONE
+                setIconButtonStyle(
+                    this,
+                    "hud",
                     if (hudVisible) COLOR_ACCENT else COLOR_SURFACE_ALT,
-                    if (hudVisible) Color.TRANSPARENT else COLOR_STROKE,
-                    999
+                    if (hudVisible) COLOR_ACCENT_INK else COLOR_INK
                 )
-                setTextColor(if (hudVisible) COLOR_ACCENT_INK else COLOR_INK)
             }
         }
         addBarItem(btnHud)
 
-        btnStop = makeActionButton("Stop", COLOR_SURFACE_ALT, COLOR_INK).apply {
+        btnStop = makeIconButton("stop", "Stop", COLOR_SURFACE_ALT, COLOR_INK).apply {
             setOnClickListener { handleStopTap() }
         }
         addBarItem(btnStop)
@@ -911,18 +1063,28 @@ class NativeRemoteScreenActivity : AppCompatActivity() {
             }
         )
 
-        barToggleBtn = makeActionButton("Hide", COLOR_SURFACE, COLOR_MUTED).apply {
-            setOnClickListener {
-                barCollapsed = !barCollapsed
-                bottomBarScroll.visibility = if (barCollapsed) View.INVISIBLE else View.VISIBLE
-                text = if (barCollapsed) "Tools" else "Hide"
-            }
+        barToggleBtn = makeIconButton("chrome_hide", "Hide controls (Alt+F / F11)", COLOR_SURFACE, COLOR_INK).apply {
+            setOnClickListener { toggleChromeHidden() }
         }
         bottomBarRow.addView(
             barToggleBtn,
-            LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+            LinearLayout.LayoutParams(dp(44), dp(44))
         )
         bottomBarRow.tag = "bottomBarRow"
+        bottomBarRowView = bottomBarRow
+
+        chromeRestoreBtn = makeIconButton("chrome_show", "Show controls (Alt+F / F11)", COLOR_SURFACE, COLOR_INK).apply {
+            alpha = 0.55f
+            visibility = View.GONE
+            setOnClickListener { toggleChromeHidden() }
+        }
+        overlayFrame.addView(
+            chromeRestoreBtn,
+            FrameLayout.LayoutParams(dp(40), dp(40), Gravity.TOP or Gravity.END).apply {
+                topMargin = dp(12)
+                marginEnd = dp(12)
+            }
+        )
         overlayFrame.addView(
             bottomBarRow,
             FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM)
@@ -970,6 +1132,11 @@ class NativeRemoteScreenActivity : AppCompatActivity() {
             lp.topMargin = safeTop + dp(48)
             lp.marginEnd = safeRight
             hudPanel.layoutParams = lp
+        }
+        (chromeRestoreBtn.layoutParams as? FrameLayout.LayoutParams)?.let { lp ->
+            lp.topMargin = safeTop + dp(4)
+            lp.marginEnd = safeRight
+            chromeRestoreBtn.layoutParams = lp
         }
         (zoomResetBadge.layoutParams as? FrameLayout.LayoutParams)?.let { lp ->
             lp.topMargin = safeTop + dp(48)
@@ -1228,7 +1395,7 @@ class NativeRemoteScreenActivity : AppCompatActivity() {
             .setItems(labels) { _, idx ->
                 val picked = monitors.getOrNull(idx) ?: return@setItems
                 activeMonitorId = picked.id
-                btnMonitor.text = picked.name.ifBlank { "Display ${idx + 1}" }
+                btnMonitor.contentDescription = picked.name.ifBlank { "Display ${idx + 1}" }
                 ScreenStreamNativeBridge.selectMonitor(picked.id)
             }
             .show()
@@ -1236,13 +1403,11 @@ class NativeRemoteScreenActivity : AppCompatActivity() {
 
     private fun updateStopButtonStyle() {
         if (stopArmed) {
-            btnStop.text = "Tap Again"
-            btnStop.background = makePillBg(COLOR_DANGER, Color.TRANSPARENT, 999)
-            btnStop.setTextColor(Color.WHITE)
+            btnStop.contentDescription = "Tap again to stop"
+            setIconButtonStyle(btnStop, "stop", COLOR_DANGER, Color.WHITE)
         } else {
-            btnStop.text = "Stop"
-            btnStop.background = makePillBg(COLOR_SURFACE_ALT, COLOR_STROKE, 999)
-            btnStop.setTextColor(COLOR_INK)
+            btnStop.contentDescription = "Stop"
+            setIconButtonStyle(btnStop, "stop", COLOR_SURFACE_ALT, COLOR_INK)
         }
     }
 
@@ -1364,7 +1529,7 @@ class NativeRemoteScreenActivity : AppCompatActivity() {
                     monitors.addAll(parsed)
                     if (activeMonitorId.isEmpty() && monitors.isNotEmpty()) {
                         activeMonitorId = monitors[0].id
-                        btnMonitor.text = monitors[0].name
+                        btnMonitor.contentDescription = monitors[0].name
                     }
                 }
             }
