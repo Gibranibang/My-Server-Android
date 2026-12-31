@@ -1487,7 +1487,12 @@ object ScrcpySessionManager {
             savedShowImeWithHardKeyboard = null
         }
         if (restoreVal == "0" || restoreVal == "1") {
-            val mode = if (execMode == "shizuku" || execMode == "root") execMode else PrivilegedBridge.getBestMode()
+            val mode = when {
+                execMode == "shizuku" || execMode == "root" -> execMode
+                PrivilegedBridge.isShizukuAuthorized() -> PrivilegedBridge.MODE_SHIZUKU
+                PrivilegedBridge.isRootAvailable() -> PrivilegedBridge.MODE_ROOT
+                else -> PrivilegedBridge.MODE_STANDARD
+            }
             if (mode == "shizuku" || mode == "root") {
                 try {
                     PrivilegedBridge.runShellCommand(mode, "settings put secure show_ime_with_hard_keyboard $restoreVal")
