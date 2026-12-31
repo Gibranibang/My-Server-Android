@@ -179,7 +179,7 @@ data class StreamLaunchSpec(
     val forceStop: Boolean = true,
     val systemDecorations: Boolean = false,
     val desktopMode: Boolean = false,
-    val imePolicy: String = "local",
+    val imePolicy: String = "hide",
     val vdName: String = "MyServerApp",
     val skipUhidRetry: Boolean = false
 )
@@ -275,6 +275,12 @@ class ScrcpyHostInstance(
 
     @Volatile
     private var uhidSentForSession: Boolean = false
+
+    @Volatile
+    private var softImeSuppressedForSession: Boolean = false
+
+    @Volatile
+    private var softImeExecMode: String = "none"
 
     @Volatile
     internal var shouldRetryWithoutUhid: Boolean = false
@@ -825,6 +831,10 @@ class ScrcpyHostInstance(
                     writeUhidCreateKeyboard(ctlOut)
                     uhidKeyboardActive = true
                     keyboardMode = "uhid"
+                    if (!softImeSuppressedForSession) {
+                        softImeExecMode = activeMode
+                        softImeSuppressedForSession = ScrcpySessionManager.acquireSoftKeyboardSuppression(activeMode)
+                    }
                     try { onChange() } catch (_: Throwable) {}
                 } catch (_: Throwable) {
                     uhidKeyboardActive = false
@@ -1270,6 +1280,12 @@ class ScrcpyHostInstance(
             uhidKeyboardActive = false
             resetKeyboardState()
         }
+        if (softImeSuppressedForSession) {
+            softImeSuppressedForSession = false
+            val modeToRestore = softImeExecMode
+            softImeExecMode = "none"
+            ScrcpySessionManager.releaseSoftKeyboardSuppression(modeToRestore)
+        }
         try { serverProc?.destroyForcibly() } catch (_: Throwable) {}
         serverProc = null
         try { controlSocket?.close() } catch (_: Throwable) {}
@@ -1345,6 +1361,10 @@ object ScrcpySessionManager {
     private const val KEY_UHID_DISABLED_FP = "uhid_disabled_fingerprint"
     private const val KEY_ALWAYS_ON = "host_always_on"
     private const val KEY_LAST_CONFIG_JSON = "host_last_config_json"
+
+    private val imeSuppressionLock = Any()
+    private var imeSuppressionCount: Int = 0
+    private var savedShowImeWithHardKeyboard: String? = null
 
     private val secureRandom = SecureRandom()
     private val sessions = ConcurrentHashMap<String, ScrcpyHostInstance>()
@@ -1434,6 +1454,46 @@ object ScrcpySessionManager {
                 .putString(KEY_UHID_DISABLED_FP, android.os.Build.FINGERPRINT)
                 .commit()
         } catch (_: Throwable) {
+        }
+    }
+
+    internal fun acquireSoftKeyboardSuppression(execMode: String): Boolean {
+        if (execMode != "shizuku" && execMode != "root") return false
+        synchronized(imeSuppressionLock) {
+            if (imeSuppressionCount == 0) {
+                val prevRaw = try {
+                    PrivilegedBridge.runShellCommandOutput(execMode, "settings get secure show_ime_with_hard_keyboard")?.trim()
+                } catch (_: Throwable) {
+                    null
+                }
+                savedShowImeWithHardKeyboard = if (prevRaw == "0" || prevRaw == "1") prevRaw else "1"
+                val ok = PrivilegedBridge.runShellCommand(execMode, "settings put secure show_ime_with_hard_keyboard 0")
+                if (!ok) {
+                    savedShowImeWithHardKeyboard = null
+                    return false
+                }
+            }
+            imeSuppressionCount += 1
+            return true
+        }
+    }
+
+    internal fun releaseSoftKeyboardSuppression(execMode: String) {
+        val restoreVal: String?
+        synchronized(imeSuppressionLock) {
+            if (imeSuppressionCount > 0) imeSuppressionCount -= 1
+            if (imeSuppressionCount > 0) return
+            restoreVal = savedShowImeWithHardKeyboard
+            savedShowImeWithHardKeyboard = null
+        }
+        if (restoreVal == "0" || restoreVal == "1") {
+            val mode = if (execMode == "shizuku" || execMode == "root") execMode else PrivilegedBridge.getBestMode()
+            if (mode == "shizuku" || mode == "root") {
+                try {
+                    PrivilegedBridge.runShellCommand(mode, "settings put secure show_ime_with_hard_keyboard $restoreVal")
+                } catch (_: Throwable) {
+                }
+            }
         }
     }
 
@@ -1782,7 +1842,7 @@ object ScrcpySessionManager {
                 val forceStop = obj.optBoolean("force_stop", true)
                 val sysDeco = obj.optBoolean("system_decorations", false)
                 val desktopMode = obj.optBoolean("desktop_mode", false)
-                val imePolicy = obj.optString("ime_policy", "local")
+                val imePolicy = obj.optString("ime_policy", "hide")
                 val safeVd = appLabel.replace(Regex("[^A-Za-z0-9_-]"), "").take(20).ifEmpty { "MyServerApp" }
 
                 val virtCfg = JSONObject(baseObj.toString()).apply {
@@ -1876,7 +1936,7 @@ object ScrcpySessionManager {
         forceStop: Boolean = true,
         systemDecorations: Boolean = false,
         desktopMode: Boolean = false,
-        imePolicy: String = "local",
+        imePolicy: String = "hide",
         vdName: String = "MyServerApp"
     ): Boolean {
         val safeId = sanitizeStreamId(streamId)

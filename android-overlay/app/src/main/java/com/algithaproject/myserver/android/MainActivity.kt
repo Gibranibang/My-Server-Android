@@ -3465,6 +3465,110 @@ class MainActivity : TauriActivity() {
         }
     }
 
+    fun shareWithExternalApp(url: String, filename: String, authToken: String) {
+        val safeName = sanitizeDownloadFilename(filename)
+        runOnUiThread {
+            try {
+                Toast.makeText(applicationContext, "Preparing share...", Toast.LENGTH_SHORT).show()
+            } catch (_: Exception) {
+            }
+        }
+        Thread {
+            var conn: HttpURLConnection? = null
+            var tmpFile: File? = null
+            try {
+                val maxShareBytes = 256L * 1024L * 1024L
+                val dir = File(cacheDir, "media_viewer_share")
+                if (!dir.exists()) dir.mkdirs()
+                val out = File(dir, safeName)
+                val tmp = File(dir, ".share_${System.currentTimeMillis()}.part")
+                tmpFile = tmp
+                conn = (URL(url).openConnection() as HttpURLConnection).apply {
+                    connectTimeout = 15000
+                    readTimeout = 60000
+                    instanceFollowRedirects = true
+                    requestMethod = "GET"
+                    if (authToken.isNotBlank()) {
+                        setRequestProperty("Authorization", "Bearer $authToken")
+                    }
+                }
+                val code = conn.responseCode
+                if (code !in 200..299) {
+                    throw IllegalStateException("HTTP $code")
+                }
+                val contentLen = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                    conn.contentLengthLong
+                } else {
+                    conn.contentLength.toLong()
+                }
+                if (contentLen > maxShareBytes) {
+                    runOnUiThread {
+                        Toast.makeText(
+                            applicationContext,
+                            "File is too large (> 256 MB) to share directly. Use Share Link instead.",
+                            Toast.LENGTH_LONG
+                        ).show()
+                    }
+                    return@Thread
+                }
+                val mimeType = guessMimeType(safeName, conn.contentType)
+                val buf = ByteArray(65536)
+                var written = 0L
+                FileOutputStream(tmp).use { output ->
+                    conn.inputStream.use { input ->
+                        while (true) {
+                            val n = input.read(buf)
+                            if (n <= 0) break
+                            written += n.toLong()
+                            if (written > maxShareBytes) {
+                                throw IllegalStateException("File exceeds 256 MB limit")
+                            }
+                            output.write(buf, 0, n)
+                        }
+                        output.flush()
+                    }
+                }
+                if (out.exists()) {
+                    try { out.delete() } catch (_: Exception) {}
+                }
+                if (!tmp.renameTo(out)) {
+                    tmp.copyTo(out, overwrite = true)
+                    tmp.delete()
+                }
+                tmpFile = null
+                if (written <= 0L || !out.exists() || out.length() <= 0L) {
+                    throw IllegalStateException("Downloaded file is empty")
+                }
+                val uri = FileProvider.getUriForFile(this, "${packageName}.myserverfileprovider", out)
+                val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                    type = mimeType
+                    putExtra(Intent.EXTRA_STREAM, uri)
+                    clipData = ClipData.newRawUri(safeName, uri)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+                val chooser = Intent.createChooser(sendIntent, "Share $safeName").apply {
+                    clipData = ClipData.newRawUri(safeName, uri)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                runOnUiThread {
+                    try {
+                        startActivity(chooser)
+                    } catch (_: Exception) {
+                        Toast.makeText(applicationContext, "Unable to share $safeName", Toast.LENGTH_SHORT).show()
+                    }
+                }
+            } catch (e: Exception) {
+                try { tmpFile?.delete() } catch (_: Exception) {}
+                val detail = e.message?.take(60)?.let { " ($it)" } ?: ""
+                runOnUiThread {
+                    Toast.makeText(applicationContext, "Share failed$detail", Toast.LENGTH_SHORT).show()
+                }
+            } finally {
+                try { conn?.disconnect() } catch (_: Exception) {}
+            }
+        }.start()
+    }
+
     fun openWithExternalApp(url: String, filename: String, authToken: String) {
         val safeName = sanitizeDownloadFilename(filename)
         runOnUiThread {
@@ -4885,6 +4989,11 @@ class MainActivity : TauriActivity() {
         @JavascriptInterface
         fun openWithExternalApp(url: String, filename: String, authToken: String) {
             activity.openWithExternalApp(url = url, filename = filename, authToken = authToken)
+        }
+
+        @JavascriptInterface
+        fun shareWithExternalApp(url: String, filename: String, authToken: String) {
+            activity.shareWithExternalApp(url = url, filename = filename, authToken = authToken)
         }
 
         private fun emitApkToast(title: String, message: String, @Suppress("UNUSED_PARAMETER") variant: String = "ok") {
