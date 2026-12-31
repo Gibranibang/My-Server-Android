@@ -133,13 +133,73 @@ object PrivilegedBridge {
     }
 
     /**
+     * Resolves the numeric owning GID of `/dev/uhid` (e.g. 3011 on AOSP).
+     * Needed for root mode because `scrcpy-server` calls `Os.setuid(2000)` on startup
+     * and loses root DAC access to `/dev/uhid` (`uhid:uhid 0660`) unless launched with
+     * supplementary group `uhid`.
+     */
+    fun resolveUhidGid(mode: String): Int? {
+        val out = runShellCommandOutput(mode, "stat -c '%g' /dev/uhid 2>/dev/null || id -g uhid 2>/dev/null") ?: return null
+        val token = out.trim().lineSequence().firstOrNull()?.trim().orEmpty()
+        val gid = token.toIntOrNull() ?: return null
+        return if (gid > 0) gid else null
+    }
+
+    /**
+     * Verifies `su` accepts numeric `-g 0 -G 0 -G <gid>` and preserves `<gid>` in `groups`
+     * (KernelSU `su.rs` parses `-g`/`-G` strictly as `u32`).
+     */
+    fun supportsRootSuppGroup(gid: Int): Boolean {
+        if (gid <= 0) return false
+        var proc: Process? = null
+        return try {
+            proc = Runtime.getRuntime().exec(
+                arrayOf("su", "-g", "0", "-G", "0", "-G", gid.toString(), "-c", "id -G")
+            )
+            drainStreamAsync(proc.errorStream, "MyServer-RootGrpErr")
+            val outRef = java.util.concurrent.atomic.AtomicReference("")
+            val p = proc
+            val reader = Thread({
+                try {
+                    outRef.set(BufferedReader(InputStreamReader(p.inputStream)).use { it.readText() })
+                } catch (_: Throwable) {
+                }
+            }, "MyServer-RootGrpOut").apply {
+                isDaemon = true
+                start()
+            }
+            val finished = p.waitFor(3000L, TimeUnit.MILLISECONDS)
+            if (!finished) {
+                p.destroyForcibly()
+                reader.interrupt()
+                false
+            } else {
+                reader.join(500L)
+                val target = gid.toString()
+                p.exitValue() == 0 && outRef.get().trim().split(Regex("\\s+")).contains(target)
+            }
+        } catch (_: Throwable) {
+            false
+        } finally {
+            try { proc?.destroy() } catch (_: Throwable) {}
+        }
+    }
+
+    /**
      * Spawns a long-running privileged daemon (such as scrcpy-server) WITHOUT a 5-second timeout.
      * Caller owns the returned Process and must call destroyForcibly() when stopping.
+     * When `mode == MODE_ROOT` and `suppGroupGid` is supplied, preserves primary GID 0 while
+     * adding `suppGroupGid` as a supplementary group (survives `Os.setuid(2000)` in scrcpy-server).
      */
-    fun spawnPrivilegedProcess(mode: String, cmd: String): Process? {
+    fun spawnPrivilegedProcess(mode: String, cmd: String, suppGroupGid: Int? = null): Process? {
         return when (mode) {
             MODE_ROOT -> try {
-                Runtime.getRuntime().exec(arrayOf("su", "-c", cmd))
+                val args = if (suppGroupGid != null && suppGroupGid > 0) {
+                    arrayOf("su", "-g", "0", "-G", "0", "-G", suppGroupGid.toString(), "-c", cmd)
+                } else {
+                    arrayOf("su", "-c", cmd)
+                }
+                Runtime.getRuntime().exec(args)
             } catch (_: Throwable) {
                 null
             }

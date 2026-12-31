@@ -34,6 +34,12 @@ class ScreenControlAccessibilityService : AccessibilityService() {
         const val NAV_VOL_UP = 3
         const val NAV_VOL_DOWN = 4
         const val NAV_POWER = 5
+        const val NAV_MENU = 6
+        const val NAV_NOTIFICATIONS = 7
+        const val NAV_QUICK_SETTINGS = 8
+        const val NAV_COLLAPSE = 9
+        const val NAV_MUTE = 11
+        const val NAV_MEDIA_PLAY_PAUSE = 12
 
         @Volatile
         private var activeInstance: ScreenControlAccessibilityService? = null
@@ -274,11 +280,25 @@ class ScreenControlAccessibilityService : AccessibilityService() {
     }
 
     private fun performNav(actionCode: Int): Boolean {
-        if (actionCode == NAV_VOL_UP || actionCode == NAV_VOL_DOWN) {
+        if (actionCode == NAV_VOL_UP || actionCode == NAV_VOL_DOWN || actionCode == NAV_MUTE) {
             return try {
                 val am = getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return false
-                val dir = if (actionCode == NAV_VOL_UP) AudioManager.ADJUST_RAISE else AudioManager.ADJUST_LOWER
+                val dir = when (actionCode) {
+                    NAV_VOL_UP -> AudioManager.ADJUST_RAISE
+                    NAV_VOL_DOWN -> AudioManager.ADJUST_LOWER
+                    else -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) AudioManager.ADJUST_TOGGLE_MUTE else AudioManager.ADJUST_MUTE
+                }
                 am.adjustStreamVolume(AudioManager.STREAM_MUSIC, dir, AudioManager.FLAG_SHOW_UI)
+                true
+            } catch (_: Throwable) {
+                false
+            }
+        }
+        if (actionCode == NAV_MEDIA_PLAY_PAUSE) {
+            return try {
+                val am = getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return false
+                am.dispatchMediaKeyEvent(android.view.KeyEvent(android.view.KeyEvent.ACTION_DOWN, android.view.KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE))
+                am.dispatchMediaKeyEvent(android.view.KeyEvent(android.view.KeyEvent.ACTION_UP, android.view.KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE))
                 true
             } catch (_: Throwable) {
                 false
@@ -289,6 +309,9 @@ class ScreenControlAccessibilityService : AccessibilityService() {
             NAV_HOME -> GLOBAL_ACTION_HOME
             NAV_RECENTS -> GLOBAL_ACTION_RECENTS
             NAV_POWER -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) GLOBAL_ACTION_POWER_DIALOG else return false
+            NAV_NOTIFICATIONS -> GLOBAL_ACTION_NOTIFICATIONS
+            NAV_QUICK_SETTINGS -> GLOBAL_ACTION_QUICK_SETTINGS
+            NAV_COLLAPSE -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) GLOBAL_ACTION_DISMISS_NOTIFICATION_SHADE else GLOBAL_ACTION_BACK
             else -> return false
         }
         return try {

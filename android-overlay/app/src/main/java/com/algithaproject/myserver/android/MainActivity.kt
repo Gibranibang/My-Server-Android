@@ -5741,7 +5741,9 @@ class MainActivity : TauriActivity() {
                     put("audioStatus", ScrcpyShizukuHost.audioStatus)
                     put("controlStatus", ScrcpyShizukuHost.controlStatus)
                     put("keyboardMode", ScrcpyShizukuHost.keyboardMode)
-                    put("uhidDisabled", ScrcpySessionManager.isUhidDisabledForDevice(activity.applicationContext, engine.takeIf { it == "shizuku" || it == "root" } ?: ScrcpySessionManager.currentPreferredExecMode()))
+                    put("uhidDisabled", ScrcpySessionManager.isUhidDisabledForDevice(activity.applicationContext, engine.takeIf { it == "shizuku" || it == "root" } ?: ScrcpySessionManager.currentPreferredExecMode(activity.applicationContext)))
+                    put("uhidDisabledShizuku", ScrcpySessionManager.isUhidDisabledForDevice(activity.applicationContext, PrivilegedBridge.MODE_SHIZUKU))
+                    put("uhidDisabledRoot", ScrcpySessionManager.isUhidDisabledForDevice(activity.applicationContext, PrivilegedBridge.MODE_ROOT))
                     put("uhidError", ScrcpySessionManager.lastUhidError)
                     put("audioError", ScrcpyShizukuHost.audioError)
                     put("controlError", ScrcpyShizukuHost.controlError)
@@ -5883,6 +5885,48 @@ class MainActivity : TauriActivity() {
                     }
                 }
                 notifyScreenHostStatusChanged()
+                true
+            } catch (_: Throwable) {
+                false
+            }
+        }
+
+        @JavascriptInterface
+        fun getScreenHostLogsJson(): String {
+            return try {
+                val lines = ScrcpySessionManager.getLogsArray()
+                val arr = JSONArray()
+                for (ln in lines) arr.put(ln)
+                val engine = when {
+                    ScrcpyShizukuHost.isRunning() -> ScrcpyShizukuHost.activeMode
+                    ScreenCaptureService.isRunning -> ScreenCaptureService.activeEngine
+                    else -> if (ScrcpyShizukuHost.isTurboAvailable()) "turbo_ready" else "standard"
+                }
+                JSONObject().apply {
+                    put("lines", arr)
+                    put("text", lines.joinToString("\n"))
+                    put("count", lines.size)
+                    put("running", ScrcpyShizukuHost.isRunning() || ScreenCaptureService.isRunning)
+                    put("engine", engine)
+                    put("keyboardMode", ScrcpyShizukuHost.keyboardMode)
+                    put("audioStatus", ScrcpyShizukuHost.audioStatus)
+                    put("audioError", ScrcpyShizukuHost.audioError)
+                    put("controlStatus", ScrcpyShizukuHost.controlStatus)
+                    put("controlError", ScrcpyShizukuHost.controlError)
+                    put("uhidError", ScrcpySessionManager.lastUhidError)
+                    put("lastError", ScrcpyShizukuHost.lastError)
+                    put("lastStopReason", ScrcpyShizukuHost.lastStopReason)
+                    put("activeScid", ScrcpyShizukuHost.activeScid)
+                }.toString()
+            } catch (_: Throwable) {
+                "{\"lines\":[],\"text\":\"\",\"count\":0}"
+            }
+        }
+
+        @JavascriptInterface
+        fun clearScreenHostLogs(): Boolean {
+            return try {
+                ScrcpySessionManager.clearLogs()
                 true
             } catch (_: Throwable) {
                 false

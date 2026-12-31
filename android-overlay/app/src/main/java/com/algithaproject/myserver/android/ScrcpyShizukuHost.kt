@@ -486,15 +486,25 @@ class ScrcpyHostInstance(
 
     private fun maybeMarkUhidFailureAndRetry(errText: String) {
         if (!uhidSentForSession) return
-        val matchesUhid = errText.contains("Controller error", ignoreCase = true) ||
+        val isNativeCrash = errText.contains("Aborted", ignoreCase = true) ||
+            errText.contains("SIGABRT", ignoreCase = true) ||
+            errText.contains("FATAL", ignoreCase = true) ||
+            errText.contains("Check failed", ignoreCase = true)
+        val explicitUhidErr = errText.contains("Controller error", ignoreCase = true) ||
             errText.contains("EACCES", ignoreCase = true) ||
             errText.contains("uhid", ignoreCase = true) ||
             errText.contains("InputManager", ignoreCase = true) ||
-            errText.contains("ErrnoException", ignoreCase = true) ||
-            lastVideoFrameMs == 0L
-        if (!matchesUhid) return
+            errText.contains("ErrnoException", ignoreCase = true)
+        if (!explicitUhidErr || isNativeCrash) {
+            ScrcpySessionManager.appendLog(
+                "uhid:$streamId",
+                "skip-disable mode=$activeMode isNativeCrash=$isNativeCrash explicitUhid=$explicitUhidErr err=${errText.take(180)}"
+            )
+            return
+        }
         val ctx = appContext ?: ScrcpySessionManager.getSavedAppContext()
         ScrcpySessionManager.lastUhidError = errText.ifBlank { "UHID controller error on $activeMode" }.take(180)
+        ScrcpySessionManager.appendLog("uhid:$streamId", "disable mode=$activeMode err=${ScrcpySessionManager.lastUhidError}")
         ScrcpySessionManager.markUhidDisabledForDevice(ctx, activeMode)
         if (isMain && lastVideoFrameMs == 0L && !spec.skipUhidRetry) {
             shouldRetryWithoutUhid = true
@@ -586,6 +596,7 @@ class ScrcpyHostInstance(
         synchronized(serverSwapLock) {
             if (!running.get()) return false
             if (currentServerAudio == withAudio) return true
+            ScrcpySessionManager.appendLog("audio:$streamId", "swap audio=$withAudio mode=$activeMode oldScid=$activeScid")
             val ctx = appContext ?: ScrcpySessionManager.getSavedAppContext() ?: return false
             val execMode = activeMode
             val jarPath = currentServerPath
@@ -717,8 +728,34 @@ class ScrcpyHostInstance(
         currentServerPath = serverPath
         val socketName = "scrcpy_$sessionScid"
         val uhidLockedForMode = ScrcpySessionManager.isUhidDisabledForDevice(context, execMode)
+        var rootUhidGid: Int? = null
+        var rootUhidReason = ""
         val probeNodeOk = if (!spec.skipUhidRetry && !uhidLockedForMode) {
-            PrivilegedBridge.runShellCommand(execMode, "test -c /dev/uhid && exec 3<>/dev/uhid")
+            if (execMode == PrivilegedBridge.MODE_ROOT) {
+                // Avoid false-positive `exec 3<>/dev/uhid` as uid=0: scrcpy-server calls Os.setuid(2000)
+                // on startup, so root keeps /dev/uhid access only when launched with supplementary group `uhid`.
+                val gid = PrivilegedBridge.resolveUhidGid(execMode)
+                when {
+                    gid == null -> {
+                        rootUhidReason = "Could not resolve /dev/uhid group GID on root"
+                        false
+                    }
+                    !PrivilegedBridge.supportsRootSuppGroup(gid) -> {
+                        rootUhidReason = "su does not support -G $gid (uhid supplementary group)"
+                        false
+                    }
+                    !PrivilegedBridge.runShellCommand(execMode, "test -c /dev/uhid && exec 3<>/dev/uhid") -> {
+                        rootUhidReason = "/dev/uhid unavailable or denied on root"
+                        false
+                    }
+                    else -> {
+                        rootUhidGid = gid
+                        true
+                    }
+                }
+            } else {
+                PrivilegedBridge.runShellCommand(execMode, "test -c /dev/uhid && exec 3<>/dev/uhid")
+            }
         } else {
             false
         }
@@ -726,8 +763,12 @@ class ScrcpyHostInstance(
         if (probeUhid) {
             ScrcpySessionManager.lastUhidError = ""
         } else if (!spec.skipUhidRetry && !uhidLockedForMode && !probeNodeOk) {
-            ScrcpySessionManager.lastUhidError = "/dev/uhid unavailable or denied on $execMode"
+            ScrcpySessionManager.lastUhidError = rootUhidReason.ifEmpty { "/dev/uhid unavailable or denied on $execMode" }
         }
+        ScrcpySessionManager.appendLog(
+            "launch:$streamId",
+            "mode=$execMode display=${spec.displayMode} audio=$withAudio scid=$sessionScid uhidLocked=$uhidLockedForMode probeUhid=$probeUhid suppGid=$rootUhidGid uhidErr=${ScrcpySessionManager.lastUhidError}"
+        )
 
         val isVirtual = spec.displayMode.equals("virtual", ignoreCase = true)
         val safeW = (spec.width.coerceIn(320, 1920) and 0xFFFE)
@@ -780,9 +821,16 @@ class ScrcpyHostInstance(
         lastVideoFrameMs = 0L
         try { onChange() } catch (_: Throwable) {}
 
-        val proc = PrivilegedBridge.spawnPrivilegedProcess(execMode, cmd)
+        val suppGidArg = if (probeUhid && execMode == PrivilegedBridge.MODE_ROOT) rootUhidGid else null
+        ScrcpySessionManager.appendLog("cmd:$streamId", "suppGid=$suppGidArg $cmd")
+        val proc = PrivilegedBridge.spawnPrivilegedProcess(
+            execMode,
+            cmd,
+            suppGroupGid = suppGidArg
+        )
         if (proc == null) {
             lastError = "Failed to spawn scrcpy-server via $execMode ($streamId)"
+            ScrcpySessionManager.appendLog("launch:$streamId", lastError)
             running.set(false)
             activeMode = "none"
             activeScid = ""
@@ -801,6 +849,7 @@ class ScrcpyHostInstance(
                         val trimmed = line.trim()
                         if (trimmed.isNotEmpty() && instanceRunId.get() == myRunId) {
                             lastStdoutLine = trimmed.take(180)
+                            ScrcpySessionManager.appendLog("out:$streamId", trimmed.take(260))
                             if (trimmed.contains("ERROR") || trimmed.contains("Exception") ||
                                 trimmed.contains("Failed") || trimmed.contains("Permission") || trimmed.contains("denied")
                             ) {
@@ -823,11 +872,24 @@ class ScrcpyHostInstance(
                 val code = proc.waitFor()
                 if (instanceRunId.get() == myRunId) {
                     procExitCode = code
+                    if (errOut.isNotEmpty()) {
+                        errOut.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.toList().takeLast(20).forEach { ln ->
+                            ScrcpySessionManager.appendLog("err:$streamId", ln.take(260))
+                        }
+                    }
                     val summary = if (errOut.isNotEmpty()) {
                         val lines = errOut.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.toList()
                         val keyIdx = lines.indexOfFirst {
-                            it.contains("Exception") || it.contains("Error") || it.contains("ERROR") ||
-                                it.contains("Failed") || it.contains("Permission") || it.contains("denied")
+                            it.contains("Abort message:", ignoreCase = true) ||
+                                it.contains("Check failed", ignoreCase = true) ||
+                                it.contains("FATAL", ignoreCase = true) ||
+                                it.contains("FORTIFY", ignoreCase = true) ||
+                                it.contains("Exception") ||
+                                it.contains("Error") ||
+                                it.contains("ERROR") ||
+                                it.contains("Failed") ||
+                                it.contains("Permission") ||
+                                it.contains("denied")
                         }
                         val causedLine = lines.drop(if (keyIdx >= 0) keyIdx + 1 else 0).firstOrNull {
                             it.startsWith("Caused by:", ignoreCase = true)
@@ -835,7 +897,12 @@ class ScrcpyHostInstance(
                         val rawSummary = when {
                             keyIdx >= 0 && causedLine != null -> "${lines[keyIdx]} | $causedLine"
                             keyIdx >= 0 -> lines[keyIdx]
-                            else -> lines.lastOrNull() ?: "scrcpy-server exited ($code)"
+                            lines.lastOrNull().equals("Aborted", ignoreCase = true) -> {
+                                val ctx = lines.takeLast(3).joinToString(" | ")
+                                val extra = lastStdoutErrorLine.ifEmpty { lastStdoutLine }
+                                if (extra.isNotEmpty() && !ctx.contains(extra)) "$ctx | $extra (exit $code)" else "$ctx (exit $code)"
+                            }
+                            else -> "${lines.lastOrNull() ?: "scrcpy-server exited"} (exit $code)"
                         }
                         rawSummary.take(220)
                     } else if (lastStdoutErrorLine.isNotEmpty()) {
@@ -846,6 +913,7 @@ class ScrcpyHostInstance(
                         "scrcpy-server exited ($code)"
                     }
                     procStderrSummary = summary
+                    ScrcpySessionManager.appendLog("exit:$streamId", "code=$code summary=$summary")
                     if (running.get()) {
                         lastError = summary
                     }
@@ -897,6 +965,7 @@ class ScrcpyHostInstance(
         if (!connected) {
             if (instanceRunId.get() != myRunId) return
             if (lastError.isEmpty()) lastError = "scrcpy-server LocalSocket timed out ($socketName)"
+            ScrcpySessionManager.appendLog("sock:$streamId", lastError)
             stop("socket_timeout")
             return
         }
@@ -912,10 +981,12 @@ class ScrcpyHostInstance(
                     audioSocket = asock
                     audioStatus = "connected"
                     audioError = ""
+                    ScrcpySessionManager.appendLog("audio:$streamId", "socket connected")
                     startAudioPump(asock, myRunId)
                 } catch (t: Throwable) {
                     audioStatus = "error"
                     audioError = "audio socket failed: ${t.message ?: t.javaClass.simpleName}".take(160)
+                    ScrcpySessionManager.appendLog("audio:$streamId", audioError)
                     try { onChange() } catch (_: Throwable) {}
                 }
             }
@@ -991,12 +1062,14 @@ class ScrcpyHostInstance(
                     uhidKeyboardActive = true
                     keyboardMode = "uhid"
                     ScrcpySessionManager.lastUhidError = ""
+                    ScrcpySessionManager.appendLog("uhid:$streamId", "UHID keyboard created mode=$activeMode")
                     try { onChange() } catch (_: Throwable) {}
                 } catch (t: Throwable) {
                     uhidKeyboardActive = false
                     uhidSentForSession = false
                     keyboardMode = "inject_meta"
                     ScrcpySessionManager.lastUhidError = (t.message ?: t.javaClass.simpleName).take(180)
+                    ScrcpySessionManager.appendLog("uhid:$streamId", "UHID create failed: ${ScrcpySessionManager.lastUhidError}")
                 }
             }
 
@@ -1352,28 +1425,46 @@ class ScrcpyHostInstance(
                             }
                         }
                         "android_nav" -> {
-                            val keyCode = when (obj.optInt("action", 0)) {
-                                0 -> android.view.KeyEvent.KEYCODE_BACK
-                                1 -> android.view.KeyEvent.KEYCODE_HOME
-                                2 -> android.view.KeyEvent.KEYCODE_APP_SWITCH
-                                3 -> android.view.KeyEvent.KEYCODE_VOLUME_UP
-                                4 -> android.view.KeyEvent.KEYCODE_VOLUME_DOWN
-                                5 -> android.view.KeyEvent.KEYCODE_POWER
+                            val navAction = obj.optInt("action", 0)
+                            val singleByteMsg = when (navAction) {
+                                7 -> ScrcpySessionManager.SC_CONTROL_MSG_TYPE_EXPAND_NOTIFICATION_PANEL
+                                8 -> ScrcpySessionManager.SC_CONTROL_MSG_TYPE_EXPAND_SETTINGS_PANEL
+                                9 -> ScrcpySessionManager.SC_CONTROL_MSG_TYPE_COLLAPSE_PANELS
+                                10 -> ScrcpySessionManager.SC_CONTROL_MSG_TYPE_ROTATE_DEVICE
                                 else -> -1
                             }
-                            if (keyCode > 0) {
+                            if (singleByteMsg >= 0) {
                                 synchronized(out) {
-                                    out.writeByte(0)
-                                    out.writeByte(android.view.KeyEvent.ACTION_DOWN)
-                                    out.writeInt(keyCode)
-                                    out.writeInt(0)
-                                    out.writeInt(0)
-                                    out.writeByte(0)
-                                    out.writeByte(android.view.KeyEvent.ACTION_UP)
-                                    out.writeInt(keyCode)
-                                    out.writeInt(0)
-                                    out.writeInt(0)
+                                    out.writeByte(singleByteMsg)
                                     out.flush()
+                                }
+                            } else {
+                                val keyCode = when (navAction) {
+                                    0 -> android.view.KeyEvent.KEYCODE_BACK
+                                    1 -> android.view.KeyEvent.KEYCODE_HOME
+                                    2 -> android.view.KeyEvent.KEYCODE_APP_SWITCH
+                                    3 -> android.view.KeyEvent.KEYCODE_VOLUME_UP
+                                    4 -> android.view.KeyEvent.KEYCODE_VOLUME_DOWN
+                                    5 -> android.view.KeyEvent.KEYCODE_POWER
+                                    6 -> android.view.KeyEvent.KEYCODE_MENU
+                                    11 -> android.view.KeyEvent.KEYCODE_VOLUME_MUTE
+                                    12 -> android.view.KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE
+                                    else -> -1
+                                }
+                                if (keyCode > 0) {
+                                    synchronized(out) {
+                                        out.writeByte(0)
+                                        out.writeByte(android.view.KeyEvent.ACTION_DOWN)
+                                        out.writeInt(keyCode)
+                                        out.writeInt(0)
+                                        out.writeInt(0)
+                                        out.writeByte(0)
+                                        out.writeByte(android.view.KeyEvent.ACTION_UP)
+                                        out.writeInt(keyCode)
+                                        out.writeInt(0)
+                                        out.writeInt(0)
+                                        out.flush()
+                                    }
                                 }
                             }
                         }
@@ -1412,6 +1503,7 @@ class ScrcpyHostInstance(
     fun stop(reason: String = "manual_stop") {
         if (!running.getAndSet(false)) return
         lastStopReason = reason
+        ScrcpySessionManager.appendLog("stop:$streamId", "reason=$reason mode=$activeMode lastError=$lastError")
         instanceRunId.incrementAndGet()
         val oldProc = serverProc
         val oldScid = activeScid
@@ -1513,7 +1605,11 @@ object ScrcpySessionManager {
     internal const val AUDIO_CODEC_ID_OPUS = 0x6f707573
     internal const val SC_CONTROL_MSG_TYPE_INJECT_KEYCODE = 0
     internal const val SC_CONTROL_MSG_TYPE_INJECT_TEXT = 1
+    internal const val SC_CONTROL_MSG_TYPE_EXPAND_NOTIFICATION_PANEL = 5
+    internal const val SC_CONTROL_MSG_TYPE_EXPAND_SETTINGS_PANEL = 6
+    internal const val SC_CONTROL_MSG_TYPE_COLLAPSE_PANELS = 7
     internal const val SC_CONTROL_MSG_TYPE_SET_DISPLAY_POWER = 10
+    internal const val SC_CONTROL_MSG_TYPE_ROTATE_DEVICE = 11
     internal const val SC_CONTROL_MSG_TYPE_UHID_CREATE = 12
     internal const val SC_CONTROL_MSG_TYPE_UHID_INPUT = 13
     internal const val SC_CONTROL_MSG_TYPE_UHID_DESTROY = 14
@@ -1540,6 +1636,44 @@ object ScrcpySessionManager {
     private const val KEY_UHID_DISABLED_FP_PREFIX = "uhid_disabled_fingerprint_"
     private const val KEY_ALWAYS_ON = "host_always_on"
     private const val KEY_LAST_CONFIG_JSON = "host_last_config_json"
+    private const val MAX_LOG_LINES = 300
+
+    private val logLock = Any()
+    private val logBuffer: ArrayDeque<String> = ArrayDeque(MAX_LOG_LINES)
+
+    private fun logTimestamp(): String {
+        val cal = java.util.Calendar.getInstance()
+        return String.format(
+            java.util.Locale.US,
+            "%02d:%02d:%02d.%03d",
+            cal.get(java.util.Calendar.HOUR_OF_DAY),
+            cal.get(java.util.Calendar.MINUTE),
+            cal.get(java.util.Calendar.SECOND),
+            cal.get(java.util.Calendar.MILLISECOND)
+        )
+    }
+
+    internal fun appendLog(tag: String, msg: String) {
+        val clean = msg.replace('\r', ' ').replace('\n', ' ').trim().take(600)
+        if (clean.isEmpty()) return
+        val line = "[${logTimestamp()}] [$tag] $clean"
+        synchronized(logLock) {
+            while (logBuffer.size >= MAX_LOG_LINES) {
+                logBuffer.removeFirst()
+            }
+            logBuffer.addLast(line)
+        }
+    }
+
+    fun getLogsArray(): List<String> {
+        return synchronized(logLock) { logBuffer.toList() }
+    }
+
+    fun clearLogs() {
+        synchronized(logLock) {
+            logBuffer.clear()
+        }
+    }
 
     private val imeSuppressionLock = Any()
     private var imeSuppressionCount: Int = 0
@@ -1680,6 +1814,7 @@ object ScrcpySessionManager {
         lastUhidError = ""
         lastError = ""
         uhidRetriedThisStart.set(false)
+        appendLog("uhid", "manual resetUhidDisabled")
         if (context != null) {
             try {
                 context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -1976,6 +2111,7 @@ object ScrcpySessionManager {
             "audio_demand" -> {
                 val active = obj.optBoolean("active", false)
                 lastAudioDemand = active
+                appendLog("signal", "audio_demand active=$active")
                 val mainInst = sessions[MAIN_STREAM_ID]
                 if (mainInst != null && mainInst.isRunning()) {
                     mainInst.setServerAudioEnabled(active)
