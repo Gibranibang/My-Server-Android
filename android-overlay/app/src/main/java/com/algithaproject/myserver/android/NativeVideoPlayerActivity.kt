@@ -3067,8 +3067,9 @@ class NativeVideoPlayerActivity : AppCompatActivity() {
                 } else {
                     val dir = java.io.File(cacheDir, "media_viewer_share")
                     if (!dir.exists()) dir.mkdirs()
-                    val out = java.io.File(dir, item.name.replace(Regex("[^a-zA-Z0-9._-]"), "_"))
-                    val enc = URLEncoder.encode(item.relativePath, "UTF-8")
+                    val safeName = item.name.replace(Regex("[^a-zA-Z0-9._-]"), "_")
+                    val out = java.io.File(dir, safeName)
+                    val enc = URLEncoder.encode(item.relativePath, "UTF-8").replace("+", "%20")
                     val conn = (URL("$backendOrigin/api/v1/storage/download?path=$enc").openConnection() as HttpURLConnection).apply {
                         connectTimeout = 10000
                         readTimeout = 30000
@@ -3077,7 +3078,7 @@ class NativeVideoPlayerActivity : AppCompatActivity() {
                     }
                     try {
                         if (conn.responseCode !in 200..299) {
-                            runOnUiThread { Toast.makeText(applicationContext, "Could not prepare share", Toast.LENGTH_SHORT).show() }
+                            runOnUiThread { Toast.makeText(applicationContext, "Could not prepare share (HTTP ${conn.responseCode})", Toast.LENGTH_SHORT).show() }
                             return@Thread
                         }
                         conn.inputStream.use { input -> java.io.FileOutputStream(out).use { input.copyTo(it) } }
@@ -3086,18 +3087,36 @@ class NativeVideoPlayerActivity : AppCompatActivity() {
                     }
                     out
                 }
-                if (!shareFile.exists()) return@Thread
+                if (!shareFile.exists() || shareFile.length() <= 0L) {
+                    runOnUiThread { Toast.makeText(applicationContext, "Could not prepare share", Toast.LENGTH_SHORT).show() }
+                    return@Thread
+                }
                 val uri = FileProvider.getUriForFile(this, "${packageName}.myserverfileprovider", shareFile)
+                val ext = shareFile.extension.lowercase(Locale.ROOT)
+                val mappedMime = android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext)
+                val mime = when {
+                    !mappedMime.isNullOrBlank() -> mappedMime
+                    ext == "heic" || ext == "heif" -> "image/heic"
+                    item.isVideo -> "video/*"
+                    else -> "image/*"
+                }
                 val sendIntent = Intent(Intent.ACTION_SEND).apply {
-                    type = if (item.isVideo) "video/*" else "image/*"
+                    type = mime
                     putExtra(Intent.EXTRA_STREAM, uri)
+                    clipData = android.content.ClipData.newRawUri(item.name, uri)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+                val chooser = Intent.createChooser(sendIntent, "Share ${item.name}").apply {
+                    clipData = android.content.ClipData.newRawUri(item.name, uri)
                     addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                 }
                 runOnUiThread {
-                    startActivity(Intent.createChooser(sendIntent, "Share ${item.name}"))
+                    startActivity(chooser)
                 }
-            } catch (_: Exception) {
-                runOnUiThread { Toast.makeText(applicationContext, "Share failed", Toast.LENGTH_SHORT).show() }
+            } catch (e: Exception) {
+                android.util.Log.e("MyServerShare", "shareActiveMedia failed", e)
+                val detail = e.message?.take(60)?.let { " ($it)" } ?: ""
+                runOnUiThread { Toast.makeText(applicationContext, "Share failed$detail", Toast.LENGTH_SHORT).show() }
             }
         }.start()
     }
