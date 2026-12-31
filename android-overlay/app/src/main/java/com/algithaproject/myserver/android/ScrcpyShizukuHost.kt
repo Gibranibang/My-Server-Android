@@ -1456,10 +1456,18 @@ object ScrcpySessionManager {
         return if (m == "root" || m == "shizuku") m else "default"
     }
 
-    internal fun currentPreferredExecMode(): String {
+    internal fun currentPreferredExecMode(context: Context? = appContext): String {
+        val shizukuOk = PrivilegedBridge.isShizukuAuthorized()
+        val rootOk = PrivilegedBridge.isRootAvailable()
+        if (shizukuOk && rootOk && context != null &&
+            isUhidDisabledForDevice(context, PrivilegedBridge.MODE_SHIZUKU) &&
+            !isUhidDisabledForDevice(context, PrivilegedBridge.MODE_ROOT)
+        ) {
+            return PrivilegedBridge.MODE_ROOT
+        }
         return when {
-            PrivilegedBridge.isShizukuAuthorized() -> PrivilegedBridge.MODE_SHIZUKU
-            PrivilegedBridge.isRootAvailable() -> PrivilegedBridge.MODE_ROOT
+            shizukuOk -> PrivilegedBridge.MODE_SHIZUKU
+            rootOk -> PrivilegedBridge.MODE_ROOT
             else -> PrivilegedBridge.MODE_STANDARD
         }
     }
@@ -1501,6 +1509,7 @@ object ScrcpySessionManager {
         uhidDisabledModes.clear()
         uhidDisabledByCrash = false
         lastUhidError = ""
+        lastError = ""
         uhidRetriedThisStart.set(false)
         if (context != null) {
             try {
@@ -2044,13 +2053,10 @@ object ScrcpySessionManager {
             notifyStateChanged()
             return false
         }
-        val execMode = when {
-            PrivilegedBridge.isShizukuAuthorized() -> PrivilegedBridge.MODE_SHIZUKU
-            PrivilegedBridge.isRootAvailable() -> PrivilegedBridge.MODE_ROOT
-            else -> {
-                lastError = "Shizuku or Root required for Turbo mode"
-                return false
-            }
+        val execMode = currentPreferredExecMode(context)
+        if (execMode != PrivilegedBridge.MODE_SHIZUKU && execMode != PrivilegedBridge.MODE_ROOT) {
+            lastError = "Shizuku or Root required for Turbo mode"
+            return false
         }
         val serverPath = extractAndVerifyServerJar(context, execMode) ?: return false
         if (spec.streamId == MAIN_STREAM_ID && activeCount() == 0) {
@@ -2076,6 +2082,10 @@ object ScrcpySessionManager {
                     lastError = ""
                     lastStopReason = ""
                     val retryCfg = baseHostConfigJson
+                    val canUpgradeToRoot =
+                        endedInst.activeMode == PrivilegedBridge.MODE_SHIZUKU &&
+                            PrivilegedBridge.isRootAvailable() &&
+                            !isUhidDisabledForDevice(ctx, PrivilegedBridge.MODE_ROOT)
                     Thread({
                         SystemClock.sleep(150L)
                         if (sessions[MAIN_STREAM_ID] == null && lastStopReason != "manual_stop") {
@@ -2086,7 +2096,7 @@ object ScrcpySessionManager {
                                     streamId = MAIN_STREAM_ID,
                                     displayMode = "main",
                                     audioEnabled = true,
-                                    skipUhidRetry = true
+                                    skipUhidRetry = !canUpgradeToRoot
                                 )
                             )
                             if (ok) {

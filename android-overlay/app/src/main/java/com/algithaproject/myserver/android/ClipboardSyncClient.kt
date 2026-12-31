@@ -151,8 +151,26 @@ object ClipboardSyncClient {
     }
 
     fun setLastMobileFileId(context: Context, id: String) {
+        val clean = id.trim()
+        if (clean.isEmpty()) return
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        prefs.edit().putString(KEY_LAST_MOBILE_FILE_ID, id.trim()).apply()
+        val rawSeen = prefs.getString("seen_mobile_file_ids", "") ?: ""
+        val seen = rawSeen.split(',').map { it.trim() }.filter { it.isNotEmpty() && it != clean }.toMutableList()
+        seen.add(0, clean)
+        val trimmedSeen = seen.take(40).joinToString(",")
+        prefs.edit()
+            .putString(KEY_LAST_MOBILE_FILE_ID, clean)
+            .putString("seen_mobile_file_ids", trimmedSeen)
+            .apply()
+    }
+
+    fun hasSeenMobileFileId(context: Context, id: String): Boolean {
+        val clean = id.trim()
+        if (clean.isEmpty()) return false
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        if (clean == (prefs.getString(KEY_LAST_MOBILE_FILE_ID, "") ?: "")) return true
+        val rawSeen = prefs.getString("seen_mobile_file_ids", "") ?: ""
+        return rawSeen.split(',').any { it.trim() == clean }
     }
 
     fun isMobileShareEnabled(context: Context): Boolean =

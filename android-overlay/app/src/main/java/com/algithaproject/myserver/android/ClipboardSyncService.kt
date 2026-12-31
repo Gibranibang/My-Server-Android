@@ -582,6 +582,8 @@ class ClipboardSyncService : Service() {
                     continue
                 }
                 val baseUrl = candidates[candidateIdx % candidates.size]
+                val selfDevId = ClipboardSyncClient.getDeviceId(this)
+                val selfDevName = ClipboardSyncClient.getDeviceName().replace("\r", " ").replace("\n", " ").trim().take(64)
                 var conn: HttpURLConnection? = null
                 try {
                     conn = (URL("$baseUrl/api/v1/events/stream").openConnection() as HttpURLConnection).apply {
@@ -591,6 +593,10 @@ class ClipboardSyncService : Service() {
                         instanceFollowRedirects = false
                         setRequestProperty("Authorization", "Bearer $token")
                         setRequestProperty("Accept", "text/event-stream")
+                        setRequestProperty("X-MyServer-Channel", "mobile_agent")
+                        setRequestProperty("X-MyServer-Platform", "android")
+                        if (selfDevId.isNotEmpty()) setRequestProperty("X-MyServer-Device-Id", selfDevId)
+                        if (selfDevName.isNotEmpty()) setRequestProperty("X-MyServer-Device-Name", selfDevName)
                     }
                     currentSseConn = conn
                     val code = conn.responseCode
@@ -601,6 +607,14 @@ class ClipboardSyncService : Service() {
                         sseConnected.set(true)
                         isSseConnected = true
                         backoffMs = 4000L
+                        if (ClipboardSyncClient.isMobileShareEnabled(this)) {
+                            Thread({
+                                try { syncMobileShareInbox(listOf(baseUrl), token) } catch (_: Exception) {}
+                            }, "myserver-mobshare-catchup").apply {
+                                isDaemon = true
+                                start()
+                            }
+                        }
                         var eventType = ""
                         while (running.get()) {
                             if (ClipboardSyncClient.getAuthToken(this) != token ||
@@ -644,7 +658,10 @@ class ClipboardSyncService : Service() {
                                     } else {
                                         val item = dataObj?.optJSONObject("item") ?: obj.optJSONObject("item")
                                         if (item != null) {
-                                            handleIncomingMobileFile(baseUrl, token, item)
+                                            val tgtDev = item.optString("target_device_id", "").trim()
+                                            if (tgtDev.isEmpty() || selfDevId.isEmpty() || tgtDev == selfDevId) {
+                                                handleIncomingMobileFile(baseUrl, token, item)
+                                            }
                                         }
                                     }
                                 } catch (_: Exception) {
@@ -754,39 +771,7 @@ class ClipboardSyncService : Service() {
                     }
                 }
                 if (wantMobShare) {
-                    val selfDevId = try {
-                        java.net.URLEncoder.encode(ClipboardSyncClient.getDeviceId(this@ClipboardSyncService), "UTF-8")
-                    } catch (_: Exception) { "" }
-                    val inboxQuery = if (selfDevId.isNotEmpty()) "?device_id=$selfDevId" else ""
-                    for (baseUrl in candidates) {
-                        var msConn: HttpURLConnection? = null
-                        try {
-                            msConn = (URL("$baseUrl/api/v1/mobile-share/inbox$inboxQuery").openConnection() as HttpURLConnection).apply {
-                                requestMethod = "GET"
-                                connectTimeout = 6000
-                                readTimeout = 6000
-                                instanceFollowRedirects = false
-                                setRequestProperty("Authorization", "Bearer $token")
-                            }
-                            val code = msConn.responseCode
-                            if (code in 200..299) {
-                                val body = msConn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
-                                val obj = JSONObject(body)
-                                val arr = obj.optJSONArray("items")
-                                if (arr != null && arr.length() > 0) {
-                                    val newest = arr.optJSONObject(0)
-                                    if (newest != null) {
-                                        handleIncomingMobileFile(baseUrl, token, newest, forceDownload = false)
-                                    }
-                                }
-                                break
-                            }
-                            if (code == 401 || code == 403) break
-                        } catch (_: Exception) {
-                        } finally {
-                            msConn?.disconnect()
-                        }
-                    }
+                    syncMobileShareInbox(candidates, token)
                 }
             }
         }.apply {
@@ -1047,6 +1032,44 @@ class ClipboardSyncService : Service() {
         return extracted
     }
 
+    private fun syncMobileShareInbox(candidates: List<String>, token: String) {
+        if (!ClipboardSyncClient.isMobileShareEnabled(this)) return
+        val selfDevId = try {
+            java.net.URLEncoder.encode(ClipboardSyncClient.getDeviceId(this), "UTF-8")
+        } catch (_: Exception) { "" }
+        val inboxQuery = if (selfDevId.isNotEmpty()) "?device_id=$selfDevId" else ""
+        for (baseUrl in candidates) {
+            var msConn: HttpURLConnection? = null
+            try {
+                msConn = (URL("$baseUrl/api/v1/mobile-share/inbox$inboxQuery").openConnection() as HttpURLConnection).apply {
+                    requestMethod = "GET"
+                    connectTimeout = 6000
+                    readTimeout = 6000
+                    instanceFollowRedirects = false
+                    setRequestProperty("Authorization", "Bearer $token")
+                }
+                val code = msConn.responseCode
+                if (code in 200..299) {
+                    val body = msConn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+                    val obj = JSONObject(body)
+                    val arr = obj.optJSONArray("items")
+                    if (arr != null && arr.length() > 0) {
+                        // Process oldest -> newest so every unseen file auto-saves locally
+                        for (i in (arr.length() - 1) downTo 0) {
+                            val item = arr.optJSONObject(i) ?: continue
+                            handleIncomingMobileFile(baseUrl, token, item, forceDownload = false)
+                        }
+                    }
+                    break
+                }
+                if (code == 401 || code == 403) break
+            } catch (_: Exception) {
+            } finally {
+                msConn?.disconnect()
+            }
+        }
+    }
+
     private fun handleIncomingMobileFile(
         baseUrl: String,
         token: String,
@@ -1063,7 +1086,7 @@ class ClipboardSyncService : Service() {
             try { onComplete?.invoke() } catch (_: Throwable) {}
             return
         }
-        if (!forceDownload && transferId == ClipboardSyncClient.getLastMobileFileId(this)) {
+        if (!forceDownload && ClipboardSyncClient.hasSeenMobileFileId(this, transferId)) {
             try { onComplete?.invoke() } catch (_: Throwable) {}
             return
         }
