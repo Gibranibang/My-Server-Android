@@ -489,7 +489,8 @@ class ScrcpyHostInstance(
             lastVideoFrameMs == 0L
         if (!matchesUhid) return
         val ctx = appContext ?: ScrcpySessionManager.getSavedAppContext()
-        ScrcpySessionManager.markUhidDisabledForDevice(ctx)
+        ScrcpySessionManager.lastUhidError = errText.ifBlank { "UHID controller error on $activeMode" }.take(180)
+        ScrcpySessionManager.markUhidDisabledForDevice(ctx, activeMode)
         if (isMain && lastVideoFrameMs == 0L && !spec.skipUhidRetry) {
             shouldRetryWithoutUhid = true
         }
@@ -576,9 +577,18 @@ class ScrcpyHostInstance(
         activeScid = sessionScid
         val socketName = "scrcpy_$sessionScid"
         appContext = context.applicationContext
-        val probeUhid = !spec.skipUhidRetry &&
-            !ScrcpySessionManager.isUhidDisabledForDevice(context) &&
+        val uhidLockedForMode = ScrcpySessionManager.isUhidDisabledForDevice(context, execMode)
+        val probeNodeOk = if (!spec.skipUhidRetry && !uhidLockedForMode) {
             PrivilegedBridge.runShellCommand(execMode, "test -c /dev/uhid && exec 3<>/dev/uhid")
+        } else {
+            false
+        }
+        val probeUhid = !spec.skipUhidRetry && !uhidLockedForMode && probeNodeOk
+        if (probeUhid) {
+            ScrcpySessionManager.lastUhidError = ""
+        } else if (!spec.skipUhidRetry && !uhidLockedForMode && !probeNodeOk) {
+            ScrcpySessionManager.lastUhidError = "/dev/uhid unavailable or denied on $execMode"
+        }
 
         val isVirtual = spec.displayMode.equals("virtual", ignoreCase = true)
         val safeW = (spec.width.coerceIn(320, 1920) and 0xFFFE)
@@ -822,8 +832,13 @@ class ScrcpyHostInstance(
                 return
             }
 
-            // Initialize UHID external keyboard ONLY after video stream header is alive,
-            // so a broken /dev/uhid or SELinux rule can never mask or kill startup before frame 0.
+            // Suppress soft keyboard while a privileged stream session is active (even on inject_meta fallback),
+            // and initialize UHID external keyboard ONLY after video stream header is alive so a broken /dev/uhid
+            // or SELinux rule can never mask or kill startup before frame 0.
+            if ((activeMode == "shizuku" || activeMode == "root") && !softImeSuppressedForSession) {
+                softImeExecMode = activeMode
+                softImeSuppressedForSession = ScrcpySessionManager.acquireSoftKeyboardSuppression(activeMode)
+            }
             val ctlOut = pendingControlOut
             if (enableUhidKeyboard && ctlOut != null) {
                 try {
@@ -831,15 +846,13 @@ class ScrcpyHostInstance(
                     writeUhidCreateKeyboard(ctlOut)
                     uhidKeyboardActive = true
                     keyboardMode = "uhid"
-                    if (!softImeSuppressedForSession) {
-                        softImeExecMode = activeMode
-                        softImeSuppressedForSession = ScrcpySessionManager.acquireSoftKeyboardSuppression(activeMode)
-                    }
+                    ScrcpySessionManager.lastUhidError = ""
                     try { onChange() } catch (_: Throwable) {}
-                } catch (_: Throwable) {
+                } catch (t: Throwable) {
                     uhidKeyboardActive = false
                     uhidSentForSession = false
                     keyboardMode = "inject_meta"
+                    ScrcpySessionManager.lastUhidError = (t.message ?: t.javaClass.simpleName).take(180)
                 }
             }
 
@@ -1359,6 +1372,7 @@ object ScrcpySessionManager {
 
     private const val PREFS_NAME = "myserver_screen_host"
     private const val KEY_UHID_DISABLED_FP = "uhid_disabled_fingerprint"
+    private const val KEY_UHID_DISABLED_FP_PREFIX = "uhid_disabled_fingerprint_"
     private const val KEY_ALWAYS_ON = "host_always_on"
     private const val KEY_LAST_CONFIG_JSON = "host_last_config_json"
 
@@ -1384,8 +1398,13 @@ object ScrcpySessionManager {
     var lastStopReason: String = ""
         private set
 
+    private val uhidDisabledModes: MutableSet<String> = ConcurrentHashMap.newKeySet()
+
     @Volatile
     var uhidDisabledByCrash: Boolean = false
+
+    @Volatile
+    var lastUhidError: String = ""
 
     @Volatile
     var onStateChanged: (() -> Unit)? = null
@@ -1432,29 +1451,69 @@ object ScrcpySessionManager {
         }
     }
 
-    internal fun isUhidDisabledForDevice(context: Context): Boolean {
-        if (uhidDisabledByCrash) return true
+    private fun normalizeUhidExecMode(execMode: String): String {
+        val m = execMode.trim().lowercase()
+        return if (m == "root" || m == "shizuku") m else "default"
+    }
+
+    internal fun currentPreferredExecMode(): String {
+        return when {
+            PrivilegedBridge.isShizukuAuthorized() -> PrivilegedBridge.MODE_SHIZUKU
+            PrivilegedBridge.isRootAvailable() -> PrivilegedBridge.MODE_ROOT
+            else -> PrivilegedBridge.MODE_STANDARD
+        }
+    }
+
+    internal fun isUhidDisabledForDevice(context: Context, execMode: String = currentPreferredExecMode()): Boolean {
+        val normMode = normalizeUhidExecMode(execMode)
+        if (normMode == "default") return false
+        if (uhidDisabledModes.contains(normMode)) return true
         return try {
             val sp = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            val saved = sp.getString(KEY_UHID_DISABLED_FP, null)
+            val saved = sp.getString("$KEY_UHID_DISABLED_FP_PREFIX$normMode", null)
             val matches = !saved.isNullOrEmpty() && saved == android.os.Build.FINGERPRINT
-            if (matches) uhidDisabledByCrash = true
+            if (matches) {
+                uhidDisabledModes.add(normMode)
+                uhidDisabledByCrash = true
+            }
             matches
         } catch (_: Throwable) {
             false
         }
     }
 
-    internal fun markUhidDisabledForDevice(context: Context?) {
+    internal fun markUhidDisabledForDevice(context: Context?, execMode: String = currentPreferredExecMode()) {
+        val normMode = normalizeUhidExecMode(execMode)
+        if (normMode == "default") return
+        uhidDisabledModes.add(normMode)
         uhidDisabledByCrash = true
         if (context == null) return
         try {
             context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
                 .edit()
-                .putString(KEY_UHID_DISABLED_FP, android.os.Build.FINGERPRINT)
+                .putString("$KEY_UHID_DISABLED_FP_PREFIX$normMode", android.os.Build.FINGERPRINT)
                 .commit()
         } catch (_: Throwable) {
         }
+    }
+
+    internal fun resetUhidDisabled(context: Context?) {
+        uhidDisabledModes.clear()
+        uhidDisabledByCrash = false
+        lastUhidError = ""
+        uhidRetriedThisStart.set(false)
+        if (context != null) {
+            try {
+                context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                    .edit()
+                    .remove(KEY_UHID_DISABLED_FP)
+                    .remove("${KEY_UHID_DISABLED_FP_PREFIX}shizuku")
+                    .remove("${KEY_UHID_DISABLED_FP_PREFIX}root")
+                    .commit()
+            } catch (_: Throwable) {
+            }
+        }
+        notifyStateChanged()
     }
 
     internal fun acquireSoftKeyboardSuppression(execMode: String): Boolean {

@@ -754,10 +754,14 @@ class ClipboardSyncService : Service() {
                     }
                 }
                 if (wantMobShare) {
+                    val selfDevId = try {
+                        java.net.URLEncoder.encode(ClipboardSyncClient.getDeviceId(this@ClipboardSyncService), "UTF-8")
+                    } catch (_: Exception) { "" }
+                    val inboxQuery = if (selfDevId.isNotEmpty()) "?device_id=$selfDevId" else ""
                     for (baseUrl in candidates) {
                         var msConn: HttpURLConnection? = null
                         try {
-                            msConn = (URL("$baseUrl/api/v1/mobile-share/inbox").openConnection() as HttpURLConnection).apply {
+                            msConn = (URL("$baseUrl/api/v1/mobile-share/inbox$inboxQuery").openConnection() as HttpURLConnection).apply {
                                 requestMethod = "GET"
                                 connectTimeout = 6000
                                 readTimeout = 6000

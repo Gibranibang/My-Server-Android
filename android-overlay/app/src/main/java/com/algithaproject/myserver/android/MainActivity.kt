@@ -4996,6 +4996,11 @@ class MainActivity : TauriActivity() {
             activity.shareWithExternalApp(url = url, filename = filename, authToken = authToken)
         }
 
+        @JavascriptInterface
+        fun getDeviceName(): String {
+            return ClipboardSyncClient.getDeviceName()
+        }
+
         private fun emitApkToast(title: String, message: String, @Suppress("UNUSED_PARAMETER") variant: String = "ok") {
             val fullMsg = if (message.isNotBlank()) "$title: $message" else title
             android.util.Log.i("MyServerAPK", fullMsg)
@@ -5413,11 +5418,13 @@ class MainActivity : TauriActivity() {
                     put("audioStatus", ScrcpyShizukuHost.audioStatus)
                     put("controlStatus", ScrcpyShizukuHost.controlStatus)
                     put("keyboardMode", ScrcpyShizukuHost.keyboardMode)
+                    put("uhidDisabled", ScrcpySessionManager.isUhidDisabledForDevice(activity.applicationContext, engine.takeIf { it == "shizuku" || it == "root" } ?: ScrcpySessionManager.currentPreferredExecMode()))
+                    put("uhidError", ScrcpySessionManager.lastUhidError)
                     put("audioError", ScrcpyShizukuHost.audioError)
                     put("controlError", ScrcpyShizukuHost.controlError)
                     val stopRsn = ScrcpyShizukuHost.lastStopReason
                     val displayErr = ScrcpyShizukuHost.lastError.ifEmpty {
-                        if (!running && stopRsn.isNotEmpty() && stopRsn != "manual_stop" && stopRsn != "notification_stop") {
+                        if (!running && stopRsn.isNotEmpty() && stopRsn != "manual_stop" && stopRsn != "notification_stop" && stopRsn != "uhid_retry") {
                             "Stopped: $stopRsn"
                         } else {
                             ""
@@ -5526,6 +5533,37 @@ class MainActivity : TauriActivity() {
             } catch (_: Throwable) {
             }
             notifyScreenHostStatusChanged()
+        }
+
+        @JavascriptInterface
+        fun retryUhidKeyboard(): Boolean {
+            return try {
+                val appCtx = activity.applicationContext
+                ScrcpySessionManager.resetUhidDisabled(appCtx)
+                if (ScrcpyShizukuHost.isRunning() && ScrcpyShizukuHost.isTurboAvailable()) {
+                    val savedCfg = ScrcpySessionManager.getSavedHostConfigJson(appCtx)
+                    if (!savedCfg.isNullOrBlank()) {
+                        Thread({
+                            try {
+                                ScrcpySessionManager.stopStream(ScrcpySessionManager.MAIN_STREAM_ID, fromService = false, reason = "uhid_retry")
+                                Thread.sleep(220L)
+                                ScrcpyShizukuHost.onStateChanged = { notifyScreenHostStatusChanged() }
+                                ScrcpyShizukuHost.start(appCtx, savedCfg)
+                            } catch (_: Throwable) {
+                            } finally {
+                                notifyScreenHostStatusChanged()
+                            }
+                        }, "MyServer-ManualUhidRetry").apply {
+                            isDaemon = true
+                            start()
+                        }
+                    }
+                }
+                notifyScreenHostStatusChanged()
+                true
+            } catch (_: Throwable) {
+                false
+            }
         }
 
         @JavascriptInterface
@@ -7900,8 +7938,9 @@ class MainActivity : TauriActivity() {
                 ?: return JSONObject().put("ok", false).put("error", "Item not found").toString()
             val item = resolved.first
             val isOpenMode = mode.lowercase(Locale.ROOT) == "open"
+            val isMobileMode = mode.lowercase(Locale.ROOT) == "mobile"
             if (isOpenMode && item.isDirectory) {
-                return JSONObject().put("ok", false).put("error", "Use Share to Desktop for folders").toString()
+                return JSONObject().put("ok", false).put("error", "Use Send to Device for folders").toString()
             }
             val baseUrl = serverUrl.trim().trimEnd('/')
             val token = authToken.trim()
@@ -7923,6 +7962,57 @@ class MainActivity : TauriActivity() {
                         z
                     } else item
                     val uploadName = if (isFolderArchive) "${item.name}.zip" else item.name
+                    if (isMobileMode) {
+                        val boundary = "----MyServerMob${System.currentTimeMillis()}"
+                        val selfDevId = ClipboardSyncClient.getDeviceId(activity)
+                        val selfDevName = ClipboardSyncClient.getDeviceName()
+                        val targetDevId = deviceId.trim().let { if (it == "__mobile_inbox__") "" else it }
+                        var conn: HttpURLConnection? = null
+                        try {
+                            conn = (URL("$baseUrl/api/v1/mobile-share/upload").openConnection() as HttpURLConnection).apply {
+                                requestMethod = "POST"
+                                doOutput = true
+                                connectTimeout = 15000
+                                readTimeout = 120000
+                                setRequestProperty("Authorization", "Bearer $token")
+                                setRequestProperty("Content-Type", "multipart/form-data; boundary=$boundary")
+                                setChunkedStreamingMode(65536)
+                            }
+                            conn.outputStream.use { rawOut ->
+                                fun writeField(name: String, value: String) {
+                                    val part = "--$boundary\r\nContent-Disposition: form-data; name=\"$name\"\r\n\r\n$value\r\n"
+                                    rawOut.write(part.toByteArray(Charsets.UTF_8))
+                                }
+                                writeField("original_name", item.name)
+                                writeField("device_name", selfDevName)
+                                writeField("device_id", selfDevId)
+                                if (targetDevId.isNotEmpty()) writeField("target_device_id", targetDevId)
+                                if (isFolderArchive) writeField("is_folder_archive", "true")
+                                val safeName = uploadName.replace("\"", "_")
+                                val header = "--$boundary\r\nContent-Disposition: form-data; name=\"file\"; filename=\"$safeName\"\r\nContent-Type: application/octet-stream\r\n\r\n"
+                                rawOut.write(header.toByteArray(Charsets.UTF_8))
+                                uploadFile.inputStream().use { inp ->
+                                    val buf = ByteArray(65536)
+                                    while (true) {
+                                        val n = inp.read(buf)
+                                        if (n <= 0) break
+                                        rawOut.write(buf, 0, n)
+                                    }
+                                }
+                                rawOut.write("\r\n--$boundary--\r\n".toByteArray(Charsets.UTF_8))
+                                rawOut.flush()
+                            }
+                            val code = conn.responseCode
+                            if (code in 200..299) {
+                                ok = true
+                            } else {
+                                val errStr = try { conn.errorStream?.bufferedReader()?.use { it.readText() } ?: "" } catch (_: Exception) { "" }
+                                errMsg = try { JSONObject(errStr).optString("detail", "HTTP $code") } catch (_: Exception) { "HTTP $code" }
+                            }
+                        } finally {
+                            try { conn?.disconnect() } catch (_: Exception) {}
+                        }
+                    } else {
                     val qName = URLEncoder.encode(uploadName, "UTF-8")
                     val (upOk, upBody) = httpStreamUploadSingle(baseUrl, token, "/api/v1/storage/share-relay/upload?filename=$qName", uploadFile)
                     if (!upOk) throw IllegalStateException("Relay upload failed")
@@ -7958,6 +8048,7 @@ class MainActivity : TauriActivity() {
                     } finally {
                         try { conn?.disconnect() } catch (_: Exception) {}
                     }
+                    }
                 } catch (ex: Exception) {
                     errMsg = ex.message ?: "Relay failed"
                 } finally {
@@ -7971,7 +8062,7 @@ class MainActivity : TauriActivity() {
                 }.toString()
                 activity.runOnUiThread {
                     val toastTxt = if (ok) {
-                        if (isOpenMode) "Opening ${item.name} on Desktop..." else "Sent ${item.name} to Desktop"
+                        if (isOpenMode) "Opening ${item.name} on Desktop..." else if (isMobileMode) "Sent ${item.name} to phone" else "Sent ${item.name} to device"
                     } else {
                         "Failed: $errMsg"
                     }
