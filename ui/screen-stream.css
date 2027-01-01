@@ -186,8 +186,8 @@ html[data-theme="dark"] #screenStreamView .hero-pill {
   }
 
   #screenStreamView .hero-title {
-    font-size: 18px;
-    letter-spacing: -0.03em;
+    font-size: 15px;
+    letter-spacing: -0.04em;
   }
 
   #screenStreamView .ss-count-pill {

@@ -656,34 +656,45 @@ class ScrcpyHostInstance(
             try { oldControlSock?.close() } catch (_: Throwable) {}
             try { oldAudioSock?.close() } catch (_: Throwable) {}
             try { oldVideoSock?.close() } catch (_: Throwable) {}
-            try { oldProc?.destroyForcibly() } catch (_: Throwable) {}
-
-            // Wait so AudioFlinger releases REMOTE_SUBMIX cleanly before respawning.
+            // Graceful stop before respawn so AudioFlinger / binder / app_process64 release cleanly.
+            if (oldScid.isNotEmpty()) {
+                try {
+                    PrivilegedBridge.runShellCommand(execMode, "pkill -TERM -f '[s]cid=$oldScid' || true")
+                } catch (_: Throwable) {
+                }
+            }
             val exited = if (oldProc != null) {
-                try { oldProc.waitFor(500L, TimeUnit.MILLISECONDS) } catch (_: Throwable) { false }
+                try { oldProc.waitFor(700L, TimeUnit.MILLISECONDS) } catch (_: Throwable) { false }
             } else {
                 true
             }
-            if (!exited && oldScid.isNotEmpty()) {
-                try {
-                    PrivilegedBridge.runShellCommand(execMode, "pkill -f '[s]cid=$oldScid' || true")
-                } catch (_: Throwable) {
+            if (!exited) {
+                try { oldProc?.destroyForcibly() } catch (_: Throwable) {}
+                if (oldScid.isNotEmpty()) {
+                    try {
+                        PrivilegedBridge.runShellCommand(execMode, "pkill -KILL -f '[s]cid=$oldScid' || true")
+                    } catch (_: Throwable) {
+                    }
                 }
-                SystemClock.sleep(150L)
             }
+            SystemClock.sleep(250L)
             try {
-                oldReader?.join(120L)
-                oldStdout?.join(80L)
-                oldAudio?.join(120L)
-                oldCtlIn?.join(80L)
-                oldInput?.join(120L)
+                oldReader?.join(150L)
+                oldStdout?.join(100L)
+                oldAudio?.join(150L)
+                oldCtlIn?.join(100L)
+                oldInput?.join(150L)
             } catch (_: Throwable) {
             }
+
+            // Ensure staged scrcpy-server jar still exists and is readable before spawning a new app_process.
+            val verifiedJar = ScrcpySessionManager.ensureServerJarPresent(ctx, execMode, jarPath) ?: jarPath
+            currentServerPath = verifiedJar
 
             val ok = launchServerProcessLocked(
                 context = ctx,
                 execMode = execMode,
-                serverPath = jarPath,
+                serverPath = verifiedJar,
                 withAudio = withAudio,
                 resetRuntimeFlags = false
             )
@@ -938,25 +949,59 @@ class ScrcpyHostInstance(
                         summary.contains("SIGABRT", ignoreCase = true)
                     if (isAbortExit && (execMode == PrivilegedBridge.MODE_ROOT || execMode == PrivilegedBridge.MODE_SHIZUKU)) {
                         try {
+                            val jarDiag = PrivilegedBridge.runShellCommandOutput(
+                                execMode,
+                                "ls -la '$serverPath' 2>&1; ps -ef 2>/dev/null | grep '[s]crcpy' || true"
+                            ).orEmpty().trim()
+                            if (jarDiag.isNotEmpty()) {
+                                jarDiag.lineSequence().take(6).forEach { ln ->
+                                    ScrcpySessionManager.appendLog("diag:$streamId", ln.trim().take(260))
+                                }
+                            }
                             val rawCrash = PrivilegedBridge.runShellCommandOutput(
                                 execMode,
-                                "logcat -d -b crash -t 45 2>/dev/null || true"
+                                "logcat -d -b crash -t 90 2>/dev/null || true"
                             ).orEmpty()
                             val crashLines = rawCrash.lineSequence()
                                 .map { it.trim() }
                                 .filter { it.isNotEmpty() }
                                 .toList()
-                            crashLines.takeLast(18).forEach { ln ->
-                                ScrcpySessionManager.appendLog("crash:$streamId", ln.take(280))
-                            }
-                            crashDetail = crashLines.firstOrNull {
+                            // Prioritize Abort message / exception cause over register dumps & generic signal 6 lines.
+                            val abortLines = crashLines.filter {
                                 it.contains("Abort message:", ignoreCase = true) ||
+                                    it.contains("No pending exception", ignoreCase = true) ||
                                     it.contains("FATAL EXCEPTION", ignoreCase = true) ||
-                                    it.contains("signal 6", ignoreCase = true) ||
+                                    it.contains("Check failed", ignoreCase = true) ||
+                                    it.contains("Cmdline:", ignoreCase = true) ||
+                                    it.contains("Caused by:", ignoreCase = true) ||
                                     it.contains("UnsupportedOperationException", ignoreCase = true) ||
                                     it.contains("IllegalStateException", ignoreCase = true) ||
-                                    it.contains("SecurityException", ignoreCase = true)
-                            }.orEmpty().take(220)
+                                    it.contains("SecurityException", ignoreCase = true) ||
+                                    it.contains("ClassNotFoundException", ignoreCase = true) ||
+                                    it.contains("NoClassDefFoundError", ignoreCase = true)
+                            }
+                            abortLines.takeLast(10).forEach { ln ->
+                                ScrcpySessionManager.appendLog("crash:$streamId", ln.take(360))
+                            }
+                            val backtraceLines = crashLines.filter {
+                                it.contains("backtrace:", ignoreCase = true) ||
+                                    it.contains("#0") ||
+                                    it.contains("Fatal signal", ignoreCase = true)
+                            }
+                            backtraceLines.takeLast(8).forEach { ln ->
+                                ScrcpySessionManager.appendLog("bt:$streamId", ln.take(260))
+                            }
+                            crashDetail = abortLines.lastOrNull {
+                                it.contains("Abort message:", ignoreCase = true) ||
+                                    it.contains("No pending exception", ignoreCase = true) ||
+                                    it.contains("FATAL EXCEPTION", ignoreCase = true) ||
+                                    it.contains("Check failed", ignoreCase = true) ||
+                                    it.contains("Caused by:", ignoreCase = true) ||
+                                    it.contains("Exception", ignoreCase = true) ||
+                                    it.contains("Error", ignoreCase = true)
+                            }.orEmpty().ifEmpty {
+                                crashLines.lastOrNull { it.contains("Fatal signal", ignoreCase = true) }.orEmpty()
+                            }.take(240)
                         } catch (_: Throwable) {
                         }
                     }
@@ -984,13 +1029,15 @@ class ScrcpyHostInstance(
                             audioFallbackPending = true
                             Thread({
                                 try {
-                                    SystemClock.sleep(150L)
+                                    SystemClock.sleep(800L)
+                                    val restagedJar = ScrcpySessionManager.ensureServerJarPresent(fallbackCtx, execMode, serverPath) ?: serverPath
                                     val ok = synchronized(serverSwapLock) {
                                         if (!running.get() || instanceRunId.get() != myRunId) return@synchronized false
+                                        currentServerPath = restagedJar
                                         launchServerProcessLocked(
                                             context = fallbackCtx,
                                             execMode = execMode,
-                                            serverPath = serverPath,
+                                            serverPath = restagedJar,
                                             withAudio = false,
                                             resetRuntimeFlags = false
                                         )
@@ -2013,6 +2060,15 @@ object ScrcpySessionManager {
         } finally {
             try { proc?.destroy() } catch (_: Throwable) {}
         }
+    }
+
+    @Synchronized
+    internal fun ensureServerJarPresent(context: Context, execMode: String, currentPath: String): String? {
+        if (currentPath.isNotBlank() && PrivilegedBridge.runShellCommand(execMode, "test -r '$currentPath'")) {
+            return currentPath
+        }
+        appendLog("jar", "missing or unreadable ($currentPath), re-staging")
+        return extractAndVerifyServerJar(context, execMode)
     }
 
     @Synchronized
