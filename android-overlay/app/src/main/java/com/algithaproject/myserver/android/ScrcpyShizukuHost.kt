@@ -746,8 +746,14 @@ class ScrcpyHostInstance(
 
         val sessionScid = ScrcpySessionManager.generateScidHex()
         activeScid = sessionScid
+        val effectiveServerPath = ScrcpySessionManager.stageUniqueServerJar(context, execMode, sessionScid)
+        if (effectiveServerPath.isNullOrBlank()) {
+            lastError = ScrcpySessionManager.lastError.ifEmpty { "Failed to stage scrcpy-server jar for $sessionScid" }
+            ScrcpySessionManager.appendLog("jar:$streamId", lastError)
+            return false
+        }
         currentServerAudio = withAudio
-        currentServerPath = serverPath
+        currentServerPath = effectiveServerPath
         val socketName = "scrcpy_$sessionScid"
         val uhidLockedForMode = ScrcpySessionManager.isUhidDisabledForDevice(context, execMode)
         var rootUhidGid: Int? = null
@@ -807,7 +813,7 @@ class ScrcpyHostInstance(
         }
 
         val cmd = buildString {
-            append("CLASSPATH=").append(serverPath)
+            append("CLASSPATH=").append(effectiveServerPath)
             append(" app_process / com.genymobile.scrcpy.Server ").append(ScrcpyShizukuHost.SCRCPY_VERSION)
             append(" tunnel_forward=true")
             append(" audio=").append(if (withAudio) "true" else "false")
@@ -857,6 +863,7 @@ class ScrcpyHostInstance(
             suppGroupGids = suppGroupsArg
         )
         if (proc == null) {
+            try { PrivilegedBridge.runShellCommand(execMode, "rm -f '$effectiveServerPath'") } catch (_: Throwable) {}
             lastError = "Failed to spawn scrcpy-server via $execMode ($streamId)"
             ScrcpySessionManager.appendLog("launch:$streamId", lastError)
             running.set(false)
@@ -951,7 +958,7 @@ class ScrcpyHostInstance(
                         try {
                             val jarDiag = PrivilegedBridge.runShellCommandOutput(
                                 execMode,
-                                "ls -la '$serverPath' 2>&1; ps -ef 2>/dev/null | grep '[s]crcpy' || true"
+                                "ls -la '$effectiveServerPath' 2>&1; ps -ef 2>/dev/null | grep '[s]crcpy' || true"
                             ).orEmpty().trim()
                             if (jarDiag.isNotEmpty()) {
                                 jarDiag.lineSequence().take(6).forEach { ln ->
@@ -1015,29 +1022,31 @@ class ScrcpyHostInstance(
                         lastError = finalSummary
                     }
                     maybeMarkUhidFailureAndRetry(finalSummary)
+                    val isMissingJarCrash = finalSummary.contains("ClassNotFoundException", ignoreCase = true) ||
+                        finalSummary.contains("No such file or directory", ignoreCase = true)
                     if (isMain && withAudio && !audioDisabledAfterCrash && running.get() && instanceRunId.get() == myRunId &&
                         (isAbortExit || lastVideoFrameMs == 0L)
                     ) {
-                        audioDisabledAfterCrash = true
+                        if (!isMissingJarCrash) {
+                            audioDisabledAfterCrash = true
+                        }
                         audioStatus = "error"
                         audioError = "Audio failed ($finalSummary). Running video-only; see Logs.".take(220)
                         lastError = ""
-                        ScrcpySessionManager.appendLog("audio:$streamId", "auto-fallback to audio=false after crash ($finalSummary)")
+                        ScrcpySessionManager.appendLog("audio:$streamId", "auto-fallback to audio=false after crash (missingJar=$isMissingJarCrash): $finalSummary")
                         val fallbackCtx = appContext ?: ScrcpySessionManager.getSavedAppContext()
                         if (fallbackCtx != null) {
                             skippingStopForFallback = true
                             audioFallbackPending = true
                             Thread({
                                 try {
-                                    SystemClock.sleep(800L)
-                                    val restagedJar = ScrcpySessionManager.ensureServerJarPresent(fallbackCtx, execMode, serverPath) ?: serverPath
+                                    SystemClock.sleep(400L)
                                     val ok = synchronized(serverSwapLock) {
                                         if (!running.get() || instanceRunId.get() != myRunId) return@synchronized false
-                                        currentServerPath = restagedJar
                                         launchServerProcessLocked(
                                             context = fallbackCtx,
                                             execMode = execMode,
-                                            serverPath = restagedJar,
+                                            serverPath = effectiveServerPath,
                                             withAudio = false,
                                             resetRuntimeFlags = false
                                         )
@@ -2063,19 +2072,12 @@ object ScrcpySessionManager {
     }
 
     @Synchronized
-    internal fun ensureServerJarPresent(context: Context, execMode: String, currentPath: String): String? {
-        if (currentPath.isNotBlank() && PrivilegedBridge.runShellCommand(execMode, "test -r '$currentPath'")) {
-            return currentPath
-        }
-        appendLog("jar", "missing or unreadable ($currentPath), re-staging")
-        return extractAndVerifyServerJar(context, execMode)
-    }
-
-    @Synchronized
-    private fun extractAndVerifyServerJar(context: Context, execMode: String): String? {
+    internal fun ensureCachedServerJar(context: Context): File? {
         return try {
             val cacheFile = File(context.codeCacheDir, "scrcpy-server-v${ScrcpyShizukuHost.SCRCPY_VERSION}.jar")
-            if (cacheFile.exists()) {
+            if (cacheFile.exists() && cacheFile.length() > 0L) {
+                val ok = sha256FileHex(cacheFile).equals(ScrcpyShizukuHost.SCRCPY_SERVER_SHA256, ignoreCase = true)
+                if (ok) return cacheFile
                 try { cacheFile.setWritable(true, true) } catch (_: Throwable) {}
             }
             context.assets.open(ScrcpyShizukuHost.SCRCPY_ASSET_NAME).use { input ->
@@ -2083,27 +2085,49 @@ object ScrcpySessionManager {
                     input.copyTo(output)
                 }
             }
-            val digest = MessageDigest.getInstance("SHA-256")
-            cacheFile.inputStream().use { stream ->
-                val buf = ByteArray(16 * 1024)
-                while (true) {
-                    val n = stream.read(buf)
-                    if (n <= 0) break
-                    digest.update(buf, 0, n)
-                }
-            }
-            val actualHex = digest.digest().joinToString("") { "%02x".format(it) }
+            val actualHex = sha256FileHex(cacheFile)
             if (!actualHex.equals(ScrcpyShizukuHost.SCRCPY_SERVER_SHA256, ignoreCase = true)) {
                 cacheFile.delete()
                 lastError = "scrcpy-server SHA-256 mismatch"
                 return null
             }
-            val tmpPath = "/data/local/tmp/myserver-scrcpy-server-v${ScrcpyShizukuHost.SCRCPY_VERSION}.jar"
             try {
                 cacheFile.setReadable(true, false)
                 cacheFile.setWritable(false, false)
             } catch (_: Throwable) {
             }
+            cacheFile
+        } catch (t: Throwable) {
+            lastError = "extract scrcpy-server failed: ${t.message ?: t.javaClass.simpleName}"
+            null
+        }
+    }
+
+    private fun sha256FileHex(file: File): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        file.inputStream().use { stream ->
+            val buf = ByteArray(16 * 1024)
+            while (true) {
+                val n = stream.read(buf)
+                if (n <= 0) break
+                digest.update(buf, 0, n)
+            }
+        }
+        return digest.digest().joinToString("") { "%02x".format(it) }
+    }
+
+    /**
+     * Stages a unique per-launch jar `/data/local/tmp/myserver-scrcpy-server-v5.2-<scid>.jar`
+     * because `scrcpy-server v5.2` unlinks its own classpath jar during startup (`CleanUp.unlinkSelf`).
+     * Sharing a single filename across `main` and virtual `app_*` launches caused
+     * `ClassNotFoundException: com.genymobile.scrcpy.Server` (SIGABRT exit 134).
+     */
+    @Synchronized
+    internal fun stageUniqueServerJar(context: Context, execMode: String, scid: String): String? {
+        return try {
+            val cacheFile = ensureCachedServerJar(context) ?: return null
+            val safeScid = scid.replace(Regex("[^0-9a-fA-F]"), "").take(12).ifEmpty { generateScidHex() }
+            val tmpPath = "/data/local/tmp/myserver-scrcpy-server-v${ScrcpyShizukuHost.SCRCPY_VERSION}-$safeScid.jar"
             val pipedOk = writeJarViaPrivilegedStdin(execMode, cacheFile, tmpPath)
             val copiedOk = pipedOk || PrivilegedBridge.runShellCommand(
                 execMode,
@@ -2122,9 +2146,19 @@ object ScrcpySessionManager {
                 null
             }
         } catch (t: Throwable) {
-            lastError = "extract scrcpy-server failed: ${t.message ?: t.javaClass.simpleName}"
+            lastError = "stage scrcpy-server failed: ${t.message ?: t.javaClass.simpleName}"
             null
         }
+    }
+
+    @Synchronized
+    internal fun ensureServerJarPresent(context: Context, execMode: String, currentPath: String): String? {
+        return ensureCachedServerJar(context)?.absolutePath ?: currentPath.takeIf { it.isNotBlank() }
+    }
+
+    @Synchronized
+    private fun extractAndVerifyServerJar(context: Context, execMode: String): String? {
+        return ensureCachedServerJar(context)?.absolutePath
     }
 
     fun isAudioDemandActive(): Boolean = lastAudioDemand
