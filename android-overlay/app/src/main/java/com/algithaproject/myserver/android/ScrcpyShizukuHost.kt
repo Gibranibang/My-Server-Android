@@ -200,6 +200,10 @@ class ScrcpyHostInstance(
     @Volatile
     private var currentServerAudio: Boolean = false
     @Volatile
+    private var audioDisabledAfterCrash: Boolean = false
+    @Volatile
+    private var audioFallbackPending: Boolean = false
+    @Volatile
     private var currentServerPath: String = ""
     private val running = AtomicBoolean(false)
     private val instanceRunId = AtomicLong(0L)
@@ -571,6 +575,8 @@ class ScrcpyHostInstance(
                 return false
             }
             appContext = context.applicationContext
+            audioDisabledAfterCrash = false
+            audioFallbackPending = false
             // Main starts with audio=false when zero viewers are connected so the phone
             // speaker stays free during idle / Always-On; swaps to audio=true once a viewer
             // connects (using the exact proven scrcpy-server command).
@@ -595,6 +601,10 @@ class ScrcpyHostInstance(
         if (!isMain) return false
         synchronized(serverSwapLock) {
             if (!running.get()) return false
+            if (withAudio && audioDisabledAfterCrash) {
+                ScrcpySessionManager.appendLog("audio:$streamId", "skip audio=true (disabled after prior crash this run)")
+                return false
+            }
             if (currentServerAudio == withAudio) return true
             ScrcpySessionManager.appendLog("audio:$streamId", "swap audio=$withAudio mode=$activeMode oldScid=$activeScid")
             val ctx = appContext ?: ScrcpySessionManager.getSavedAppContext() ?: return false
@@ -648,9 +658,9 @@ class ScrcpyHostInstance(
             try { oldVideoSock?.close() } catch (_: Throwable) {}
             try { oldProc?.destroyForcibly() } catch (_: Throwable) {}
 
-            // Wait briefly so AudioFlinger releases REMOTE_SUBMIX cleanly before respawning.
+            // Wait so AudioFlinger releases REMOTE_SUBMIX cleanly before respawning.
             val exited = if (oldProc != null) {
-                try { oldProc.waitFor(250L, TimeUnit.MILLISECONDS) } catch (_: Throwable) { false }
+                try { oldProc.waitFor(500L, TimeUnit.MILLISECONDS) } catch (_: Throwable) { false }
             } else {
                 true
             }
@@ -659,7 +669,7 @@ class ScrcpyHostInstance(
                     PrivilegedBridge.runShellCommand(execMode, "pkill -f '[s]cid=$oldScid' || true")
                 } catch (_: Throwable) {
                 }
-                SystemClock.sleep(80L)
+                SystemClock.sleep(150L)
             }
             try {
                 oldReader?.join(120L)
@@ -700,6 +710,7 @@ class ScrcpyHostInstance(
         withAudio: Boolean,
         resetRuntimeFlags: Boolean
     ): Boolean {
+        audioFallbackPending = false
         lastError = ""
         if (resetRuntimeFlags) {
             lastStopReason = ""
@@ -729,18 +740,21 @@ class ScrcpyHostInstance(
         val socketName = "scrcpy_$sessionScid"
         val uhidLockedForMode = ScrcpySessionManager.isUhidDisabledForDevice(context, execMode)
         var rootUhidGid: Int? = null
+        var rootSuppGroups: List<Int> = emptyList()
         var rootUhidReason = ""
         val probeNodeOk = if (!spec.skipUhidRetry && !uhidLockedForMode) {
             if (execMode == PrivilegedBridge.MODE_ROOT) {
                 // Avoid false-positive `exec 3<>/dev/uhid` as uid=0: scrcpy-server calls Os.setuid(2000)
-                // on startup, so root keeps /dev/uhid access only when launched with supplementary group `uhid`.
+                // on startup, so root keeps /dev/uhid access only when launched with supplementary group `uhid`
+                // while preserving standard Android groups (shell/audio/input/log/inet/graphics/readproc).
                 val gid = PrivilegedBridge.resolveUhidGid(execMode)
+                val resolvedGroups = if (gid != null) PrivilegedBridge.resolveRootSuppGroups(gid) else emptyList()
                 when {
                     gid == null -> {
                         rootUhidReason = "Could not resolve /dev/uhid group GID on root"
                         false
                     }
-                    !PrivilegedBridge.supportsRootSuppGroup(gid) -> {
+                    resolvedGroups.isEmpty() -> {
                         rootUhidReason = "su does not support -G $gid (uhid supplementary group)"
                         false
                     }
@@ -750,6 +764,7 @@ class ScrcpyHostInstance(
                     }
                     else -> {
                         rootUhidGid = gid
+                        rootSuppGroups = resolvedGroups
                         true
                     }
                 }
@@ -767,7 +782,7 @@ class ScrcpyHostInstance(
         }
         ScrcpySessionManager.appendLog(
             "launch:$streamId",
-            "mode=$execMode display=${spec.displayMode} audio=$withAudio scid=$sessionScid uhidLocked=$uhidLockedForMode probeUhid=$probeUhid suppGid=$rootUhidGid uhidErr=${ScrcpySessionManager.lastUhidError}"
+            "mode=$execMode display=${spec.displayMode} audio=$withAudio scid=$sessionScid uhidLocked=$uhidLockedForMode probeUhid=$probeUhid suppGid=$rootUhidGid suppGroups=${rootSuppGroups.joinToString(",")} uhidErr=${ScrcpySessionManager.lastUhidError}"
         )
 
         val isVirtual = spec.displayMode.equals("virtual", ignoreCase = true)
@@ -822,11 +837,13 @@ class ScrcpyHostInstance(
         try { onChange() } catch (_: Throwable) {}
 
         val suppGidArg = if (probeUhid && execMode == PrivilegedBridge.MODE_ROOT) rootUhidGid else null
-        ScrcpySessionManager.appendLog("cmd:$streamId", "suppGid=$suppGidArg $cmd")
+        val suppGroupsArg = if (probeUhid && execMode == PrivilegedBridge.MODE_ROOT) rootSuppGroups else null
+        ScrcpySessionManager.appendLog("cmd:$streamId", "suppGid=$suppGidArg suppGroups=${suppGroupsArg?.joinToString(",") ?: ""} $cmd")
         val proc = PrivilegedBridge.spawnPrivilegedProcess(
             execMode,
             cmd,
-            suppGroupGid = suppGidArg
+            suppGroupGid = suppGidArg,
+            suppGroupGids = suppGroupsArg
         )
         if (proc == null) {
             lastError = "Failed to spawn scrcpy-server via $execMode ($streamId)"
@@ -867,6 +884,7 @@ class ScrcpyHostInstance(
 
         val myLatch = procDoneLatch
         Thread({
+            var skippingStopForFallback = false
             try {
                 val errOut = proc.errorStream.bufferedReader().readText().trim()
                 val code = proc.waitFor()
@@ -914,10 +932,83 @@ class ScrcpyHostInstance(
                     }
                     procStderrSummary = summary
                     ScrcpySessionManager.appendLog("exit:$streamId", "code=$code summary=$summary")
-                    if (running.get()) {
-                        lastError = summary
+                    var crashDetail = ""
+                    val isAbortExit = code == 134 || code == 139 ||
+                        summary.contains("Aborted", ignoreCase = true) ||
+                        summary.contains("SIGABRT", ignoreCase = true)
+                    if (isAbortExit && (execMode == PrivilegedBridge.MODE_ROOT || execMode == PrivilegedBridge.MODE_SHIZUKU)) {
+                        try {
+                            val rawCrash = PrivilegedBridge.runShellCommandOutput(
+                                execMode,
+                                "logcat -d -b crash -t 45 2>/dev/null || true"
+                            ).orEmpty()
+                            val crashLines = rawCrash.lineSequence()
+                                .map { it.trim() }
+                                .filter { it.isNotEmpty() }
+                                .toList()
+                            crashLines.takeLast(18).forEach { ln ->
+                                ScrcpySessionManager.appendLog("crash:$streamId", ln.take(280))
+                            }
+                            crashDetail = crashLines.firstOrNull {
+                                it.contains("Abort message:", ignoreCase = true) ||
+                                    it.contains("FATAL EXCEPTION", ignoreCase = true) ||
+                                    it.contains("signal 6", ignoreCase = true) ||
+                                    it.contains("UnsupportedOperationException", ignoreCase = true) ||
+                                    it.contains("IllegalStateException", ignoreCase = true) ||
+                                    it.contains("SecurityException", ignoreCase = true)
+                            }.orEmpty().take(220)
+                        } catch (_: Throwable) {
+                        }
                     }
-                    maybeMarkUhidFailureAndRetry(summary)
+                    val finalSummary = if (crashDetail.isNotEmpty() && !summary.contains(crashDetail)) {
+                        "$summary | $crashDetail".take(260)
+                    } else {
+                        summary
+                    }
+                    procStderrSummary = finalSummary
+                    if (running.get()) {
+                        lastError = finalSummary
+                    }
+                    maybeMarkUhidFailureAndRetry(finalSummary)
+                    if (isMain && withAudio && !audioDisabledAfterCrash && running.get() && instanceRunId.get() == myRunId &&
+                        (isAbortExit || lastVideoFrameMs == 0L)
+                    ) {
+                        audioDisabledAfterCrash = true
+                        audioStatus = "error"
+                        audioError = "Audio failed ($finalSummary). Running video-only; see Logs.".take(220)
+                        lastError = ""
+                        ScrcpySessionManager.appendLog("audio:$streamId", "auto-fallback to audio=false after crash ($finalSummary)")
+                        val fallbackCtx = appContext ?: ScrcpySessionManager.getSavedAppContext()
+                        if (fallbackCtx != null) {
+                            skippingStopForFallback = true
+                            audioFallbackPending = true
+                            Thread({
+                                try {
+                                    SystemClock.sleep(150L)
+                                    val ok = synchronized(serverSwapLock) {
+                                        if (!running.get() || instanceRunId.get() != myRunId) return@synchronized false
+                                        launchServerProcessLocked(
+                                            context = fallbackCtx,
+                                            execMode = execMode,
+                                            serverPath = serverPath,
+                                            withAudio = false,
+                                            resetRuntimeFlags = false
+                                        )
+                                    }
+                                    if (!ok && running.get()) {
+                                        stop("audio_fallback_failed")
+                                    } else {
+                                        try { onChange() } catch (_: Throwable) {}
+                                    }
+                                } catch (_: Throwable) {
+                                    if (running.get()) stop("audio_fallback_err")
+                                }
+                            }, "MyServer-AudioFallback-$streamId").apply {
+                                isDaemon = true
+                                start()
+                            }
+                        }
+                    }
                 }
             } catch (t: Throwable) {
                 if (instanceRunId.get() == myRunId) {
@@ -929,7 +1020,7 @@ class ScrcpyHostInstance(
                 }
             } finally {
                 myLatch.countDown()
-                if (running.get() && instanceRunId.get() == myRunId) {
+                if (!skippingStopForFallback && running.get() && instanceRunId.get() == myRunId) {
                     stop("scrcpy_proc_exit")
                 }
             }
@@ -1124,7 +1215,7 @@ class ScrcpyHostInstance(
                 }
             }
         } finally {
-            if (running.get() && instanceRunId.get() == myRunId) stop("video_stream_closed")
+            if (!audioFallbackPending && running.get() && instanceRunId.get() == myRunId) stop("video_stream_closed")
         }
     }
 

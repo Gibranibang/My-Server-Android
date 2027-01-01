@@ -146,16 +146,41 @@ object PrivilegedBridge {
     }
 
     /**
-     * Verifies `su` accepts numeric `-g 0 -G 0 -G <gid>` and preserves `<gid>` in `groups`
-     * (KernelSU `su.rs` parses `-g`/`-G` strictly as `u32`).
+     * Verifies `su` accepts numeric `-g 0 -G ...` flags and preserves `<gid>` in `groups`
+     * (KernelSU `su.rs` parses `-g`/`-G` strictly as `u32`). Returns the verified group list
+     * preserving standard Android groups (shell/audio/input/log/inet/graphics/readproc) alongside
+     * `uhid`, or empty list if unsupported.
      */
+    fun resolveRootSuppGroups(uhidGid: Int): List<Int> {
+        if (uhidGid <= 0) return emptyList()
+        val fullCandidates = linkedSetOf(0, 1003, 1004, 1005, 1007, 1015, 2000, 3003, 3009, uhidGid).toList()
+        if (verifyRootSuppGroups(fullCandidates, uhidGid)) return fullCandidates
+        val minimal = linkedSetOf(0, 1005, 2000, uhidGid).toList()
+        if (verifyRootSuppGroups(minimal, uhidGid)) return minimal
+        val bare = linkedSetOf(0, uhidGid).toList()
+        if (verifyRootSuppGroups(bare, uhidGid)) return bare
+        return emptyList()
+    }
+
     fun supportsRootSuppGroup(gid: Int): Boolean {
-        if (gid <= 0) return false
+        return resolveRootSuppGroups(gid).contains(gid)
+    }
+
+    private fun verifyRootSuppGroups(groups: List<Int>, requiredGid: Int): Boolean {
+        if (requiredGid <= 0 || groups.isEmpty()) return false
         var proc: Process? = null
         return try {
-            proc = Runtime.getRuntime().exec(
-                arrayOf("su", "-g", "0", "-G", "0", "-G", gid.toString(), "-c", "id -G")
-            )
+            val args = ArrayList<String>(3 + groups.size * 2 + 2)
+            args.add("su")
+            args.add("-g")
+            args.add("0")
+            for (g in groups) {
+                args.add("-G")
+                args.add(g.toString())
+            }
+            args.add("-c")
+            args.add("id -G")
+            proc = Runtime.getRuntime().exec(args.toTypedArray())
             drainStreamAsync(proc.errorStream, "MyServer-RootGrpErr")
             val outRef = java.util.concurrent.atomic.AtomicReference("")
             val p = proc
@@ -175,7 +200,7 @@ object PrivilegedBridge {
                 false
             } else {
                 reader.join(500L)
-                val target = gid.toString()
+                val target = requiredGid.toString()
                 p.exitValue() == 0 && outRef.get().trim().split(Regex("\\s+")).contains(target)
             }
         } catch (_: Throwable) {
@@ -188,14 +213,34 @@ object PrivilegedBridge {
     /**
      * Spawns a long-running privileged daemon (such as scrcpy-server) WITHOUT a 5-second timeout.
      * Caller owns the returned Process and must call destroyForcibly() when stopping.
-     * When `mode == MODE_ROOT` and `suppGroupGid` is supplied, preserves primary GID 0 while
-     * adding `suppGroupGid` as a supplementary group (survives `Os.setuid(2000)` in scrcpy-server).
+     * When `mode == MODE_ROOT` and `suppGroupGids` (or `suppGroupGid`) is supplied, preserves
+     * primary GID 0 while keeping Android supplementary groups + `uhid` (survives `Os.setuid(2000)`).
      */
-    fun spawnPrivilegedProcess(mode: String, cmd: String, suppGroupGid: Int? = null): Process? {
+    fun spawnPrivilegedProcess(
+        mode: String,
+        cmd: String,
+        suppGroupGid: Int? = null,
+        suppGroupGids: List<Int>? = null
+    ): Process? {
         return when (mode) {
             MODE_ROOT -> try {
-                val args = if (suppGroupGid != null && suppGroupGid > 0) {
-                    arrayOf("su", "-g", "0", "-G", "0", "-G", suppGroupGid.toString(), "-c", cmd)
+                val gids = when {
+                    !suppGroupGids.isNullOrEmpty() -> suppGroupGids.filter { it >= 0 }.distinct()
+                    suppGroupGid != null && suppGroupGid > 0 -> listOf(0, suppGroupGid).distinct()
+                    else -> emptyList()
+                }
+                val args = if (gids.isNotEmpty()) {
+                    ArrayList<String>(3 + gids.size * 2 + 2).apply {
+                        add("su")
+                        add("-g")
+                        add("0")
+                        for (g in gids) {
+                            add("-G")
+                            add(g.toString())
+                        }
+                        add("-c")
+                        add(cmd)
+                    }.toTypedArray()
                 } else {
                     arrayOf("su", "-c", cmd)
                 }
