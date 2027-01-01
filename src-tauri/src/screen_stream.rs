@@ -3154,6 +3154,7 @@ struct ActiveHostRtc {
     privacy_paused: bool,
     connected: bool,
     dtls_connected: bool,
+    ever_connected: bool,
     needs_keyframe_resend: bool,
     has_sent_first_frame: bool,
     last_video_sent_at: Instant,
@@ -3219,6 +3220,7 @@ impl ActiveHostRtc {
                 privacy_paused: false,
                 connected: false,
                 dtls_connected: false,
+                ever_connected: false,
                 needs_keyframe_resend: true,
                 has_sent_first_frame: false,
                 last_video_sent_at: now,
@@ -3248,6 +3250,7 @@ impl ActiveHostRtc {
                 }
                 Ok(Output::Event(ev)) => match ev {
                     Event::Connected => {
+                        self.ever_connected = true;
                         self.connected = true;
                         self.dtls_connected = true;
                         self.needs_keyframe_resend = true;
@@ -3267,6 +3270,9 @@ impl ActiveHostRtc {
                     Event::IceConnectionStateChange(st) => match st {
                         IceConnectionState::Connected | IceConnectionState::Completed => {
                             self.connected = true;
+                            if self.ever_connected {
+                                self.dtls_connected = true;
+                            }
                             has_viewer.store(true, Ordering::Relaxed);
                             sync_audio_demand(false);
                             if !self.has_sent_first_frame {

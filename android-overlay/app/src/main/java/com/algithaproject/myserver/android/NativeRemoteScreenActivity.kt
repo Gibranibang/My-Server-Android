@@ -28,6 +28,7 @@ import android.os.SystemClock
 import android.text.Editable
 import android.text.InputType
 import android.text.TextWatcher
+import android.util.Log
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.KeyEvent
@@ -408,6 +409,12 @@ class NativeRemoteScreenActivity : AppCompatActivity() {
 
     @Volatile
     private var videoHeight: Int = 1080
+
+    @Volatile
+    private var lastKeyframeRequestMs: Long = 0L
+
+    @Volatile
+    private var audioErrorStatus: String? = null
 
     @Volatile
     private var exitReason: String = "closed"
@@ -1238,6 +1245,9 @@ class NativeRemoteScreenActivity : AppCompatActivity() {
                     lastPanFocusY = (event.getY(0) + event.getY(min(1, event.pointerCount - 1))) * 0.5f
                     lastScrollAccumY = 0f
                     if (!isViewOnly && !isTrackpadMode) {
+                        if (pointerHeldCount.get() > 0) {
+                            pointerHeldCount.decrementAndGet()
+                        }
                         ScreenStreamNativeBridge.sendInputPacket(ScreenInputPacketEncoder.mouseBtn(0, false))
                     }
                 }
@@ -1298,7 +1308,9 @@ class NativeRemoteScreenActivity : AppCompatActivity() {
 
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                     mainHandler.removeCallbacks(longPressRunnable)
-                    if (pointerHeldCount.get() > 0) {
+                    if (event.pointerCount <= 1 || event.actionMasked == MotionEvent.ACTION_CANCEL) {
+                        pointerHeldCount.set(0)
+                    } else if (pointerHeldCount.get() > 0) {
                         pointerHeldCount.decrementAndGet()
                     }
                     val elapsed = SystemClock.uptimeMillis() - touchDownTime
@@ -1548,6 +1560,175 @@ class NativeRemoteScreenActivity : AppCompatActivity() {
         }
     }
 
+    private fun requestKeyframeThrottled() {
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastKeyframeRequestMs >= 500L) {
+            lastKeyframeRequestMs = now
+            ScreenStreamNativeBridge.requestKeyframe()
+        }
+    }
+
+    private fun parseSpsDimensions(annexB: ByteArray, offset: Int, len: Int): Pair<Int, Int>? {
+        val end = (offset + len).coerceAtMost(annexB.size)
+        var i = offset
+        while (i + 4 < end) {
+            val scLen = when {
+                annexB[i] == 0.toByte() && annexB[i + 1] == 0.toByte() && annexB[i + 2] == 1.toByte() -> 3
+                i + 4 < end && annexB[i] == 0.toByte() && annexB[i + 1] == 0.toByte() &&
+                    annexB[i + 2] == 0.toByte() && annexB[i + 3] == 1.toByte() -> 4
+                else -> 0
+            }
+            if (scLen == 0) {
+                i++
+                continue
+            }
+            val nalStart = i + scLen
+            if (nalStart >= end) break
+            val nalType = annexB[nalStart].toInt() and 0x1F
+            var nalEnd = end
+            var j = nalStart + 1
+            while (j + 3 < end) {
+                if (annexB[j] == 0.toByte() && annexB[j + 1] == 0.toByte() &&
+                    (annexB[j + 2] == 1.toByte() || (j + 3 < end && annexB[j + 2] == 0.toByte() && annexB[j + 3] == 1.toByte()))
+                ) {
+                    nalEnd = j
+                    break
+                }
+                j++
+            }
+            if (nalType == 7 && nalEnd - nalStart >= 4) {
+                return try {
+                    parseSpsRbsp(annexB, nalStart + 1, nalEnd)
+                } catch (_: Throwable) {
+                    null
+                }
+            }
+            i = nalEnd
+        }
+        return null
+    }
+
+    private fun parseSpsRbsp(data: ByteArray, start: Int, end: Int): Pair<Int, Int>? {
+        val rbsp = ArrayList<Int>(end - start)
+        var zeros = 0
+        for (idx in start until end) {
+            val b = data[idx].toInt() and 0xFF
+            if (zeros == 2 && b == 3) {
+                zeros = 0
+                continue
+            }
+            rbsp.add(b)
+            zeros = if (b == 0) zeros + 1 else 0
+        }
+        var bitPos = 0
+        val totalBits = rbsp.size * 8
+        fun readBits(count: Int): Int {
+            var v = 0
+            for (k in 0 until count) {
+                if (bitPos >= totalBits) return -1
+                val byteIdx = bitPos ushr 3
+                val shift = 7 - (bitPos and 7)
+                v = (v shl 1) or ((rbsp[byteIdx] ushr shift) and 1)
+                bitPos++
+            }
+            return v
+        }
+        fun readUe(): Int {
+            var leadingZeros = 0
+            while (true) {
+                val b = readBits(1)
+                if (b < 0) return -1
+                if (b == 1) break
+                leadingZeros++
+                if (leadingZeros > 31) return -1
+            }
+            if (leadingZeros == 0) return 0
+            val tail = readBits(leadingZeros)
+            if (tail < 0) return -1
+            return (1 shl leadingZeros) - 1 + tail
+        }
+        fun readSe(): Int {
+            val u = readUe()
+            if (u < 0) return 0
+            return if ((u and 1) == 1) (u + 1) / 2 else -(u / 2)
+        }
+
+        val profileIdc = readBits(8)
+        if (profileIdc < 0) return null
+        if (readBits(8) < 0) return null // constraint flags
+        if (readBits(8) < 0) return null // level_idc
+        if (readUe() < 0) return null // seq_parameter_set_id
+
+        var chromaFormatIdc = 1
+        if (profileIdc == 100 || profileIdc == 110 || profileIdc == 122 || profileIdc == 244 ||
+            profileIdc == 44 || profileIdc == 83 || profileIdc == 86 || profileIdc == 118 ||
+            profileIdc == 128 || profileIdc == 138 || profileIdc == 139 || profileIdc == 134 || profileIdc == 135
+        ) {
+            chromaFormatIdc = readUe()
+            if (chromaFormatIdc == 3) {
+                readBits(1) // separate_colour_plane_flag
+            }
+            readUe() // bit_depth_luma_minus8
+            readUe() // bit_depth_chroma_minus8
+            readBits(1) // qpprime_y_zero_transform_bypass_flag
+            val scalingMatrixPresent = readBits(1)
+            if (scalingMatrixPresent == 1) {
+                val count = if (chromaFormatIdc != 3) 8 else 12
+                for (i in 0 until count) {
+                    if (readBits(1) == 1) {
+                        val sizeOfList = if (i < 6) 16 else 64
+                        var lastScale = 8
+                        var nextScale = 8
+                        for (j in 0 until sizeOfList) {
+                            if (nextScale != 0) {
+                                val delta = readSe()
+                                nextScale = (lastScale + delta + 256) % 256
+                            }
+                            lastScale = if (nextScale == 0) lastScale else nextScale
+                        }
+                    }
+                }
+            }
+        }
+
+        if (readUe() < 0) return null // log2_max_frame_num_minus4
+        val picOrderCntType = readUe()
+        if (picOrderCntType == 0) {
+            if (readUe() < 0) return null
+        } else if (picOrderCntType == 1) {
+            readBits(1)
+            readSe()
+            readSe()
+            val numRef = readUe()
+            if (numRef < 0) return null
+            for (i in 0 until numRef) readSe()
+        }
+        if (readUe() < 0) return null // max_num_ref_frames
+        readBits(1) // gaps_in_frame_num_value_allowed_flag
+        val picWidthMbsMinus1 = readUe()
+        val picHeightMapUnitsMinus1 = readUe()
+        val frameMbsOnly = readBits(1)
+        if (picWidthMbsMinus1 < 0 || picHeightMapUnitsMinus1 < 0 || frameMbsOnly < 0) return null
+        if (frameMbsOnly == 0) readBits(1) // mb_adaptive_frame_field_flag
+        readBits(1) // direct_8x8_inference_flag
+        val croppingFlag = readBits(1)
+        var cropL = 0
+        var cropR = 0
+        var cropT = 0
+        var cropB = 0
+        if (croppingFlag == 1) {
+            cropL = readUe().coerceAtLeast(0)
+            cropR = readUe().coerceAtLeast(0)
+            cropT = readUe().coerceAtLeast(0)
+            cropB = readUe().coerceAtLeast(0)
+        }
+        val cropUnitX = if (chromaFormatIdc == 0) 1 else if (chromaFormatIdc == 3) 1 else 2
+        val cropUnitY = (if (chromaFormatIdc == 0 || chromaFormatIdc == 3) 1 else 2) * (2 - frameMbsOnly)
+        val width = (picWidthMbsMinus1 + 1) * 16 - (cropL + cropR) * cropUnitX
+        val height = (2 - frameMbsOnly) * (picHeightMapUnitsMinus1 + 1) * 16 - (cropT + cropB) * cropUnitY
+        return if (width in 16..7680 && height in 16..4320) Pair(width, height) else null
+    }
+
     private fun runVideoDecodeLoop() {
         try {
             Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_DISPLAY)
@@ -1556,6 +1737,7 @@ class NativeRemoteScreenActivity : AppCompatActivity() {
         var decoder: MediaCodec? = null
         var decoderConfigured = false
         var waitingForKeyOrConfig = true
+        var consecutiveDropped = 0
         val bufInfo = MediaCodec.BufferInfo()
 
         try {
@@ -1575,7 +1757,8 @@ class NativeRemoteScreenActivity : AppCompatActivity() {
                 if (decoder == null) {
                     decoder = try {
                         MediaCodec.createDecoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
-                    } catch (_: Throwable) {
+                    } catch (err: Throwable) {
+                        Log.e("MyServer:ScreenStream", "Failed to create AVC decoder", err)
                         SystemClock.sleep(100L)
                         continue
                     }
@@ -1599,7 +1782,18 @@ class NativeRemoteScreenActivity : AppCompatActivity() {
 
                 if (!decoderConfigured) {
                     if (!isConfig && !isKey) {
+                        consecutiveDropped++
+                        if (consecutiveDropped >= 30) {
+                            consecutiveDropped = 0
+                            requestKeyframeThrottled()
+                        }
                         continue
+                    }
+                    val spsDims = parseSpsDimensions(packet, 12, payloadLen)
+                    if (spsDims != null) {
+                        videoWidth = spsDims.first
+                        videoHeight = spsDims.second
+                        mainHandler.post { updateVideoSurfaceLayout() }
                     }
                     val format = MediaFormat.createVideoFormat(
                         MediaFormat.MIMETYPE_VIDEO_AVC,
@@ -1621,19 +1815,28 @@ class NativeRemoteScreenActivity : AppCompatActivity() {
                         decoder.start()
                         decoderConfigured = true
                         waitingForKeyOrConfig = false
-                    } catch (_: Throwable) {
+                        consecutiveDropped = 0
+                    } catch (err: Throwable) {
+                        Log.e("MyServer:ScreenStream", "AVC decoder configure/start failed", err)
                         releaseCodecQuietly(decoder)
                         decoder = null
+                        requestKeyframeThrottled()
                         SystemClock.sleep(80L)
                         continue
                     }
                 }
 
                 if (waitingForKeyOrConfig && !isConfig && !isKey) {
+                    consecutiveDropped++
+                    if (consecutiveDropped >= 30) {
+                        consecutiveDropped = 0
+                        requestKeyframeThrottled()
+                    }
                     continue
                 }
                 if (isKey || isConfig) {
                     waitingForKeyOrConfig = false
+                    consecutiveDropped = 0
                 }
 
                 val t0 = System.nanoTime()
@@ -1653,12 +1856,21 @@ class NativeRemoteScreenActivity : AppCompatActivity() {
                         } else {
                             decoder.queueInputBuffer(inIdx, 0, 0, ptsUs, 0)
                         }
+                    } else {
+                        consecutiveDropped++
+                        if (consecutiveDropped >= 30) {
+                            consecutiveDropped = 0
+                            requestKeyframeThrottled()
+                        }
                     }
-                } catch (_: Throwable) {
+                } catch (err: Throwable) {
+                    Log.e("MyServer:ScreenStream", "AVC decoder input error, requesting keyframe", err)
                     releaseCodecQuietly(decoder)
                     decoder = null
                     decoderConfigured = false
                     waitingForKeyOrConfig = true
+                    consecutiveDropped = 0
+                    requestKeyframeThrottled()
                     continue
                 }
 
@@ -1749,7 +1961,19 @@ class NativeRemoteScreenActivity : AppCompatActivity() {
                 trackBuilder.setPerformanceMode(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY)
             }
             audioTrack = trackBuilder.build()
-            audioTrack.play()
+            if (audioTrack?.state != AudioTrack.STATE_INITIALIZED) {
+                audioErrorStatus = "AudioTrack init failed"
+                Log.e("MyServer:ScreenStream", "AudioTrack failed to initialize")
+                mainHandler.post {
+                    if (running.get() && !audioMuted.get() && ::statusBanner.isInitialized) {
+                        statusBanner.visibility = View.VISIBLE
+                        statusBanner.text = audioErrorStatus ?: "Audio unavailable"
+                    }
+                }
+                return
+            }
+            audioTrack?.play()
+            audioErrorStatus = null
 
             val opusFormat = MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_OPUS, sampleRate, 2)
             val opusHead = byteArrayOf(
@@ -1805,7 +2029,15 @@ class NativeRemoteScreenActivity : AppCompatActivity() {
                     }
                 }
             }
-        } catch (_: Throwable) {
+        } catch (err: Throwable) {
+            audioErrorStatus = "Audio error: ${err.message ?: err.javaClass.simpleName}"
+            Log.e("MyServer:ScreenStream", "Opus audio playback loop failed", err)
+            mainHandler.post {
+                if (running.get() && !audioMuted.get() && ::statusBanner.isInitialized) {
+                    statusBanner.visibility = View.VISIBLE
+                    statusBanner.text = audioErrorStatus ?: "Audio unavailable"
+                }
+            }
         } finally {
             releaseCodecQuietly(opusDecoder)
             try {
