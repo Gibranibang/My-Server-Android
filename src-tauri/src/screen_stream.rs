@@ -268,7 +268,7 @@ fn pick_h264_pt_for_writer(rtc: &mut Rtc, mid: Mid, preferred_profile_idc: Optio
         .or(best_any)
 }
 
-pub const VIDEO_RING_CAPACITY: usize = 16;
+pub const VIDEO_RING_CAPACITY: usize = 6;
 pub const AUDIO_RING_CAPACITY: usize = 24;
 pub const VIDEO_FLAG_KEYFRAME: u32 = 1 << 0;
 pub const VIDEO_FLAG_CODEC_CONFIG: u32 = 1 << 1;
@@ -1508,6 +1508,7 @@ async fn run_client_loop(
     let mut offer_sent = false;
     let mut udp_buf = vec![0u8; 2048];
     let mut tick = tokio::time::interval(Duration::from_millis(20));
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
     loop {
         let now = Instant::now();
@@ -1838,6 +1839,24 @@ async fn run_client_loop(
                     }
                 } else if matches!(msg, WsMessage::Close(_)) {
                     break;
+                }
+            }
+
+            _ = async {
+                match active_rtc.as_ref() {
+                    Some(rtc) => {
+                        let now_std = Instant::now();
+                        let target = rtc.next_deadline.clamp(
+                            now_std + Duration::from_millis(5),
+                            now_std + Duration::from_millis(500),
+                        );
+                        tokio::time::sleep_until(tokio::time::Instant::from_std(target)).await;
+                    }
+                    None => std::future::pending().await,
+                }
+            }, if active_rtc.is_some() => {
+                if let Some(rtc) = active_rtc.as_mut() {
+                    let _ = rtc.drain_outputs(&video_ring, &audio_ring, &state).await;
                 }
             }
 
