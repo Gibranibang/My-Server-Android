@@ -2,6 +2,7 @@ package com.algithaproject.myserver.android
 
 import android.app.Activity
 import android.app.AlertDialog
+import android.content.Context
 import android.content.Intent
 import android.content.res.ColorStateList
 import android.content.res.Configuration
@@ -13,6 +14,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.provider.OpenableColumns
 import android.text.TextUtils
 import android.util.TypedValue
@@ -40,7 +42,44 @@ import java.net.URL
 import java.net.URLEncoder
 import java.util.Locale
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
+
+/**
+ * In-process allowlist for FileProvider URIs intentionally created by My-Server's own
+ * Share Sheet actions so "Share to My-Server" and Clipboard Quick Send work without
+ * allowing external apps to pass arbitrary internal FileProvider URIs.
+ */
+internal object SelfShareUriGuard {
+    private const val TTL_MS = 10L * 60L * 1000L
+    private const val MAX_ENTRIES = 64
+    private val allowedUris = ConcurrentHashMap<String, Long>()
+
+    fun authorize(uri: Uri) {
+        val now = SystemClock.elapsedRealtime()
+        allowedUris.entries.removeIf { now > it.value }
+        if (allowedUris.size >= MAX_ENTRIES) {
+            val oldest = allowedUris.entries.minByOrNull { it.value }?.key
+            if (oldest != null) {
+                allowedUris.remove(oldest)
+            }
+        }
+        allowedUris[uri.toString()] = now + TTL_MS
+    }
+
+    fun isAuthorizedSelfUri(context: Context, uri: Uri): Boolean {
+        if (!"content".equals(uri.scheme, ignoreCase = true)) return false
+        val expectedAuth = "${context.packageName}.myserverfileprovider"
+        if (!uri.authority.equals(expectedAuth, ignoreCase = true)) return false
+        val key = uri.toString()
+        val exp = allowedUris[key] ?: return false
+        if (SystemClock.elapsedRealtime() > exp) {
+            allowedUris.remove(key)
+            return false
+        }
+        return true
+    }
+}
 
 /**
  * Universal Share Sheet target ("Share to MyServer") accepting ACTION_SEND and
@@ -165,8 +204,9 @@ class ShareToMyServerActivity : Activity() {
         if (!"content".equals(uri.scheme, ignoreCase = true)) return false
         val auth = uri.authority?.lowercase(Locale.ROOT).orEmpty()
         val ownPkg = packageName.lowercase(Locale.ROOT)
-        if (auth.isEmpty() || auth == ownPkg || auth.startsWith("$ownPkg.")) {
-            return false
+        if (auth.isEmpty()) return false
+        if (auth == ownPkg || auth.startsWith("$ownPkg.")) {
+            return SelfShareUriGuard.isAuthorizedSelfUri(this, uri)
         }
         return true
     }

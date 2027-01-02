@@ -266,8 +266,14 @@ object ScreenInputPacketEncoder {
     private const val KIND_SCROLL: Byte = 0x04
     private const val KIND_KEY_SCANCODE: Byte = 0x05
     private const val KIND_UNICODE_TEXT: Byte = 0x06
+    private const val KIND_TOUCH_POINT: Byte = 0x07
     private const val KIND_HEARTBEAT: Byte = 0x0A
     private const val KIND_RELEASE_ALL: Byte = 0x0B
+
+    const val TOUCH_ACTION_DOWN: Int = 0
+    const val TOUCH_ACTION_MOVE: Int = 1
+    const val TOUCH_ACTION_UP: Int = 2
+    const val TOUCH_ACTION_CANCEL: Int = 3
 
     private const val MAX_REL_DELTA = 2000
     private const val MAX_SCROLL_DELTA = 1200
@@ -347,6 +353,29 @@ object ScreenInputPacketEncoder {
         val buf = header(KIND_UNICODE_TEXT, 1 + bytes.size)
         buf.put(bytes.size.toByte())
         buf.put(bytes)
+        return buf.array()
+    }
+
+    fun touchPoint(
+        pointerId: Int,
+        action: Int,
+        xNorm: Float,
+        yNorm: Float,
+        pressure: Float
+    ): ByteArray {
+        val x = if (xNorm.isNaN()) 0 else (xNorm.coerceIn(0f, 1f) * 65535f).roundToInt()
+        val y = if (yNorm.isNaN()) 0 else (yNorm.coerceIn(0f, 1f) * 65535f).roundToInt()
+        val p = if (pressure.isNaN()) {
+            128
+        } else {
+            (pressure.coerceIn(0f, 1f) * 255f).roundToInt().coerceIn(0, 255)
+        }
+        val buf = header(KIND_TOUCH_POINT, 7)
+        buf.put((pointerId and 0xFF).toByte())
+        buf.put(action.coerceIn(TOUCH_ACTION_DOWN, TOUCH_ACTION_CANCEL).toByte())
+        buf.putShort(x.toShort())
+        buf.putShort(y.toShort())
+        buf.put(p.toByte())
         return buf.array()
     }
 
@@ -484,6 +513,16 @@ class NativeRemoteScreenActivity : AppCompatActivity() {
     private var lastScrollAccumY: Float = 0f
     private var longPressTriggered: Boolean = false
     private var suppressImeWatcher: Boolean = false
+    private val activeTouchPointerIds = LinkedHashSet<Int>()
+    private val lastTouchNormPos = HashMap<Int, Long>()
+    private var physicalMouseDown: Boolean = false
+
+    private fun clearLocalTouchState() {
+        activeTouchPointerIds.clear()
+        lastTouchNormPos.clear()
+        physicalMouseDown = false
+        pointerHeldCount.set(0)
+    }
 
     private val dotoTypeface: Typeface by lazy {
         try {
@@ -695,6 +734,11 @@ class NativeRemoteScreenActivity : AppCompatActivity() {
     private fun iconSpecs(kind: String): Pair<List<Pair<String, Boolean>>, String?> {
         return when (kind) {
             "direct" -> listOf("M4 4l7.07 17 2.51-7.39L21 11.07z" to false) to null
+            "touch" -> listOf(
+                "M5 10.5a7 7 0 0 1 14 0" to false,
+                "M8 10.5a4 4 0 0 1 8 0" to false,
+                "M10 11v7a2 2 0 0 0 4 0v-7a2 2 0 0 0 -4 0z" to false
+            ) to null
             "trackpad" -> listOf("M5.5 4h13A2.5 2.5 0 0 1 21 6.5v11a2.5 2.5 0 0 1-2.5 2.5h-13A2.5 2.5 0 0 1 3 17.5v-11A2.5 2.5 0 0 1 5.5 4z" to false, "M3 15h18" to false, "M12 15v5" to false) to null
             "esc" -> listOf("M5 5h14a3 3 0 0 1 3 3v8a3 3 0 0 1-3 3H5a3 3 0 0 1-3-3V8a3 3 0 0 1 3-3z" to false) to "ESC"
             "win" -> listOf("M4.5 3h6a1.5 1.5 0 0 1 1.5 1.5v6a1.5 1.5 0 0 1-1.5 1.5h-6A1.5 1.5 0 0 1 3 10.5v-6A1.5 1.5 0 0 1 4.5 3z" to false, "M13.5 3h6A1.5 1.5 0 0 1 21 4.5v6a1.5 1.5 0 0 1-1.5 1.5h-6a1.5 1.5 0 0 1-1.5-1.5v-6A1.5 1.5 0 0 1 13.5 3z" to false, "M4.5 13h6a1.5 1.5 0 0 1 1.5 1.5v6a1.5 1.5 0 0 1-1.5 1.5h-6A1.5 1.5 0 0 1 3 20.5v-6A1.5 1.5 0 0 1 4.5 13z" to false, "M13.5 13h6a1.5 1.5 0 0 1 1.5 1.5v6a1.5 1.5 0 0 1-1.5 1.5h-6a1.5 1.5 0 0 1-1.5-1.5v-6a1.5 1.5 0 0 1 1.5-1.5z" to false) to null
@@ -986,14 +1030,19 @@ class NativeRemoteScreenActivity : AppCompatActivity() {
             setPadding(dp(8), dp(6), dp(8), dp(6))
         }
 
-        btnMode = makeIconButton("direct", "Input mode: Direct", COLOR_ACCENT, COLOR_ACCENT_INK).apply {
+        btnMode = makeIconButton("touch", "Input mode: Touch", COLOR_ACCENT, COLOR_ACCENT_INK).apply {
             setOnClickListener {
+                mainHandler.removeCallbacks(longPressRunnable)
+                clearLocalTouchState()
                 ScreenStreamNativeBridge.releaseAllInputs()
                 isTrackpadMode = !isTrackpadMode
-                contentDescription = if (isTrackpadMode) "Input mode: Trackpad" else "Input mode: Direct"
+                if (!isTrackpadMode && zoomScale > 1.01f) {
+                    resetZoom()
+                }
+                contentDescription = if (isTrackpadMode) "Input mode: Trackpad" else "Input mode: Touch"
                 setIconButtonStyle(
                     this,
-                    if (isTrackpadMode) "trackpad" else "direct",
+                    if (isTrackpadMode) "trackpad" else "touch",
                     if (isTrackpadMode) COLOR_BLUE else COLOR_ACCENT,
                     COLOR_ACCENT_INK
                 )
@@ -1212,6 +1261,109 @@ class NativeRemoteScreenActivity : AppCompatActivity() {
         })
 
         videoContainer.setOnTouchListener { _, event ->
+            val isPhysicalMouse =
+                event.pointerCount > 0 && event.getToolType(0) == MotionEvent.TOOL_TYPE_MOUSE
+
+            // Case A: Native multi-touch mode (1 to 10 contacts sent directly to Windows host).
+            if (!isViewOnly && !isTrackpadMode && !isPhysicalMouse) {
+                mainHandler.removeCallbacks(longPressRunnable)
+                when (event.actionMasked) {
+                    MotionEvent.ACTION_DOWN -> {
+                        if (activeTouchPointerIds.isNotEmpty()) {
+                            cancelActiveTouchPointers()
+                        }
+                        val idx = event.actionIndex
+                        val pid = event.getPointerId(idx) and 0xFF
+                        activeTouchPointerIds.add(pid)
+                        pointerHeldCount.set(activeTouchPointerIds.size)
+                        sendTouchPointForIndex(event, idx, ScreenInputPacketEncoder.TOUCH_ACTION_DOWN)
+                    }
+
+                    MotionEvent.ACTION_POINTER_DOWN -> {
+                        val idx = event.actionIndex
+                        val pid = event.getPointerId(idx) and 0xFF
+                        if (activeTouchPointerIds.size < 10 || activeTouchPointerIds.contains(pid)) {
+                            activeTouchPointerIds.add(pid)
+                            pointerHeldCount.set(activeTouchPointerIds.size)
+                            sendTouchPointForIndex(event, idx, ScreenInputPacketEncoder.TOUCH_ACTION_DOWN)
+                        }
+                    }
+
+                    MotionEvent.ACTION_MOVE -> {
+                        for (i in 0 until event.pointerCount) {
+                            val pid = event.getPointerId(i) and 0xFF
+                            if (activeTouchPointerIds.contains(pid)) {
+                                sendTouchPointForIndex(
+                                    event,
+                                    i,
+                                    ScreenInputPacketEncoder.TOUCH_ACTION_MOVE,
+                                    dedupMove = true
+                                )
+                            }
+                        }
+                    }
+
+                    MotionEvent.ACTION_POINTER_UP -> {
+                        val idx = event.actionIndex
+                        val pid = event.getPointerId(idx) and 0xFF
+                        if (activeTouchPointerIds.remove(pid)) {
+                            sendTouchPointForIndex(event, idx, ScreenInputPacketEncoder.TOUCH_ACTION_UP)
+                            lastTouchNormPos.remove(pid)
+                            pointerHeldCount.set(activeTouchPointerIds.size)
+                        }
+                    }
+
+                    MotionEvent.ACTION_UP -> {
+                        val idx = event.actionIndex
+                        val pid = event.getPointerId(idx) and 0xFF
+                        if (activeTouchPointerIds.remove(pid)) {
+                            sendTouchPointForIndex(event, idx, ScreenInputPacketEncoder.TOUCH_ACTION_UP)
+                            lastTouchNormPos.remove(pid)
+                        }
+                        if (activeTouchPointerIds.isNotEmpty()) {
+                            cancelActiveTouchPointers()
+                        } else {
+                            clearLocalTouchState()
+                        }
+                    }
+
+                    MotionEvent.ACTION_CANCEL -> {
+                        cancelActiveTouchPointers()
+                        clearLocalTouchState()
+                        ScreenStreamNativeBridge.releaseAllInputs()
+                    }
+                }
+                return@setOnTouchListener true
+            }
+
+            // Case B: Physical mouse connected in Touch mode still emits mouse events.
+            if (!isViewOnly && !isTrackpadMode && isPhysicalMouse) {
+                mainHandler.removeCallbacks(longPressRunnable)
+                when (event.actionMasked) {
+                    MotionEvent.ACTION_DOWN -> {
+                        physicalMouseDown = true
+                        pointerHeldCount.set(1)
+                        sendNormalizedMoveAbs(event.x, event.y)
+                        ScreenStreamNativeBridge.sendInputPacket(ScreenInputPacketEncoder.mouseBtn(0, true))
+                    }
+                    MotionEvent.ACTION_MOVE -> {
+                        sendNormalizedMoveAbs(event.x, event.y)
+                    }
+                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                        if (physicalMouseDown) {
+                            ScreenStreamNativeBridge.sendInputPacket(ScreenInputPacketEncoder.mouseBtn(0, false))
+                        }
+                        physicalMouseDown = false
+                        pointerHeldCount.set(0)
+                        if (event.actionMasked == MotionEvent.ACTION_CANCEL) {
+                            ScreenStreamNativeBridge.releaseAllInputs()
+                        }
+                    }
+                }
+                return@setOnTouchListener true
+            }
+
+            // Case C: View-Only or Trackpad mode (keep local pinch-zoom and cursor control intact).
             scaleDetector.onTouchEvent(event)
             if (isViewOnly && event.pointerCount < 2) {
                 return@setOnTouchListener true
@@ -1337,10 +1489,10 @@ class NativeRemoteScreenActivity : AppCompatActivity() {
         }
     }
 
-    private fun sendNormalizedMoveAbs(containerX: Float, containerY: Float) {
+    private fun normalizeContainerPoint(containerX: Float, containerY: Float): Pair<Float, Float>? {
         val w = surfaceView.width.toFloat()
         val h = surfaceView.height.toFloat()
-        if (w <= 0f || h <= 0f) return
+        if (w <= 0f || h <= 0f) return null
         // Map touch coordinates inside zoomed/panned SurfaceView bounds
         val centerX = videoContainer.width * 0.5f + panX
         val centerY = videoContainer.height * 0.5f + panY
@@ -1348,7 +1500,57 @@ class NativeRemoteScreenActivity : AppCompatActivity() {
         val localY = ((containerY - centerY) / zoomScale) + (h * 0.5f)
         val nx = (localX / w).coerceIn(0f, 1f)
         val ny = (localY / h).coerceIn(0f, 1f)
-        ScreenStreamNativeBridge.sendInputPacket(ScreenInputPacketEncoder.moveAbs(nx, ny))
+        return nx to ny
+    }
+
+    private fun sendNormalizedMoveAbs(containerX: Float, containerY: Float) {
+        val norm = normalizeContainerPoint(containerX, containerY) ?: return
+        ScreenStreamNativeBridge.sendInputPacket(ScreenInputPacketEncoder.moveAbs(norm.first, norm.second))
+    }
+
+    private fun sendTouchPointForIndex(
+        event: MotionEvent,
+        index: Int,
+        action: Int,
+        dedupMove: Boolean = false
+    ) {
+        if (index < 0 || index >= event.pointerCount) return
+        val pid = event.getPointerId(index) and 0xFF
+        val norm = normalizeContainerPoint(event.getX(index), event.getY(index)) ?: return
+        val qx = (norm.first * 65535f).roundToInt().coerceIn(0, 65535)
+        val qy = (norm.second * 65535f).roundToInt().coerceIn(0, 65535)
+        val packed = (qx.toLong() shl 32) or (qy.toLong() and 0xFFFF_FFFFL)
+        if (dedupMove && lastTouchNormPos[pid] == packed) {
+            return
+        }
+        lastTouchNormPos[pid] = packed
+        val pressure = try {
+            event.getPressure(index)
+        } catch (_: Throwable) {
+            0.5f
+        }
+        ScreenStreamNativeBridge.sendInputPacket(
+            ScreenInputPacketEncoder.touchPoint(pid, action, norm.first, norm.second, pressure)
+        )
+    }
+
+    private fun cancelActiveTouchPointers() {
+        val ids = activeTouchPointerIds.toList()
+        for (pid in ids) {
+            val packed = lastTouchNormPos[pid]
+            val nx = if (packed != null) ((packed ushr 32).toInt() / 65535f) else 0f
+            val ny = if (packed != null) ((packed and 0xFFFF_FFFFL).toInt() / 65535f) else 0f
+            ScreenStreamNativeBridge.sendInputPacket(
+                ScreenInputPacketEncoder.touchPoint(
+                    pid,
+                    ScreenInputPacketEncoder.TOUCH_ACTION_CANCEL,
+                    nx,
+                    ny,
+                    0f
+                )
+            )
+        }
+        clearLocalTouchState()
     }
 
     private fun sendQuickKey(scancode: Int, extended: Boolean) {
@@ -2118,20 +2320,24 @@ class NativeRemoteScreenActivity : AppCompatActivity() {
 
     override fun onPause() {
         super.onPause()
-        pointerHeldCount.set(0)
+        cancelActiveTouchPointers()
+        clearLocalTouchState()
         ScreenStreamNativeBridge.releaseAllInputs()
         releaseWifiLock()
     }
 
     override fun onStop() {
         super.onStop()
+        cancelActiveTouchPointers()
+        clearLocalTouchState()
         ScreenStreamNativeBridge.releaseAllInputs()
     }
 
     override fun onDestroy() {
         running.set(false)
         mainHandler.removeCallbacksAndMessages(null)
-        pointerHeldCount.set(0)
+        cancelActiveTouchPointers()
+        clearLocalTouchState()
         ScreenStreamNativeBridge.releaseAllInputs()
         ScreenStreamNativeBridge.stopClient()
         releaseWifiLock()

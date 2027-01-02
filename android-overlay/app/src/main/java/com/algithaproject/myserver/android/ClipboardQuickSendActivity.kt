@@ -68,8 +68,9 @@ class ClipboardQuickSendActivity : Activity() {
         if (!"content".equals(uri.scheme, ignoreCase = true)) return false
         val auth = uri.authority?.lowercase(Locale.ROOT).orEmpty()
         val ownPkg = packageName.lowercase(Locale.ROOT)
-        if (auth.isEmpty() || auth == ownPkg || auth.startsWith("$ownPkg.")) {
-            return false
+        if (auth.isEmpty()) return false
+        if (auth == ownPkg || auth.startsWith("$ownPkg.")) {
+            return SelfShareUriGuard.isAuthorizedSelfUri(this, uri)
         }
         return true
     }

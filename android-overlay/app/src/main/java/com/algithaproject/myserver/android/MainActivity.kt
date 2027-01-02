@@ -3666,6 +3666,7 @@ class MainActivity : TauriActivity() {
                     throw IllegalStateException("Downloaded file is empty")
                 }
                 val uri = FileProvider.getUriForFile(this, "${packageName}.myserverfileprovider", out)
+                SelfShareUriGuard.authorize(uri)
                 val sendIntent = Intent(Intent.ACTION_SEND).apply {
                     type = mimeType
                     putExtra(Intent.EXTRA_STREAM, uri)
@@ -4135,8 +4136,9 @@ class MainActivity : TauriActivity() {
         if (!"content".equals(uri.scheme, ignoreCase = true)) return false
         val auth = uri.authority?.lowercase(Locale.ROOT).orEmpty()
         val ownPkg = packageName.lowercase(Locale.ROOT)
-        if (auth.isEmpty() || auth == ownPkg || auth.startsWith("$ownPkg.")) {
-            return false
+        if (auth.isEmpty()) return false
+        if (auth == ownPkg || auth.startsWith("$ownPkg.")) {
+            return SelfShareUriGuard.isAuthorizedSelfUri(this, uri)
         }
         return true
     }
@@ -6074,6 +6076,7 @@ class MainActivity : TauriActivity() {
                     "${activity.packageName}.myserverfileprovider",
                     outFile
                 )
+                SelfShareUriGuard.authorize(uri)
                 activity.runOnUiThread {
                     try {
                         val clip = try {
@@ -7007,6 +7010,7 @@ class MainActivity : TauriActivity() {
             }
             return try {
                 val uri = FileProvider.getUriForFile(activity, "${activity.packageName}.myserverfileprovider", file)
+                SelfShareUriGuard.authorize(uri)
                 val mime = resolveMimeTypeForFile(file)
                 activity.runOnUiThread {
                     try {

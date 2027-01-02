@@ -3092,6 +3092,7 @@ class NativeVideoPlayerActivity : AppCompatActivity() {
                     return@Thread
                 }
                 val uri = FileProvider.getUriForFile(this, "${packageName}.myserverfileprovider", shareFile)
+                SelfShareUriGuard.authorize(uri)
                 val ext = shareFile.extension.lowercase(Locale.ROOT)
                 val mappedMime = android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext)
                 val mime = when {
