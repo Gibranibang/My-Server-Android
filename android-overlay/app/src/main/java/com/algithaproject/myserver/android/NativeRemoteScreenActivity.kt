@@ -1457,6 +1457,8 @@ class NativeRemoteScreenActivity : AppCompatActivity() {
             val hostFps = obj.optDouble("fps", 0.0).toFloat()
             val displayFps = if (measuredFps > 0.5f) measuredFps else hostFps
             val decMs = java.lang.Double.longBitsToDouble(lastDecodeMsBits.get())
+            val capMs = obj.optDouble("capture_ms", 0.0)
+            val encMs = obj.optDouble("encode_ms", 0.0)
 
             when (state) {
                 "streaming" -> {
@@ -1517,7 +1519,7 @@ class NativeRemoteScreenActivity : AppCompatActivity() {
             routeBadge.text = badgeText
             updatePillTone(routeBadge, badgeBg, if (badgeText == "AUTO") COLOR_INK else COLOR_ACCENT_INK)
 
-            hudMetricsText.text = String.format(
+            val baseHud = String.format(
                 "%d FPS  %d ms  Dec %.1f  %.1f%%  %d kbps  %s",
                 displayFps.roundToInt(),
                 rttMs.roundToInt(),
@@ -1526,6 +1528,11 @@ class NativeRemoteScreenActivity : AppCompatActivity() {
                 bitrateKbps,
                 codec
             )
+            hudMetricsText.text = if (capMs > 0.0 || encMs > 0.0) {
+                baseHud + String.format("  Cap/Enc %.1f/%.1fms", capMs, encMs)
+            } else {
+                baseHud
+            }
 
             val monArr = obj.optJSONArray("monitors")
             if (monArr != null && monArr.length() > 0) {
@@ -1769,7 +1776,7 @@ class NativeRemoteScreenActivity : AppCompatActivity() {
                 val packet = ScreenStreamNativeBridge.pollVideoFrame()
                 if (packet == null || packet.size <= 12) {
                     drainDecoderOutputs(decoder, decoderConfigured, bufInfo)
-                    SystemClock.sleep(2L)
+                    SystemClock.sleep(1L)
                     continue
                 }
 

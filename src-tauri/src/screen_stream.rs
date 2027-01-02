@@ -268,11 +268,11 @@ fn pick_h264_pt_for_writer(rtc: &mut Rtc, mid: Mid, preferred_profile_idc: Optio
         .or(best_any)
 }
 
-pub const VIDEO_RING_CAPACITY: usize = 6;
+pub const VIDEO_RING_CAPACITY: usize = 12;
 pub const AUDIO_RING_CAPACITY: usize = 24;
 pub const VIDEO_FLAG_KEYFRAME: u32 = 1 << 0;
 pub const VIDEO_FLAG_CODEC_CONFIG: u32 = 1 << 1;
-const KEYFRAME_COOLDOWN_MS: u64 = 250;
+const KEYFRAME_COOLDOWN_MS: u64 = 600;
 const STUN_MAGIC_COOKIE: u32 = 0x2112_A442;
 const STUN_BINDING_REQUEST: u16 = 0x0001;
 const STUN_BINDING_RESPONSE: u16 = 0x0101;
@@ -379,6 +379,7 @@ struct RingInner {
     queue: VecDeque<Vec<u8>>,
     dropped: u64,
     needs_keyframe: bool,
+    awaiting_idr: bool,
 }
 
 impl MediaRingBuffer {
@@ -390,6 +391,7 @@ impl MediaRingBuffer {
                 queue: VecDeque::with_capacity(capacity.max(2)),
                 dropped: 0,
                 needs_keyframe: false,
+                awaiting_idr: false,
             }),
         }
     }
@@ -407,6 +409,75 @@ impl MediaRingBuffer {
         }
     }
 
+    /// GOP-safe video enqueue: never evicts a single mid-GOP P-frame and gates corrupt/orphan
+    /// P-frames until a fresh IDR arrives. Returns `true` when the caller should request a PLI.
+    pub fn push_video_frame(
+        &self,
+        chunk: Vec<u8>,
+        is_keyframe: bool,
+        is_config: bool,
+        contiguous: bool,
+    ) -> bool {
+        let Ok(mut guard) = self.inner.lock() else {
+            return false;
+        };
+        if is_keyframe {
+            if is_config {
+                let stale = guard.queue.len() as u64;
+                guard.queue.clear();
+                guard.dropped = guard.dropped.saturating_add(stale);
+            } else {
+                let before = guard.queue.len();
+                guard.queue.retain(|c| {
+                    c.len() >= 12
+                        && (u32::from_be_bytes([c[8], c[9], c[10], c[11]])
+                            & VIDEO_FLAG_CODEC_CONFIG)
+                            != 0
+                });
+                while guard.queue.len() > 2 {
+                    guard.queue.pop_front();
+                }
+                let evicted = before.saturating_sub(guard.queue.len()) as u64;
+                guard.dropped = guard.dropped.saturating_add(evicted);
+            }
+            guard.awaiting_idr = false;
+            guard.needs_keyframe = false;
+            guard.queue.push_back(chunk);
+            return false;
+        }
+        if is_config {
+            if guard.queue.len() >= self.capacity {
+                let evicted = guard.queue.len() as u64;
+                guard.queue.clear();
+                guard.dropped = guard.dropped.saturating_add(evicted);
+                guard.awaiting_idr = true;
+                guard.needs_keyframe = true;
+            }
+            guard.queue.push_back(chunk);
+            return guard.awaiting_idr;
+        }
+        if !contiguous {
+            guard.awaiting_idr = true;
+            guard.needs_keyframe = true;
+            guard.dropped = guard.dropped.saturating_add(1);
+            return true;
+        }
+        if guard.awaiting_idr {
+            guard.dropped = guard.dropped.saturating_add(1);
+            return true;
+        }
+        if guard.queue.len() >= self.capacity {
+            let evicted = guard.queue.len() as u64;
+            guard.queue.clear();
+            guard.dropped = guard.dropped.saturating_add(evicted + 1);
+            guard.awaiting_idr = true;
+            guard.needs_keyframe = true;
+            return true;
+        }
+        guard.queue.push_back(chunk);
+        false
+    }
+
     pub fn pop(&self) -> Option<Vec<u8>> {
         self.inner.lock().ok().and_then(|mut g| g.queue.pop_front())
     }
@@ -415,6 +486,7 @@ impl MediaRingBuffer {
         if let Ok(mut guard) = self.inner.lock() {
             guard.queue.clear();
             guard.needs_keyframe = false;
+            guard.awaiting_idr = false;
         }
     }
 
@@ -1113,6 +1185,7 @@ struct ActiveClientRtc {
     connected: bool,
     pending_pli: bool,
     last_keyframe_req_ms: u64,
+    last_route_tier: RouteTier,
     next_deadline: Instant,
     started_at: Instant,
     seq: u32,
@@ -1178,7 +1251,8 @@ impl ActiveClientRtc {
                 connected: false,
                 pending_pli: false,
                 last_keyframe_req_ms: 0,
-                next_deadline: now + Duration::from_millis(20),
+                last_route_tier: RouteTier::Unknown,
+                next_deadline: now,
                 started_at: now,
                 seq: 1,
             },
@@ -1226,16 +1300,60 @@ impl ActiveClientRtc {
         Ok(())
     }
 
+    fn feed_udp_packet(
+        &mut self,
+        pkt: &[u8],
+        src: SocketAddr,
+        now: Instant,
+        state: &Arc<Mutex<ClientSessionSnapshot>>,
+    ) {
+        let dst = pick_matching_local_addr(&self.local_candidate_addrs, src.ip());
+        let tier = classify_route_tier(dst.ip(), src.ip(), false);
+        if tier != self.last_route_tier && tier != RouteTier::Unknown {
+            self.last_route_tier = tier;
+            if let Ok(mut s) = state.lock() {
+                s.route_tier = tier;
+            }
+        }
+        if let Ok(receive) = Receive::new(Protocol::Udp, src, dst, pkt) {
+            let _ = self.rtc.handle_input(Input::Receive(now, receive));
+        }
+    }
+
     async fn drain_outputs(
         &mut self,
         video_ring: &Arc<MediaRingBuffer>,
         audio_ring: &Arc<MediaRingBuffer>,
         state: &Arc<Mutex<ClientSessionSnapshot>>,
     ) -> Result<(), String> {
+        self.drain_outputs_inner(video_ring, audio_ring, state, false)
+            .await
+    }
+
+    async fn drain_outputs_tick(
+        &mut self,
+        video_ring: &Arc<MediaRingBuffer>,
+        audio_ring: &Arc<MediaRingBuffer>,
+        state: &Arc<Mutex<ClientSessionSnapshot>>,
+    ) -> Result<(), String> {
+        self.drain_outputs_inner(video_ring, audio_ring, state, true)
+            .await
+    }
+
+    async fn drain_outputs_inner(
+        &mut self,
+        video_ring: &Arc<MediaRingBuffer>,
+        audio_ring: &Arc<MediaRingBuffer>,
+        state: &Arc<Mutex<ClientSessionSnapshot>>,
+        force_timeout: bool,
+    ) -> Result<(), String> {
         if self.pending_offer.is_some() {
             return Ok(());
         }
-        let _ = self.rtc.handle_input(Input::Timeout(Instant::now()));
+        let now = Instant::now();
+        if force_timeout || now >= self.next_deadline {
+            let _ = self.rtc.handle_input(Input::Timeout(now));
+        }
         loop {
             match self.rtc.poll_output() {
                 Ok(Output::Timeout(deadline)) => {
@@ -1364,10 +1482,10 @@ impl ActiveClientRtc {
                 let pts_us = self.started_at.elapsed().as_micros() as u64;
                 if data.mid == self.video_mid {
                     let flags = inspect_h264_nal_flags(&data.data);
+                    let is_key = (flags & VIDEO_FLAG_KEYFRAME) != 0;
+                    let is_config = (flags & VIDEO_FLAG_CODEC_CONFIG) != 0;
                     let packed = pack_video_chunk(pts_us, flags, &data.data);
-                    video_ring.push(packed);
-                    let ring_needs_kf = video_ring.take_needs_keyframe();
-                    if !data.contiguous || ring_needs_kf {
+                    if video_ring.push_video_frame(packed, is_key, is_config, data.contiguous) {
                         self.pending_pli = true;
                     }
                 } else if data.mid == self.audio_mid {
@@ -1507,7 +1625,7 @@ async fn run_client_loop(
     let mut pending_ice: Vec<String> = Vec::new();
     let mut offer_sent = false;
     let mut udp_buf = vec![0u8; 2048];
-    let mut tick = tokio::time::interval(Duration::from_millis(20));
+    let mut tick = tokio::time::interval(Duration::from_millis(10));
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
     loop {
@@ -1842,27 +1960,9 @@ async fn run_client_loop(
                 }
             }
 
-            _ = async {
-                match active_rtc.as_ref() {
-                    Some(rtc) => {
-                        let now_std = Instant::now();
-                        let target = rtc.next_deadline.clamp(
-                            now_std + Duration::from_millis(5),
-                            now_std + Duration::from_millis(500),
-                        );
-                        tokio::time::sleep_until(tokio::time::Instant::from_std(target)).await;
-                    }
-                    None => std::future::pending().await,
-                }
-            }, if active_rtc.is_some() => {
-                if let Some(rtc) = active_rtc.as_mut() {
-                    let _ = rtc.drain_outputs(&video_ring, &audio_ring, &state).await;
-                }
-            }
-
             _ = tick.tick(), if active_rtc.is_some() => {
                 if let Some(rtc) = active_rtc.as_mut() {
-                    let _ = rtc.drain_outputs(&video_ring, &audio_ring, &state).await;
+                    let _ = rtc.drain_outputs_tick(&video_ring, &audio_ring, &state).await;
                 }
             }
 
@@ -1873,17 +1973,17 @@ async fn run_client_loop(
                 }
             } => {
                 if let (Ok((n, src)), Some(rtc)) = (udp_res, active_rtc.as_mut()) {
-                    let dst = pick_matching_local_addr(&rtc.local_candidate_addrs, src.ip());
-                    let tier = classify_route_tier(dst.ip(), src.ip(), false);
-                    if tier != RouteTier::Unknown {
-                        if let Ok(mut s) = state.lock() {
-                            s.route_tier = tier;
+                    let rx_now = Instant::now();
+                    rtc.feed_udp_packet(&udp_buf[..n], src, rx_now, &state);
+                    for _ in 0..31 {
+                        match rtc.udp.try_recv_from(&mut udp_buf) {
+                            Ok((more_n, more_src)) => {
+                                rtc.feed_udp_packet(&udp_buf[..more_n], more_src, rx_now, &state);
+                            }
+                            Err(_) => break,
                         }
                     }
-                    if let Ok(receive) = Receive::new(Protocol::Udp, src, dst, &udp_buf[..n]) {
-                        let _ = rtc.rtc.handle_input(Input::Receive(Instant::now(), receive));
-                        let _ = rtc.drain_outputs(&video_ring, &audio_ring, &state).await;
-                    }
+                    let _ = rtc.drain_outputs(&video_ring, &audio_ring, &state).await;
                 }
             }
         }
@@ -4129,6 +4229,49 @@ mod tests {
         assert_eq!(ring.pop(), Some(vec![3]));
         assert_eq!(ring.pop(), Some(vec![4]));
         assert_eq!(ring.pop(), None);
+    }
+
+    #[test]
+    fn video_ring_is_gop_safe_and_gates_non_contiguous_frames() {
+        let ring = MediaRingBuffer::new(3, true);
+        let p1 = pack_video_chunk(100, 0, &[0x00, 0x00, 0x01, 0x41, 0x01]);
+        let p2_bad = pack_video_chunk(200, 0, &[0x00, 0x00, 0x01, 0x41, 0x02]);
+        let p3_orphan = pack_video_chunk(300, 0, &[0x00, 0x00, 0x01, 0x41, 0x03]);
+        let cfg = pack_video_chunk(350, VIDEO_FLAG_CODEC_CONFIG, &[0x00, 0x00, 0x01, 0x67, 0x42]);
+        let idr = pack_video_chunk(400, VIDEO_FLAG_KEYFRAME, &[0x00, 0x00, 0x01, 0x65, 0x88]);
+        let p4 = pack_video_chunk(500, 0, &[0x00, 0x00, 0x01, 0x41, 0x04]);
+
+        // Normal P-frame accepted
+        assert!(!ring.push_video_frame(p1.clone(), false, false, true));
+        assert_eq!(ring.len(), 1);
+
+        // Non-contiguous P-frame dropped and activates IDR gate
+        assert!(ring.push_video_frame(p2_bad, false, false, false));
+        assert_eq!(ring.len(), 1);
+        assert_eq!(ring.dropped_count(), 1);
+
+        // Subsequent orphan P-frame dropped while awaiting IDR
+        assert!(ring.push_video_frame(p3_orphan, false, false, true));
+        assert_eq!(ring.len(), 1);
+        assert_eq!(ring.dropped_count(), 2);
+
+        // Standalone SPS/PPS config accepted while still awaiting IDR
+        assert!(ring.push_video_frame(cfg.clone(), false, true, true));
+        assert_eq!(ring.len(), 2);
+
+        // IDR clears stale P-frame, preserves standalone SPS/PPS, and unlocks gate
+        assert!(!ring.push_video_frame(idr.clone(), true, false, true));
+        assert_eq!(ring.len(), 2);
+        assert_eq!(ring.pop(), Some(cfg));
+        assert_eq!(ring.pop(), Some(idr));
+
+        // Normal P-frames flow again; overflow flushes whole GOP and re-gates
+        assert!(!ring.push_video_frame(p4.clone(), false, false, true));
+        assert!(!ring.push_video_frame(p4.clone(), false, false, true));
+        assert!(!ring.push_video_frame(p4.clone(), false, false, true));
+        assert!(ring.push_video_frame(p4.clone(), false, false, true));
+        assert_eq!(ring.len(), 0);
+        assert!(ring.take_needs_keyframe());
     }
 
     #[test]
